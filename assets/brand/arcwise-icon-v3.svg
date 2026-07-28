@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="title desc">
+  <title id="title">Arcwise app icon, mineral colorway</title>
+  <desc id="desc">Three colored source paths enter a coral expert core, which emits one ink-colored traceable result.</desc>
+  <defs>
+    <filter id="core-shadow" x="-35%" y="-35%" width="170%" height="180%">
+      <feDropShadow dx="0" dy="18" stdDeviation="20" flood-color="#243136" flood-opacity="0.22"/>
+    </filter>
+  </defs>
+
+  <rect x="48" y="48" width="928" height="928" rx="208" fill="#F3F6F2"/>
+  <rect x="68" y="68" width="888" height="888" rx="190" fill="none" stroke="#D1DBD6" stroke-width="4"/>
+
+  <path d="M224 748C325 748 351 672 423 613C454 587 482 569 512 552"
+        fill="none" stroke="#168F7C" stroke-width="54" stroke-linecap="round"/>
+  <path d="M512 824C512 727 512 638 512 552"
+        fill="none" stroke="#70AE9E" stroke-width="54" stroke-linecap="round"/>
+  <path d="M800 748C699 748 673 672 601 613C570 587 542 569 512 552"
+        fill="none" stroke="#3F78A8" stroke-width="54" stroke-linecap="round"/>
+
+  <circle cx="224" cy="748" r="41" fill="#F3F6F2" stroke="#168F7C" stroke-width="22"/>
+  <circle cx="512" cy="824" r="41" fill="#F3F6F2" stroke="#70AE9E" stroke-width="22"/>
+  <circle cx="800" cy="748" r="41" fill="#F3F6F2" stroke="#3F78A8" stroke-width="22"/>
+
+  <path d="M512 541C562 485 623 411 715 299"
+        fill="none" stroke="#1B2D33" stroke-width="62" stroke-linecap="round"/>
+  <circle cx="731" cy="279" r="59" fill="#F3F6F2" stroke="#1B2D33" stroke-width="24"/>
+  <circle cx="731" cy="279" r="18" fill="#E85D4A"/>
+
+  <g filter="url(#core-shadow)">
+    <path d="M512 450L605 504V612L512 666L419 612V504L512 450Z" fill="#E85D4A"/>
+    <path d="M512 450L512 558L419 504L512 450Z" fill="#FF9A7A"/>
+    <path d="M512 450L605 504L512 558V450Z" fill="#F47A61"/>
+    <path d="M419 504L512 558V666L419 612V504Z" fill="#C94739"/>
+    <path d="M605 504L512 558V666L605 612V504Z" fill="#DC5141"/>
+    <circle cx="512" cy="558" r="38" fill="#1B2D33"/>
+    <circle cx="512" cy="558" r="13" fill="#F3F6F2"/>
+  </g>
+</svg>
