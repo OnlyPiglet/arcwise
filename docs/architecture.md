@@ -369,7 +369,7 @@ Runtime 是唯一执行权威。客户端负责交互和展示，不在本地复
 | `session` | Session/Thread 投影、Thread Context、分支与恢复 | 丢弃原始 lineage、无审计地原地覆盖 ctx |
 | `policy` | Tool/Source/Model 权限和项目信任 | 静默降级 |
 | `storage` | 事务、SQLite、本地 blob、迁移 | 领域决策 |
-| `observability` | 结构化日志、metrics、trace export | 改变运行结果 |
+| `observability` | 统一诊断记录、结构化日志、metrics、trace export 与跨层查询 | 改变运行结果、替代 Ledger 或 Provenance |
 | `tui` | 终端布局、输入、来源导航、快捷操作 | Runtime 业务逻辑 |
 | `sdk` | 公共 embedding API | 私有桌面特例 |
 | `arcwise-runtime` binary | 协议握手、消息转发、进程退出语义 | Agent 业务逻辑 |
@@ -1870,6 +1870,66 @@ run.completed
 
 ## 19. 可观测性
 
+可观测性是 Runtime 的一级公共能力，不是各模块自行打印的附属日志。每个 Rust 层、Runtime helper、SDK/TUI 进程边界、provider/out-of-process extension、sandbox supervisor，以及 Desktop 的公开 bridge 都必须使用同一版本化诊断 contract。私有 Desktop UI 可以增加本地展示字段，但不得改变、截断或伪造公共诊断链。
+
+它与其他三类记录严格分域：Canonical Event Ledger 记录权威领域事实，Trace DAG 记录输出的来源与派生，Observability 记录一次操作如何执行、耗时、重试和失败。凡是会影响 Run、Artifact、权限或发布结果的失败，必须先成为带稳定 error code 的 Ledger/Trace 事实；诊断记录以其 event/call/resource ref 为锚点，不能单独声称领域结果已经发生。
+
+### 19.1 统一操作诊断
+
+所有可失败或跨边界的操作必须围绕同一个 `OperationDiagnostic` 生命周期发出 `started` 与恰好一个终态 `succeeded`、`failed`、`cancelled` 或 `abandoned`。父操作结束前不得留下未解释的子操作；Runtime crash 导致无法得到结果时，恢复流程补写 `abandoned`，保留最后 checkpoint 和 external-side-effect 状态，不得猜测成功。
+
+```rust
+pub struct OperationDiagnostic {
+    pub diagnostic_id: DiagnosticId,
+    pub trace_id: TraceId,
+    pub parent_diagnostic_id: Option<DiagnosticId>,
+    pub operation_kind: OperationKind,
+    pub stage: OperationStage,
+    pub status: DiagnosticStatus,
+    pub thread_id: Option<ThreadId>,
+    pub run_id: Option<RunId>,
+    pub turn_id: Option<TurnId>,
+    pub resource_refs: Vec<DiagnosticResourceRef>,
+    pub causation_command_id: Option<CommandId>,
+    pub ledger_event_refs: Vec<EventId>,
+    pub started_at: DateTime<Utc>,
+    pub ended_at: Option<DateTime<Utc>>,
+    pub retry: RetryDiagnostic,
+    pub outcome: DiagnosticOutcome,
+    pub failure: Option<DiagnosticFailure>,
+}
+
+pub struct DiagnosticFailure {
+    pub error_code: ErrorCode,
+    pub failure_class: FailureClass,
+    pub safe_summary: String,
+    pub cause_diagnostic_id: Option<DiagnosticId>,
+    pub provider_error_ref: Option<RedactedBlobRef>,
+    pub external_side_effect_status: ExternalSideEffectStatus,
+}
+```
+
+`OperationKind` 至少覆盖 command admission、ledger append/fold/replay、Run transition、prompt assembly、model attempt、Tool validation/execution、policy decision、sandbox lifecycle、Artifact import/publication、provenance validation、team handoff/member run、voice stage、protocol request 和 helper lifecycle。`OperationStage` 必须足以定位失败发生在解析、预检、调度、外部调用、结果校验、持久化、投影或恢复中的哪一步；不得以自由文本代替稳定枚举。
+
+诊断记录必须包含尝试次数、retry policy ref、deadline/budget、provider request ID（若存在）、输入/输出的 hash 或受控 ref、准确的资源 ID、上游 cause 和安全摘要。完整 provider error、stderr、prompt、Tool payload 或受限 Source 正文只可保存为遵守权限、加密与 retention 的 `RedactedBlobRef`；普通日志、metric label、crash report 和远程 exporter 一律不得携带这些正文。
+
+`DiagnosticContext` 在调用边界显式传递，至少带 `trace_id`、`thread_id`、`run_id`、`turn_id`、parent diagnostic、command 与资源 refs。不得依赖线程局部隐式上下文跨 async task、FFI 或进程边界传递；接收端缺失或冲突时返回 `DIAGNOSTIC_CONTEXT_INVALID` 并记录本地 health failure。任何 adapter 接收到外部错误后必须保留 provider/native error category 和受控内容 ref，映射为公共 `ErrorCode`，不能只留下“调用失败”。
+
+诊断存储是可查询的 append-only 诊断流，可按 `diagnostic_id`、trace、Thread/Run/Turn、任一 resource/call ID、时间、operation kind、stage、status、error code 和 cause 链查询，并能从一个 ToolCall 或 ModelCall 展开完整 attempt tree。它不是可重放领域真相，允许按诊断 retention 清除受控 payload，但必须保留 ID、时间、关系、code、hash、redaction state 和清除记录，保证历史失败仍可解释。
+
+### 19.2 跨层接入和失败规则
+
+- `arcwise-contracts` 拥有上述 schema、枚举和 JSON Schema snapshot；各语言 binding 只能生成，不得各自定义诊断模型。
+- `arcwise-observability` 拥有 context propagation、schema validation、redaction、local diagnostic store、query API、exporter 和 health projection；所有领域模块只能通过它创建/结束诊断。
+- Runtime reducer 在提交领域 failure/termination 时写入其 diagnostic refs；Tool、LLM、Sandbox、Voice、Policy、Storage、Protocol 和 Team 模块必须让每次 attempt 与相应 Ledger/Trace event 双向可达。
+- 客户端和 helper 把公共 context 通过版本化 protocol header 传递；本地 UI、native I/O 和 bridge failure 也必须生成关联 diagnostic。客户端不得以网络日志替代 Runtime 诊断，Desktop 不得把私有 license/update telemetry 混入公共诊断流。
+- `diagnostic` exporter 或展示投影失败不得改写领域结果，但必须产生本地 health record、递增 metric，并让诊断查询显示 exporter failure；schema、redaction 或关联完整性失败不得静默丢弃记录，调用方必须收到 typed failure。required audit/ledger failure 始终按其领域 policy fail closed。
+- 诊断事件不得驱动状态机、隐式 retry、provider fallback 或权限决策。重试只可由已解析 policy 启动，并为每个 attempt 建立新的 child diagnostic；最终成功不得覆盖前序失败。
+
+### 19.3 用户和运维查询
+
+公共 SDK 提供只读 `diagnostics.query`、`diagnostics.get_tree` 与经授权的 `diagnostics.export_bundle`。TUI 至少能从 Run、ToolCall、ModelCall 和 typed error 打开诊断树；Desktop 的 Run/Trace Inspector 显示 stage、attempt、耗时、stable code、安全摘要、cause chain、关联 Ledger/Trace refs 和 payload 是否已被 retention 清除。诊断视图不得向无权主体透露 prompt、credential、私有 capability 内容或 Source 正文。
+
 结构化字段：
 
 ```text
@@ -1943,6 +2003,12 @@ SESSION_SUMMARY_PROJECTION_FAILED
 INTERCEPTOR_ORDER_INVALID
 INTERCEPTOR_MUTATION_REJECTED
 INTERCEPTOR_REPLAY_MISMATCH
+DIAGNOSTIC_CONTEXT_INVALID
+DIAGNOSTIC_SCHEMA_INVALID
+DIAGNOSTIC_REDACTION_FAILED
+DIAGNOSTIC_ASSOCIATION_INVALID
+DIAGNOSTIC_STORE_FAILED
+DIAGNOSTIC_EXPORTER_UNAVAILABLE
 INTERACTION_NOT_FOUND
 INTERACTION_RESPONSE_INVALID
 INTERACTION_EXPIRED

@@ -106,6 +106,8 @@ Flaky test 是产品或 harness 缺陷。重试不得把失败变成成功；CI 
 | `E2E-REPLAY-001` | `SES-018`, `SES-020`, `SES-021` | 同一 ledger 重放多次产生相同 Run、Message 和 Artifact projection hash |
 | `E2E-CMD-001` | `SES-016`, `SES-021` | 重复 command ID/payload 返回同一 committed result；同 ID 不同 payload 硬失败 |
 | `E2E-OBS-001` | `INV-010`, `INV-011` | 每个失败诊断包含 scenario、thread、run、turn 和相关 call/resource ID，且不泄露 secret/body |
+| `E2E-OBS-002` | `OBS-005`, `OBS-006`, `TOOL-005`, `MODEL-007` | Tool 与 Model 的每次 attempt 均有 `started -> terminal` 诊断；失败树可由 call ID 查询，包含 stage、stable error code、cause、Ledger/Trace refs 和安全摘要 |
+| `E2E-OBS-003` | `OBS-007`, `OBS-008`, `DIAG-005` | helper/protocol 边界保留 DiagnosticContext；导出器、schema 或 redaction 失败形成可查询 health/typed failure，不静默丢失；被清除 payload 显示 retention tombstone 而非伪造内容 |
 
 新增 Phase 0 行为或 typed failure 时，必须在同一变更中更新此表和覆盖账本。后续 Phase 在激活前必须先补齐对应 required 场景矩阵，不能等实现结束后补测试。
 

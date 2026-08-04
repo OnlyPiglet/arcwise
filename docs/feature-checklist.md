@@ -327,10 +327,15 @@ ExpertTeam 是多个 Expert 的受控协作编排，拥有 Coordinator、成员�
 - [ ] `OBS-002` `thread_id/run_id/turn_id` 和资源 ID
 - [ ] `OBS-003` 状态迁移、duration、usage、retry 和错误 cause
 - [ ] `OBS-004` 日志 secret、Source 正文和 chain-of-thought 脱敏
+- [ ] `OBS-005` 版本化 `OperationDiagnostic` lifecycle、显式跨 async/FFI/进程 `DiagnosticContext` 传播和 operation/stage 枚举
+- [ ] `OBS-006` Tool、Model、Sandbox、Policy、Storage、Protocol、Voice 和 Team attempt 诊断树；终态关联 Ledger/Trace/typed error
+- [ ] `OBS-007` append-only diagnostic store、按 Run/Turn/resource/call/error/cause 查询、payload retention tombstone 和授权诊断包
+- [ ] `OBS-008` exporter、schema、redaction 或 context failure 的 typed health record；禁止静默丢失诊断
 - [ ] `DIAG-001` Runtime/helper/protocol/build health
 - [ ] `DIAG-002` Event、storage、provider 和 Sandbox 状态
 - [ ] `DIAG-003` 错误详情和关联 ID
 - [ ] `DIAG-004` 用户同意后的诊断包导出
+- [ ] `DIAG-005` TUI/Desktop 从 Run、ToolCall、ModelCall 和 typed error 打开受权诊断树
 
 ## 16. 客户端与可访问性
 

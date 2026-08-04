@@ -469,21 +469,21 @@
 
 ### 11.1 `arcwise-observability`
 
-**定位**：跨进程结构化日志、metrics、distributed trace 和诊断导出适配。
+**定位**：一级公共运行时诊断能力：跨进程统一操作记录、结构化日志、metrics、distributed trace、查询和诊断导出适配。
 
-**拥有**：统一字段 schema、span/event helpers、redaction、trace exporter interface、health counters 和 diagnostic bundle manifest。
+**拥有**：`DiagnosticContext` 传播、`OperationDiagnostic` lifecycle/schema validation、redaction、append-only diagnostic store、按 resource/call/Run/trace 的诊断树查询、span/event helpers、trace exporter interface、health counters 和 diagnostic bundle manifest。
 
-**输入**：模块事件及 `thread_id`、`run_id`、`turn_id`、resource/tool/model/member/sandbox/voice IDs。
+**输入**：模块操作生命周期及 `thread_id`、`run_id`、`turn_id`、resource/tool/model/member/sandbox/voice IDs、Ledger/Trace refs、typed error 和受控 payload ref。
 
-**输出**：结构化 log/span/metric、可关联 diagnostic reference；不可改变业务返回值。
+**输出**：结构化 log/span/metric、可关联 diagnostic reference、按操作树展开的只读查询结果；不可改变业务返回值。
 
 **依赖**：`arcwise-contracts`，以及 tracing/metrics exporter 库。
 
-**持久化**：按 retention/redaction policy 写本地诊断；正文和 secret 默认只记录 hash/ref。
+**持久化**：append-only diagnostic stream 按 retention/redaction policy 写本地诊断；正文和 secret 默认只记录 hash/ref。payload 清除后仍保留关系、时间、stable code、hash、redaction state 和清除记录；这不是 Event Ledger 的第二事实源。
 
-**失败**：exporter 不可用、写盘失败、redaction/schema failure。关键审计链无法建立时由调用模块按 policy 决定 fail closed；普通 telemetry exporter 失败不得篡改领域结果，但必须可见。
+**失败**：exporter 不可用、写盘失败、redaction/schema/context failure 或关联缺失都返回 typed failure 并留下本地 health record；不得静默丢弃。关键审计链无法建立时由调用模块按 policy 决定 fail closed；普通 telemetry exporter 失败不得篡改领域结果，但必须可见。
 
-**禁止**：记录 credential、无限制 Source body、private chain-of-thought，或通过日志副作用驱动状态机。
+**禁止**：记录 credential、无限制 Source body、private chain-of-thought，依赖隐式 async/FFI context，或通过诊断副作用驱动状态机、重试或权限决策。
 
 ### 11.2 `arcwise-sdk`
 
