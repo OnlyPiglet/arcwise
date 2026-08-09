@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod diagnostics;
 mod engine;
 mod ledger;
 mod lineage;
@@ -10,6 +11,7 @@ mod reducer;
 mod store_owner;
 mod tools;
 
+pub use diagnostics::*;
 pub use engine::*;
 pub use ledger::*;
 pub use lineage::*;

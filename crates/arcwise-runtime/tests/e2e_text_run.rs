@@ -29,6 +29,7 @@ fn text_run_publishes_once_with_complete_lineage_and_one_termination() {
         payloads,
         provider.clone(),
         b"base policy".to_vec(),
+        Arc::new(arcwise_runtime::DiagnosticStore::open_in_memory().into_valid()),
     );
     let command = submit_command();
 

@@ -62,6 +62,7 @@ fn one_tool_run_tracks_tool_result_and_calls_the_model_again() {
         payloads,
         provider.clone(),
         b"policy".to_vec(),
+        Arc::new(arcwise_runtime::DiagnosticStore::open_in_memory().into_valid()),
     )
     .with_tools(Arc::new(registry));
 
@@ -152,8 +153,14 @@ fn invalid_tool_arguments_fail_before_execution_and_never_publish() {
     ));
     let mut registry = ToolRegistry::new();
     registry.register(tool.clone()).into_valid();
-    let engine = Engine::new(ledger.clone(), payloads, provider, b"policy".to_vec())
-        .with_tools(Arc::new(registry));
+    let engine = Engine::new(
+        ledger.clone(),
+        payloads,
+        provider,
+        b"policy".to_vec(),
+        Arc::new(arcwise_runtime::DiagnosticStore::open_in_memory().into_valid()),
+    )
+    .with_tools(Arc::new(registry));
 
     let outcome = engine
         .submit_text(&submit_command("bad tool question"))

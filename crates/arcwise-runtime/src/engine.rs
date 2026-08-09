@@ -9,21 +9,23 @@ use std::{
 use arcwise_contracts::{
     ActorRef, ArtifactAudience, ArtifactRef, ArtifactRole, CallRef, ClientInstanceId,
     CommandEnvelope, CommandId, DerivationEdge, DerivationEdgeId, DerivationRelation,
-    DiagnosticContext, DomainEvent, ErrorCode, ErrorRef, EventEnvelope, EventId, EventScope,
-    ExternalEffectState, ExternalSideEffectStatus, IdempotencyKey, LineageMapping, LineageNode,
-    LineageNodeId, LineageNodeKind, LineageSelector, MessageId, ModelDirective, ModelInput,
-    ModelInputRole, ModelRequest, PayloadPurpose, RequestId, RunId, RunStatus, RunTermination,
-    RunTerminationKind, SerializedError, SessionId, Sha256Digest, StopRunCommand,
-    SubmitTextCommand, Timestamp, ToolEffectClass, ToolRequest, TraceEventId, TraceRef, TurnId,
-    UserActionId, UserActionKind,
+    DiagnosticContext, DiagnosticFailure, DiagnosticId, DiagnosticOutcome, DiagnosticQuery,
+    DiagnosticStatus, DomainEvent, ErrorCode, ErrorRef, EventEnvelope, EventId, EventScope,
+    ExternalEffectState, ExternalSideEffectStatus, FailureClass, IdempotencyKey, LineageMapping,
+    LineageNode, LineageNodeId, LineageNodeKind, LineageSelector, MessageId, ModelDirective,
+    ModelInput, ModelInputRole, ModelRequest, OperationKind, OperationStage, PayloadPurpose,
+    RequestId, RunId, RunStatus, RunTermination, RunTerminationKind, SerializedError, SessionId,
+    Sha256Digest, StopRunCommand, SubmitTextCommand, Timestamp, ToolEffectClass, ToolRequest,
+    TraceEventId, TraceId, TraceRef, TurnId, UserActionId, UserActionKind,
 };
 use arcwise_providers::{CancellationToken, ModelProvider};
 use serde::Serialize;
 use thiserror::Error;
 
 use crate::{
-    CommitReceipt, EventProposal, KeyStore, LedgerError, LineageGraph, PayloadStoreError,
-    ProtectedPayloadStore, SqliteLedger, ToolDispatchError, ToolRegistry,
+    CommitReceipt, DiagnosticStore, DiagnosticStoreError, EventProposal, KeyStore, LedgerError,
+    LineageGraph, NewOperationDiagnostic, PayloadStoreError, ProtectedPayloadStore, SqliteLedger,
+    TerminalDiagnostic, ToolDispatchError, ToolRegistry,
 };
 
 const USER_METHOD: &str = "run.submit_text";
@@ -94,6 +96,7 @@ pub struct Engine<P: ModelProvider, K: KeyStore> {
     payloads: Arc<ProtectedPayloadStore<K>>,
     provider: Arc<P>,
     tools: Arc<ToolRegistry>,
+    diagnostics: Arc<DiagnosticStore>,
     publication_validator: Arc<dyn PublicationValidator>,
     base_policy_hash: Sha256Digest,
     owner_lock: Mutex<()>,
@@ -108,12 +111,14 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         payloads: Arc<ProtectedPayloadStore<K>>,
         provider: Arc<P>,
         base_policy: Vec<u8>,
+        diagnostics: Arc<DiagnosticStore>,
     ) -> Self {
         Self {
             ledger,
             payloads,
             provider,
             tools: Arc::new(ToolRegistry::new()),
+            diagnostics,
             publication_validator: Arc::new(StrictPublicationValidator),
             base_policy_hash: Sha256Digest::hash_bytes(&base_policy),
             owner_lock: Mutex::new(()),
@@ -141,6 +146,23 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         &self,
         command: &CommandEnvelope<SubmitTextCommand>,
     ) -> Result<RunOutcome, EngineError> {
+        let context = DiagnosticContext {
+            trace_id: Some(TraceId::generate()),
+            thread_id: match &command.scope {
+                EventScope::Thread(thread_id) => Some(thread_id.clone()),
+                EventScope::Profile(_) | EventScope::Workspace(_) | EventScope::Session(_) => None,
+            },
+            command_id: Some(command.command_id.clone()),
+            ..DiagnosticContext::default()
+        };
+        self.submit_text_with_context(command, context)
+    }
+
+    pub fn submit_text_with_context(
+        &self,
+        command: &CommandEnvelope<SubmitTextCommand>,
+        diagnostic_context: DiagnosticContext,
+    ) -> Result<RunOutcome, EngineError> {
         let _owner = self
             .owner_lock
             .lock()
@@ -167,13 +189,42 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         let turn_id = TurnId::generate();
         let user_message_id = MessageId::generate();
         let model_call_ref = CallRef::generate();
+        let model_context = normalize_model_context(
+            diagnostic_context,
+            &command.scope,
+            &run_id,
+            &turn_id,
+            &model_call_ref,
+            &command.command_id,
+        )?;
+        let model_diagnostic_id = self.diagnostics.start(NewOperationDiagnostic {
+            context: model_context.clone(),
+            parent_diagnostic_id: None,
+            operation_kind: OperationKind::ModelAttempt,
+            stage: OperationStage::ExternalCall,
+            resource_refs: vec![model_call_ref.to_string()],
+            started_at: self.now(),
+            attempt: 1,
+            payload: None,
+        })?;
         let root_node_id = LineageNodeId::generate();
-        let user_payload = self.payloads.seal(
+        let user_payload = match self.payloads.seal(
             &command.payload.session_id,
             PayloadPurpose::UserInput,
             "text/plain; charset=utf-8",
             command.payload.text.as_bytes(),
-        )?;
+        ) {
+            Ok(payload) => payload,
+            Err(error) => {
+                self.finish_attempt_without_ledger(
+                    &model_diagnostic_id,
+                    ErrorCode::StorageCommitFailed,
+                    FailureClass::Storage,
+                    "user input payload could not be sealed",
+                )?;
+                return Err(error.into());
+            }
+        };
         let root_event_id = EventId::generate();
         let root_node = LineageNode {
             node_id: root_node_id.clone(),
@@ -234,8 +285,18 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 occurred_at: self.now(),
             },
         ];
-        self.ledger
-            .commit_command(USER_METHOD, USER_PRINCIPAL, command, initial_events)?;
+        if let Err(error) =
+            self.ledger
+                .commit_command(USER_METHOD, USER_PRINCIPAL, command, initial_events)
+        {
+            self.finish_attempt_without_ledger(
+                &model_diagnostic_id,
+                ErrorCode::StorageCommitFailed,
+                FailureClass::Storage,
+                "initial run events could not be committed",
+            )?;
+            return Err(error.into());
+        }
         let cancellation = CancellationToken::new();
         self.register_cancellation(&run_id, cancellation.clone())?;
         drop(_owner);
@@ -262,6 +323,11 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             .map_err(|_| EngineError::OwnerStateCorrupt)?;
         self.remove_cancellation(&run_id)?;
         if self.run_termination(&run_id)?.is_some() {
+            self.finish_model_diagnostic_from_ledger(
+                &model_diagnostic_id,
+                &run_id,
+                &model_call_ref,
+            )?;
             drop(_owner);
             return self.load_outcome(&run_id, &command.payload.session_id);
         }
@@ -273,6 +339,11 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 &model_call_ref,
                 cancellation_provider_request_id,
                 &stop_request,
+            )?;
+            self.finish_model_diagnostic_from_ledger(
+                &model_diagnostic_id,
+                &run_id,
+                &model_call_ref,
             )?;
             drop(_owner);
             return self.load_outcome(&run_id, &command.payload.session_id);
@@ -293,6 +364,8 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                         ExternalSideEffectStatus::none(self.now()),
                         &response.provider_request_id,
                         content,
+                        &model_context,
+                        &model_diagnostic_id,
                     )?;
                     None
                 }
@@ -341,8 +414,11 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 provider_request_id,
                 tool_name,
                 arguments,
+                &model_context,
+                &model_diagnostic_id,
             )?;
         }
+        self.finish_model_diagnostic_from_ledger(&model_diagnostic_id, &run_id, &model_call_ref)?;
         self.load_outcome(&run_id, &command.payload.session_id)
     }
 
@@ -556,6 +632,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 &command,
                 proposals,
             )?;
+            self.finish_recovered_diagnostics(&run_id)?;
             recovered.push(RecoveryRecord {
                 run_id,
                 termination,
@@ -577,6 +654,8 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         provider_request_id: String,
         tool_name: String,
         arguments: serde_json::Value,
+        diagnostic_context: &DiagnosticContext,
+        parent_diagnostic_id: &DiagnosticId,
     ) -> Result<(), EngineError> {
         let _owner = self
             .owner_lock
@@ -602,6 +681,20 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         let idempotency_key_hash = Sha256Digest::hash_bytes(
             format!("{}\0{}", tool_call_ref.as_str(), argument_hash.as_str()).as_bytes(),
         );
+        let validation_diagnostic_id = self.diagnostics.start(NewOperationDiagnostic {
+            context: child_diagnostic_context(
+                diagnostic_context,
+                &tool_call_ref,
+                parent_diagnostic_id,
+            ),
+            parent_diagnostic_id: Some(parent_diagnostic_id.clone()),
+            operation_kind: OperationKind::ToolValidation,
+            stage: OperationStage::Preflight,
+            resource_refs: vec![tool_call_ref.to_string()],
+            started_at: self.now(),
+            attempt: 1,
+            payload: None,
+        })?;
         let descriptor = match self.tools.resolve(&tool_name, &arguments) {
             Ok(descriptor) => descriptor,
             Err(error) => {
@@ -646,6 +739,11 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                         Some(idempotency_key_hash),
                     ),
                     prefix,
+                )?;
+                self.finish_tool_validation_from_ledger(
+                    &validation_diagnostic_id,
+                    run_id,
+                    &tool_call_ref,
                 )?;
                 return Ok(());
             }
@@ -731,6 +829,20 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 },
             ),
         ];
+        let tool_diagnostic_id = self.diagnostics.start(NewOperationDiagnostic {
+            context: child_diagnostic_context(
+                diagnostic_context,
+                &tool_call_ref,
+                parent_diagnostic_id,
+            ),
+            parent_diagnostic_id: Some(parent_diagnostic_id.clone()),
+            operation_kind: OperationKind::ToolExecution,
+            stage: OperationStage::ExternalCall,
+            resource_refs: vec![tool_call_ref.to_string()],
+            started_at: self.now(),
+            attempt: 1,
+            payload: None,
+        })?;
         let started_command = self.worker_command(scope, run_id, "tool_started");
         self.ledger.commit_command(
             "worker.tool_started",
@@ -738,6 +850,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             &started_command,
             started_events,
         )?;
+        self.finish_tool_validation_from_ledger(&validation_diagnostic_id, run_id, &tool_call_ref)?;
         let tool_cancellation = CancellationToken::new();
         self.register_cancellation(run_id, tool_cancellation.clone())?;
         drop(_owner);
@@ -759,6 +872,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             .map_err(|_| EngineError::OwnerStateCorrupt)?;
         self.remove_cancellation(run_id)?;
         if self.run_termination(run_id)?.is_some() {
+            self.finish_tool_diagnostic_from_ledger(&tool_diagnostic_id, run_id, &tool_call_ref)?;
             return Ok(());
         }
         if let Some(stop_request) = self.stop_request(run_id)? {
@@ -773,6 +887,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 tool_result,
                 &stop_request,
             )?;
+            self.finish_tool_diagnostic_from_ledger(&tool_diagnostic_id, run_id, &tool_call_ref)?;
             return Ok(());
         }
         let tool_output = match tool_result {
@@ -792,6 +907,11 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                         Some(idempotency_key_hash),
                     ),
                     Vec::new(),
+                )?;
+                self.finish_tool_diagnostic_from_ledger(
+                    &tool_diagnostic_id,
+                    run_id,
+                    &tool_call_ref,
                 )?;
                 return Ok(());
             }
@@ -814,6 +934,11 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                         Some(idempotency_key_hash),
                     ),
                     Vec::new(),
+                )?;
+                self.finish_tool_diagnostic_from_ledger(
+                    &tool_diagnostic_id,
+                    run_id,
+                    &tool_call_ref,
                 )?;
                 return Ok(());
             }
@@ -872,7 +997,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 turn_id,
                 vec![output_payload.payload_ref.clone()],
                 DomainEvent::ToolCallCompleted {
-                    call_ref: tool_call_ref,
+                    call_ref: tool_call_ref.clone(),
                     payload_ref: output_payload.payload_ref,
                     output_hash: output_payload.content_hash.clone(),
                     side_effect_status: side_effect_status.clone(),
@@ -911,6 +1036,20 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 },
             ),
         ];
+        let second_model_diagnostic_id = self.diagnostics.start(NewOperationDiagnostic {
+            context: child_diagnostic_context(
+                diagnostic_context,
+                &second_model_call_ref,
+                parent_diagnostic_id,
+            ),
+            parent_diagnostic_id: Some(parent_diagnostic_id.clone()),
+            operation_kind: OperationKind::ModelAttempt,
+            stage: OperationStage::ExternalCall,
+            resource_refs: vec![second_model_call_ref.to_string()],
+            started_at: self.now(),
+            attempt: 1,
+            payload: None,
+        })?;
         let completed_command = self.worker_command(scope, run_id, "tool_completed");
         self.ledger.commit_command(
             "worker.tool_completed",
@@ -918,6 +1057,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             &completed_command,
             completed_events,
         )?;
+        self.finish_tool_diagnostic_from_ledger(&tool_diagnostic_id, run_id, &tool_call_ref)?;
         let model_cancellation = CancellationToken::new();
         self.register_cancellation(run_id, model_cancellation.clone())?;
         drop(_owner);
@@ -951,6 +1091,11 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             .map_err(|_| EngineError::OwnerStateCorrupt)?;
         self.remove_cancellation(run_id)?;
         if self.run_termination(run_id)?.is_some() {
+            self.finish_model_diagnostic_from_ledger(
+                &second_model_diagnostic_id,
+                run_id,
+                &second_model_call_ref,
+            )?;
             return Ok(());
         }
         if let Some(stop_request) = self.stop_request(run_id)? {
@@ -961,6 +1106,11 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 &second_model_call_ref,
                 cancellation_provider_request_id,
                 &stop_request,
+            )?;
+            self.finish_model_diagnostic_from_ledger(
+                &second_model_diagnostic_id,
+                run_id,
+                &second_model_call_ref,
             )?;
             return Ok(());
         }
@@ -979,6 +1129,8 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                         side_effect_status,
                         &response.provider_request_id,
                         content,
+                        diagnostic_context,
+                        &second_model_diagnostic_id,
                     )?;
                 }
                 ModelDirective::FinalText { .. } => {
@@ -1019,6 +1171,11 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 )?;
             }
         }
+        self.finish_model_diagnostic_from_ledger(
+            &second_model_diagnostic_id,
+            run_id,
+            &second_model_call_ref,
+        )?;
         Ok(())
     }
 
@@ -1247,8 +1404,24 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         external_side_effect_status: ExternalSideEffectStatus,
         provider_request_id: &str,
         content: String,
+        diagnostic_context: &DiagnosticContext,
+        parent_diagnostic_id: &DiagnosticId,
     ) -> Result<(), EngineError> {
         let rejection_effect_status = external_side_effect_status.clone();
+        let provenance_diagnostic_id = self.diagnostics.start(NewOperationDiagnostic {
+            context: child_diagnostic_context(
+                diagnostic_context,
+                model_call_ref,
+                parent_diagnostic_id,
+            ),
+            parent_diagnostic_id: Some(parent_diagnostic_id.clone()),
+            operation_kind: OperationKind::ProvenanceValidation,
+            stage: OperationStage::ResultValidation,
+            resource_refs: vec![model_call_ref.to_string()],
+            started_at: self.now(),
+            attempt: 1,
+            payload: None,
+        })?;
         match self.commit_final_text(
             scope,
             session_id,
@@ -1262,17 +1435,30 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             provider_request_id,
             content,
         ) {
-            Ok(()) => Ok(()),
-            Err(EngineError::Lineage(error)) => self.commit_provenance_failure(
-                scope,
-                run_id,
-                turn_id,
-                model_call_ref,
-                provider_request_id,
-                error,
-                rejection_effect_status,
-            ),
-            Err(error) => Err(error),
+            Ok(()) => {
+                self.finish_provenance_diagnostic_from_ledger(&provenance_diagnostic_id, run_id)
+            }
+            Err(EngineError::Lineage(error)) => {
+                self.commit_provenance_failure(
+                    scope,
+                    run_id,
+                    turn_id,
+                    model_call_ref,
+                    provider_request_id,
+                    error,
+                    rejection_effect_status,
+                )?;
+                self.finish_provenance_diagnostic_from_ledger(&provenance_diagnostic_id, run_id)
+            }
+            Err(error) => {
+                self.finish_attempt_without_ledger(
+                    &provenance_diagnostic_id,
+                    ErrorCode::InternalInvariantViolation,
+                    FailureClass::Provenance,
+                    "publication could not complete after provenance validation",
+                )?;
+                Err(error)
+            }
         }
     }
 
@@ -2108,9 +2294,479 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         Ok(blocks)
     }
 
+    fn finish_attempt_without_ledger(
+        &self,
+        diagnostic_id: &DiagnosticId,
+        error_code: ErrorCode,
+        failure_class: FailureClass,
+        safe_summary: &str,
+    ) -> Result<(), EngineError> {
+        let ended_at = self.now();
+        self.diagnostics.finish(
+            diagnostic_id,
+            TerminalDiagnostic {
+                status: DiagnosticStatus::Failed,
+                ended_at,
+                ledger_event_refs: Vec::new(),
+                outcome: DiagnosticOutcome::default(),
+                failure: Some(DiagnosticFailure {
+                    error_code,
+                    failure_class,
+                    safe_summary: safe_summary.to_owned(),
+                    cause_diagnostic_id: None,
+                    provider_error_ref: None,
+                    external_side_effect_status: ExternalSideEffectStatus::none(ended_at),
+                }),
+            },
+        )?;
+        Ok(())
+    }
+
+    fn finish_model_diagnostic_from_ledger(
+        &self,
+        diagnostic_id: &DiagnosticId,
+        run_id: &RunId,
+        call_ref: &CallRef,
+    ) -> Result<(), EngineError> {
+        if self.diagnostic_is_terminal(diagnostic_id)? {
+            return Ok(());
+        }
+        let started_at = self.diagnostic_started_at(diagnostic_id)?;
+        let events = self.run_events(run_id)?;
+        let terminal = events.iter().find_map(|event| match &event.event {
+            DomainEvent::ModelCallCompleted {
+                call_ref: event_call_ref,
+                provider_request_id,
+            } if event_call_ref == call_ref => Some(TerminalDiagnostic {
+                status: DiagnosticStatus::Succeeded,
+                ended_at: event.occurred_at.max(started_at),
+                ledger_event_refs: vec![event.event_id.clone()],
+                outcome: DiagnosticOutcome {
+                    provider_request_id: Some(provider_request_id.clone()),
+                    ..DiagnosticOutcome::default()
+                },
+                failure: None,
+            }),
+            DomainEvent::ModelCallFailed {
+                call_ref: event_call_ref,
+                provider_request_id,
+                error,
+                ..
+            } if event_call_ref == call_ref => Some(TerminalDiagnostic {
+                status: DiagnosticStatus::Failed,
+                ended_at: event.occurred_at.max(started_at),
+                ledger_event_refs: vec![event.event_id.clone()],
+                outcome: DiagnosticOutcome {
+                    provider_request_id: provider_request_id.clone(),
+                    ..DiagnosticOutcome::default()
+                },
+                failure: Some(DiagnosticFailure {
+                    error_code: error.code.clone(),
+                    failure_class: FailureClass::Model,
+                    safe_summary: error.safe_summary.clone(),
+                    cause_diagnostic_id: None,
+                    provider_error_ref: None,
+                    external_side_effect_status: ExternalSideEffectStatus::none(event.occurred_at),
+                }),
+            }),
+            DomainEvent::ModelCallAborted {
+                call_ref: event_call_ref,
+                provider_request_id,
+                reason_code,
+            } if event_call_ref == call_ref => {
+                let abandoned = reason_code == "RUNTIME_RESTART";
+                Some(TerminalDiagnostic {
+                    status: if abandoned {
+                        DiagnosticStatus::Abandoned
+                    } else {
+                        DiagnosticStatus::Cancelled
+                    },
+                    ended_at: event.occurred_at.max(started_at),
+                    ledger_event_refs: vec![event.event_id.clone()],
+                    outcome: DiagnosticOutcome {
+                        provider_request_id: provider_request_id.clone(),
+                        ..DiagnosticOutcome::default()
+                    },
+                    failure: abandoned.then(|| DiagnosticFailure {
+                        error_code: ErrorCode::RuntimeRestartInterrupted,
+                        failure_class: FailureClass::Runtime,
+                        safe_summary: "runtime restart interrupted the model attempt".to_owned(),
+                        cause_diagnostic_id: None,
+                        provider_error_ref: None,
+                        external_side_effect_status: ExternalSideEffectStatus::none(
+                            event.occurred_at,
+                        ),
+                    }),
+                })
+            }
+            _ => None,
+        });
+        let terminal = terminal.ok_or_else(|| EngineError::DiagnosticTerminalMissing {
+            call_ref: call_ref.clone(),
+        })?;
+        self.diagnostics.finish(diagnostic_id, terminal)?;
+        Ok(())
+    }
+
+    fn finish_tool_diagnostic_from_ledger(
+        &self,
+        diagnostic_id: &DiagnosticId,
+        run_id: &RunId,
+        call_ref: &CallRef,
+    ) -> Result<(), EngineError> {
+        if self.diagnostic_is_terminal(diagnostic_id)? {
+            return Ok(());
+        }
+        let started_at = self.diagnostic_started_at(diagnostic_id)?;
+        let events = self.run_events(run_id)?;
+        let terminal = events.iter().find_map(|event| match &event.event {
+            DomainEvent::ToolCallCompleted {
+                call_ref: event_call_ref,
+                payload_ref,
+                output_hash,
+                ..
+            } if event_call_ref == call_ref => Some(TerminalDiagnostic {
+                status: DiagnosticStatus::Succeeded,
+                ended_at: event.occurred_at.max(started_at),
+                ledger_event_refs: vec![event.event_id.clone()],
+                outcome: DiagnosticOutcome {
+                    output_payload_ref: Some(payload_ref.clone()),
+                    output_hash: Some(output_hash.clone()),
+                    ..DiagnosticOutcome::default()
+                },
+                failure: None,
+            }),
+            DomainEvent::ToolCallFailed {
+                call_ref: event_call_ref,
+                error,
+                side_effect_status,
+                ..
+            } if event_call_ref == call_ref => Some(TerminalDiagnostic {
+                status: DiagnosticStatus::Failed,
+                ended_at: event.occurred_at.max(started_at),
+                ledger_event_refs: vec![event.event_id.clone()],
+                outcome: DiagnosticOutcome::default(),
+                failure: Some(DiagnosticFailure {
+                    error_code: error.code.clone(),
+                    failure_class: FailureClass::Tool,
+                    safe_summary: error.safe_summary.clone(),
+                    cause_diagnostic_id: None,
+                    provider_error_ref: None,
+                    external_side_effect_status: side_effect_status.clone(),
+                }),
+            }),
+            DomainEvent::ToolCallAborted {
+                call_ref: event_call_ref,
+                tool_error_code,
+                side_effect_status,
+            } if event_call_ref == call_ref => {
+                let abandoned = tool_error_code.starts_with("RUNTIME_RESTART");
+                Some(TerminalDiagnostic {
+                    status: if abandoned {
+                        DiagnosticStatus::Abandoned
+                    } else {
+                        DiagnosticStatus::Cancelled
+                    },
+                    ended_at: event.occurred_at.max(started_at),
+                    ledger_event_refs: vec![event.event_id.clone()],
+                    outcome: DiagnosticOutcome::default(),
+                    failure: abandoned.then(|| DiagnosticFailure {
+                        error_code: ErrorCode::RuntimeRestartInterrupted,
+                        failure_class: FailureClass::Runtime,
+                        safe_summary: "runtime restart interrupted the Tool attempt".to_owned(),
+                        cause_diagnostic_id: None,
+                        provider_error_ref: None,
+                        external_side_effect_status: side_effect_status.clone(),
+                    }),
+                })
+            }
+            _ => None,
+        });
+        let terminal = terminal.ok_or_else(|| EngineError::DiagnosticTerminalMissing {
+            call_ref: call_ref.clone(),
+        })?;
+        self.diagnostics.finish(diagnostic_id, terminal)?;
+        Ok(())
+    }
+
+    fn finish_tool_validation_from_ledger(
+        &self,
+        diagnostic_id: &DiagnosticId,
+        run_id: &RunId,
+        call_ref: &CallRef,
+    ) -> Result<(), EngineError> {
+        if self.diagnostic_is_terminal(diagnostic_id)? {
+            return Ok(());
+        }
+        let started_at = self.diagnostic_started_at(diagnostic_id)?;
+        let events = self.run_events(run_id)?;
+        let terminal = events.iter().find_map(|event| match &event.event {
+            DomainEvent::ToolCallStarted {
+                call_ref: event_call_ref,
+                ..
+            } if event_call_ref == call_ref => Some(TerminalDiagnostic {
+                status: DiagnosticStatus::Succeeded,
+                ended_at: event.occurred_at.max(started_at),
+                ledger_event_refs: vec![event.event_id.clone()],
+                outcome: DiagnosticOutcome::default(),
+                failure: None,
+            }),
+            DomainEvent::ToolCallFailed {
+                call_ref: event_call_ref,
+                error,
+                side_effect_status,
+                ..
+            } if event_call_ref == call_ref => Some(TerminalDiagnostic {
+                status: DiagnosticStatus::Failed,
+                ended_at: event.occurred_at.max(started_at),
+                ledger_event_refs: vec![event.event_id.clone()],
+                outcome: DiagnosticOutcome::default(),
+                failure: Some(DiagnosticFailure {
+                    error_code: error.code.clone(),
+                    failure_class: FailureClass::Tool,
+                    safe_summary: error.safe_summary.clone(),
+                    cause_diagnostic_id: None,
+                    provider_error_ref: None,
+                    external_side_effect_status: side_effect_status.clone(),
+                }),
+            }),
+            _ => None,
+        });
+        let terminal = terminal.ok_or_else(|| EngineError::DiagnosticTerminalMissing {
+            call_ref: call_ref.clone(),
+        })?;
+        self.diagnostics.finish(diagnostic_id, terminal)?;
+        Ok(())
+    }
+
+    fn finish_provenance_diagnostic_from_ledger(
+        &self,
+        diagnostic_id: &DiagnosticId,
+        run_id: &RunId,
+    ) -> Result<(), EngineError> {
+        if self.diagnostic_is_terminal(diagnostic_id)? {
+            return Ok(());
+        }
+        let started_at = self.diagnostic_started_at(diagnostic_id)?;
+        let events = self.run_events(run_id)?;
+        let terminal = events.iter().find_map(|event| match &event.event {
+            DomainEvent::ProvenanceRejected { error } => Some(TerminalDiagnostic {
+                status: DiagnosticStatus::Failed,
+                ended_at: event.occurred_at.max(started_at),
+                ledger_event_refs: vec![event.event_id.clone()],
+                outcome: DiagnosticOutcome::default(),
+                failure: Some(DiagnosticFailure {
+                    error_code: error.code.clone(),
+                    failure_class: FailureClass::Provenance,
+                    safe_summary: error.safe_summary.clone(),
+                    cause_diagnostic_id: None,
+                    provider_error_ref: None,
+                    external_side_effect_status: ExternalSideEffectStatus::none(event.occurred_at),
+                }),
+            }),
+            DomainEvent::ArtifactPublished { .. } => Some(TerminalDiagnostic {
+                status: DiagnosticStatus::Succeeded,
+                ended_at: event.occurred_at.max(started_at),
+                ledger_event_refs: vec![event.event_id.clone()],
+                outcome: DiagnosticOutcome::default(),
+                failure: None,
+            }),
+            _ => None,
+        });
+        let terminal = terminal.ok_or(EngineError::ProvenanceDiagnosticTerminalMissing)?;
+        self.diagnostics.finish(diagnostic_id, terminal)?;
+        Ok(())
+    }
+
+    fn finish_recovered_diagnostics(&self, run_id: &RunId) -> Result<(), EngineError> {
+        loop {
+            let started = self.diagnostics.query(&DiagnosticQuery {
+                run_id: Some(run_id.clone()),
+                status: Some(DiagnosticStatus::Started),
+                ..DiagnosticQuery::default()
+            })?;
+            if started.is_empty() {
+                return Ok(());
+            }
+            let leaf = started
+                .iter()
+                .find(|candidate| {
+                    !started.iter().any(|possible_child| {
+                        possible_child.parent_diagnostic_id.as_ref()
+                            == Some(&candidate.diagnostic_id)
+                    })
+                })
+                .ok_or(EngineError::DiagnosticRecoveryCycle)?;
+            let result = match leaf.operation_kind {
+                OperationKind::ModelAttempt => leaf.call_ref.as_ref().map_or_else(
+                    || Err(EngineError::DiagnosticRecordMissingCallRef),
+                    |call_ref| {
+                        self.finish_model_diagnostic_from_ledger(
+                            &leaf.diagnostic_id,
+                            run_id,
+                            call_ref,
+                        )
+                    },
+                ),
+                OperationKind::ToolExecution => leaf.call_ref.as_ref().map_or_else(
+                    || Err(EngineError::DiagnosticRecordMissingCallRef),
+                    |call_ref| {
+                        self.finish_tool_diagnostic_from_ledger(
+                            &leaf.diagnostic_id,
+                            run_id,
+                            call_ref,
+                        )
+                    },
+                ),
+                OperationKind::ToolValidation => leaf.call_ref.as_ref().map_or_else(
+                    || Err(EngineError::DiagnosticRecordMissingCallRef),
+                    |call_ref| {
+                        self.finish_tool_validation_from_ledger(
+                            &leaf.diagnostic_id,
+                            run_id,
+                            call_ref,
+                        )
+                    },
+                ),
+                OperationKind::ProvenanceValidation => {
+                    self.finish_provenance_diagnostic_from_ledger(&leaf.diagnostic_id, run_id)
+                }
+                _ => self.finish_recovered_generic(&leaf.diagnostic_id, run_id),
+            };
+            match result {
+                Ok(()) => {}
+                Err(EngineError::DiagnosticTerminalMissing { .. })
+                | Err(EngineError::ProvenanceDiagnosticTerminalMissing) => {
+                    self.finish_recovered_generic(&leaf.diagnostic_id, run_id)?;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    fn finish_recovered_generic(
+        &self,
+        diagnostic_id: &DiagnosticId,
+        run_id: &RunId,
+    ) -> Result<(), EngineError> {
+        if self.diagnostic_is_terminal(diagnostic_id)? {
+            return Ok(());
+        }
+        let started_at = self.diagnostic_started_at(diagnostic_id)?;
+        let events = self.run_events(run_id)?;
+        let recovery_event = events
+            .iter()
+            .find(|event| matches!(event.event, DomainEvent::RunRecoveryAborted { .. }))
+            .ok_or(EngineError::RecoveryDiagnosticEventMissing)?;
+        let side_effect_status = events
+            .iter()
+            .find_map(|event| match &event.event {
+                DomainEvent::RunTerminated(termination) => {
+                    Some(termination.external_side_effect_status.clone())
+                }
+                _ => None,
+            })
+            .ok_or(EngineError::RecoveryDiagnosticEventMissing)?;
+        self.diagnostics.finish(
+            diagnostic_id,
+            TerminalDiagnostic {
+                status: DiagnosticStatus::Abandoned,
+                ended_at: recovery_event.occurred_at.max(started_at),
+                ledger_event_refs: vec![recovery_event.event_id.clone()],
+                outcome: DiagnosticOutcome::default(),
+                failure: Some(DiagnosticFailure {
+                    error_code: ErrorCode::RuntimeRestartInterrupted,
+                    failure_class: FailureClass::Runtime,
+                    safe_summary: "runtime restart interrupted the operation".to_owned(),
+                    cause_diagnostic_id: None,
+                    provider_error_ref: None,
+                    external_side_effect_status: side_effect_status,
+                }),
+            },
+        )?;
+        Ok(())
+    }
+
+    fn diagnostic_is_terminal(&self, diagnostic_id: &DiagnosticId) -> Result<bool, EngineError> {
+        self.diagnostics
+            .get(diagnostic_id)?
+            .map(|record| record.status.is_terminal())
+            .ok_or_else(|| EngineError::DiagnosticRecordMissing(diagnostic_id.clone()))
+    }
+
+    fn diagnostic_started_at(
+        &self,
+        diagnostic_id: &DiagnosticId,
+    ) -> Result<Timestamp, EngineError> {
+        self.diagnostics
+            .get(diagnostic_id)?
+            .map(|record| record.started_at)
+            .ok_or_else(|| EngineError::DiagnosticRecordMissing(diagnostic_id.clone()))
+    }
+
     fn now(&self) -> Timestamp {
         Timestamp::from_unix_millis(self.logical_clock.fetch_add(1, Ordering::SeqCst))
     }
+}
+
+fn normalize_model_context(
+    mut context: DiagnosticContext,
+    scope: &EventScope,
+    run_id: &RunId,
+    turn_id: &TurnId,
+    call_ref: &CallRef,
+    command_id: &CommandId,
+) -> Result<DiagnosticContext, EngineError> {
+    let thread_id = match scope {
+        EventScope::Thread(thread_id) => thread_id,
+        EventScope::Profile(_) | EventScope::Workspace(_) | EventScope::Session(_) => {
+            return Err(EngineError::SubmitRequiresThreadScope);
+        }
+    };
+    if context.trace_id.is_none() {
+        return Err(EngineError::DiagnosticContextInvalid(
+            "trace_id is required".to_owned(),
+        ));
+    }
+    if context
+        .thread_id
+        .as_ref()
+        .is_some_and(|value| value != thread_id)
+        || context.run_id.as_ref().is_some_and(|value| value != run_id)
+        || context
+            .turn_id
+            .as_ref()
+            .is_some_and(|value| value != turn_id)
+        || context
+            .call_ref
+            .as_ref()
+            .is_some_and(|value| value != call_ref)
+        || context
+            .command_id
+            .as_ref()
+            .is_some_and(|value| value != command_id)
+    {
+        return Err(EngineError::DiagnosticContextInvalid(
+            "context IDs conflict with the submitted command".to_owned(),
+        ));
+    }
+    context.thread_id = Some(thread_id.clone());
+    context.run_id = Some(run_id.clone());
+    context.turn_id = Some(turn_id.clone());
+    context.call_ref = Some(call_ref.clone());
+    context.command_id = Some(command_id.clone());
+    Ok(context)
+}
+
+fn child_diagnostic_context(
+    context: &DiagnosticContext,
+    call_ref: &CallRef,
+    parent_diagnostic_id: &DiagnosticId,
+) -> DiagnosticContext {
+    let mut child = context.clone();
+    child.call_ref = Some(call_ref.clone());
+    child.parent_diagnostic_id = Some(parent_diagnostic_id.clone());
+    child
 }
 
 const fn lineage_error_code(error: &crate::LineageError) -> ErrorCode {
@@ -2157,6 +2813,8 @@ pub enum EngineError {
     #[error(transparent)]
     Payload(#[from] PayloadStoreError),
     #[error(transparent)]
+    Diagnostic(#[from] DiagnosticStoreError),
+    #[error(transparent)]
     Lineage(#[from] crate::LineageError),
     #[error("runtime owner state is corrupt")]
     OwnerStateCorrupt,
@@ -2201,6 +2859,20 @@ pub enum EngineError {
     Serialization(#[source] serde_json::Error),
     #[error("generated identifier is invalid: {0}")]
     InvalidIdentifier(String),
+    #[error("DiagnosticContext is invalid: {0}")]
+    DiagnosticContextInvalid(String),
+    #[error("call {call_ref} has no committed diagnostic terminal event")]
+    DiagnosticTerminalMissing { call_ref: CallRef },
+    #[error("provenance validation has no committed diagnostic terminal event")]
+    ProvenanceDiagnosticTerminalMissing,
+    #[error("diagnostic recovery graph contains a parent cycle")]
+    DiagnosticRecoveryCycle,
+    #[error("diagnostic record is missing its call reference")]
+    DiagnosticRecordMissingCallRef,
+    #[error("recovery ledger event required to close diagnostics is missing")]
+    RecoveryDiagnosticEventMissing,
+    #[error("diagnostic record {0} is missing")]
+    DiagnosticRecordMissing(DiagnosticId),
 }
 
 impl EngineError {

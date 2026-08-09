@@ -31,6 +31,7 @@ fn stop_during_model_wait_cancels_without_publishing_and_thread_remains_usable()
         payloads,
         provider.clone(),
         b"policy".to_vec(),
+        Arc::new(arcwise_runtime::DiagnosticStore::open_in_memory().into_valid()),
     ));
     let thread_id = ThreadId::generate();
     let session_id = SessionId::generate();
@@ -130,6 +131,7 @@ fn stop_during_tool_execution_preserves_unknown_external_effect() {
             payloads,
             provider.clone(),
             b"policy".to_vec(),
+            Arc::new(arcwise_runtime::DiagnosticStore::open_in_memory().into_valid()),
         )
         .with_tools(Arc::new(registry)),
     );

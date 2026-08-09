@@ -6,14 +6,16 @@ use std::sync::{
 use std::time::Duration;
 
 use arcwise_contracts::{
-    CallRef, ClientInstanceId, CommandEnvelope, CommandId, DomainEvent, EventScope,
-    ExternalEffectState, IdempotencyKey, ModelDirective, ModelFailure, ModelRequest, ModelResponse,
-    ModelUsage, RequestId, RunId, RunStatus, RunTerminationKind, SessionId, SubmitTextCommand,
-    ThreadId, ToolDescriptor, ToolEffectClass, ToolFailure, ToolOutput, ToolRequest,
+    CallRef, ClientInstanceId, CommandEnvelope, CommandId, DiagnosticQuery, DiagnosticStatus,
+    DomainEvent, EventScope, ExternalEffectState, IdempotencyKey, ModelDirective, ModelFailure,
+    ModelRequest, ModelResponse, ModelUsage, OperationKind, RequestId, RunId, RunStatus,
+    RunTerminationKind, SessionId, SubmitTextCommand, ThreadId, ToolDescriptor, ToolEffectClass,
+    ToolFailure, ToolOutput, ToolRequest,
 };
 use arcwise_providers::{CancellationToken, ModelProvider, ScriptedProvider};
 use arcwise_runtime::{
-    Engine, InMemoryKeyStore, ProtectedPayloadStore, SqliteLedger, ToolExecutor, ToolRegistry,
+    DiagnosticStore, Engine, InMemoryKeyStore, ProtectedPayloadStore, SqliteLedger, ToolExecutor,
+    ToolRegistry,
 };
 use serde_json::json;
 
@@ -22,6 +24,7 @@ fn committed_command_replays_after_reopen_without_repeating_model_effect() {
     let directory = tempfile::tempdir().into_valid();
     let ledger_path = directory.path().join("arcwise.sqlite");
     let payload_path = directory.path().join("payloads");
+    let diagnostic_path = directory.path().join("diagnostics.sqlite3");
     let keys = Arc::new(InMemoryKeyStore::new());
     let command = fixed_submit_command();
 
@@ -41,6 +44,7 @@ fn committed_command_replays_after_reopen_without_repeating_model_effect() {
         first_payloads,
         first_provider.clone(),
         b"policy".to_vec(),
+        Arc::new(DiagnosticStore::open(&diagnostic_path).into_valid()),
     );
     let first_outcome = first_engine.submit_text(&command).into_valid();
     assert_eq!(first_provider.request_count(), 1);
@@ -57,6 +61,7 @@ fn committed_command_replays_after_reopen_without_repeating_model_effect() {
         reopened_payloads,
         reopened_provider.clone(),
         b"policy".to_vec(),
+        Arc::new(DiagnosticStore::open(&diagnostic_path).into_valid()),
     );
 
     let replayed_outcome = reopened_engine.submit_text(&command).into_valid();
@@ -77,11 +82,13 @@ fn recovery_aborts_model_wait_and_rejects_the_late_worker_result() {
     let (started_tx, started_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel();
     let blocked_provider = Arc::new(RecoveryBlockingProvider::new(started_tx, release_rx));
+    let diagnostics = Arc::new(DiagnosticStore::open_in_memory().into_valid());
     let active_engine = Arc::new(Engine::new(
         ledger.clone(),
         payloads.clone(),
         blocked_provider.clone(),
         b"policy".to_vec(),
+        diagnostics.clone(),
     ));
     let command = generated_submit_command("recover model boundary");
     let worker_engine = active_engine.clone();
@@ -95,6 +102,7 @@ fn recovery_aborts_model_wait_and_rejects_the_late_worker_result() {
         payloads,
         recovery_provider.clone(),
         b"policy".to_vec(),
+        diagnostics.clone(),
     );
     let recovered = recovery_engine.recover_incomplete_runs().into_valid();
     assert_eq!(recovered.len(), 1);
@@ -104,6 +112,15 @@ fn recovery_aborts_model_wait_and_rejects_the_late_worker_result() {
         RunTerminationKind::RuntimeFailure
     );
     assert_eq!(recovered[0].termination.terminal_status, RunStatus::Aborted);
+    let model_diagnostics = diagnostics
+        .query(&DiagnosticQuery {
+            run_id: Some(run_id.clone()),
+            operation_kind: Some(OperationKind::ModelAttempt),
+            ..DiagnosticQuery::default()
+        })
+        .into_valid();
+    assert_eq!(model_diagnostics.len(), 1);
+    assert_eq!(model_diagnostics[0].status, DiagnosticStatus::Abandoned);
     assert_eq!(recovered[0].termination.affected_call_refs, vec![call_ref]);
     assert_eq!(
         recovered[0].termination.external_side_effect_status.state,
@@ -159,12 +176,14 @@ fn recovery_marks_dispatched_mutating_tool_unknown_and_rejects_late_success() {
     let tool = Arc::new(RecoveryBlockingTool::new(started_tx, release_rx));
     let mut registry = ToolRegistry::new();
     registry.register(tool.clone()).into_valid();
+    let diagnostics = Arc::new(DiagnosticStore::open_in_memory().into_valid());
     let active_engine = Arc::new(
         Engine::new(
             ledger.clone(),
             payloads.clone(),
             provider.clone(),
             b"policy".to_vec(),
+            diagnostics.clone(),
         )
         .with_tools(Arc::new(registry)),
     );
@@ -179,6 +198,7 @@ fn recovery_marks_dispatched_mutating_tool_unknown_and_rejects_late_success() {
         payloads,
         recovery_provider.clone(),
         b"policy".to_vec(),
+        diagnostics.clone(),
     );
     let recovered = recovery_engine.recover_incomplete_runs().into_valid();
     assert_eq!(recovered.len(), 1);
@@ -190,6 +210,22 @@ fn recovery_marks_dispatched_mutating_tool_unknown_and_rejects_late_success() {
     assert_eq!(
         recovered[0].termination.external_side_effect_status.state,
         ExternalEffectState::OutcomeUnknown
+    );
+    let tool_diagnostics = diagnostics
+        .query(&DiagnosticQuery {
+            run_id: Some(run_id.clone()),
+            operation_kind: Some(OperationKind::ToolExecution),
+            ..DiagnosticQuery::default()
+        })
+        .into_valid();
+    assert_eq!(tool_diagnostics.len(), 1);
+    assert_eq!(tool_diagnostics[0].status, DiagnosticStatus::Abandoned);
+    assert_eq!(
+        tool_diagnostics[0]
+            .failure
+            .as_ref()
+            .map(|failure| failure.external_side_effect_status.state),
+        Some(ExternalEffectState::OutcomeUnknown)
     );
     release_tx.send(()).into_valid();
     let late_outcome = worker.join().into_valid().into_valid();
@@ -229,7 +265,13 @@ fn run_message_and_artifact_projection_rebuilds_from_ledger_with_same_hash() {
         },
         usage: ModelUsage::default(),
     })]));
-    let engine = Engine::new(ledger.clone(), payloads, provider, b"policy".to_vec());
+    let engine = Engine::new(
+        ledger.clone(),
+        payloads,
+        provider,
+        b"policy".to_vec(),
+        Arc::new(DiagnosticStore::open_in_memory().into_valid()),
+    );
     let outcome = engine
         .submit_text(&generated_submit_command("问题e\u{301}"))
         .into_valid();

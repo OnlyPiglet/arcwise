@@ -67,8 +67,14 @@ fn rejected_publication(error: LineageError) -> (arcwise_runtime::RunOutcome, Ve
         },
         usage: ModelUsage::default(),
     })]));
-    let engine = Engine::new(ledger.clone(), payloads, provider, b"policy".to_vec())
-        .with_publication_validator(Arc::new(RejectPublication { error }));
+    let engine = Engine::new(
+        ledger.clone(),
+        payloads,
+        provider,
+        b"policy".to_vec(),
+        Arc::new(arcwise_runtime::DiagnosticStore::open_in_memory().into_valid()),
+    )
+    .with_publication_validator(Arc::new(RejectPublication { error }));
 
     let outcome = engine
         .submit_text(&submit_command("provenance test"))

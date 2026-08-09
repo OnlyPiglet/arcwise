@@ -3453,6 +3453,12 @@ pub struct DiagnosticFailure {
 - `diagnostic` exporter 或展示投影失败不得改写领域结果，但必须产生本地 health record、递增 metric，并让诊断查询显示 exporter failure；schema、redaction 或关联完整性失败不得静默丢弃记录，调用方必须收到 typed failure。required audit/ledger failure 始终按其领域 policy fail closed。
 - 诊断事件不得驱动状态机、隐式 retry、provider fallback 或权限决策。重试只可由已解析 policy 启动，并为每个 attempt 建立新的 child diagnostic；最终成功不得覆盖前序失败。
 
+Phase 0 当前已启用的实现仍遵守“四个真实 crate”的边界：公共 `DiagnosticId`、`TraceId`、`DiagnosticContext`、operation/stage/status 枚举和查询结果由 `arcwise-contracts` 定义；append-only diagnostic store 暂时是 `arcwise-runtime` 的内部模块，不提前创建空的 `arcwise-observability` crate。Engine 构造时必须显式取得一个 `DiagnosticStore`，调用方不能退化为无诊断运行；TUI/后续 Desktop 生产装配必须给它持久化路径，内存 store 只用于测试。
+
+当前 diagnostic store 使用独立的 SQLite schema v1。它只追加 `started`、单一 terminal 和 payload-retention tombstone 事件，查询结果由事件 fold 得到；不更新或删除旧事件，也不成为可重放的领域事实源。store 可按 diagnostic、trace、Thread/Run/Turn、call/resource、operation/stage/status、error/cause 和时间过滤，并从 call/resource 展开父子操作树。payload 清理只移除受控 `PayloadRef`，保留 hash、关系和 tombstone；重启后查询语义不变。
+
+本切片已接入 Model attempt、Tool validation/execution 和 Provenance validation。调用方通过 `submit_text_with_context` 显式传入 context，Runtime 校验并补齐本次生成的 Thread/Run/Turn/call/command ID；普通 `submit_text` 为单进程调用生成新的 trace。Tool validation、Tool execution、第二次 Model call 和 Provenance validation 是首个 Model attempt 的受测子操作；父操作不能在仍有 started 子操作时结束。终态只在对应 Ledger terminal event 成功提交后写入 diagnostic stream，并保存相关 event ref；正文不写诊断。恢复流程在提交 `RunRecoveryAborted` 后按子到父顺序把未结束操作标记为 `abandoned`，保留 `outcome_unknown`，迟到 worker 不得再追加第二个终态。跨进程协议、diagnostic health/export、授权 bundle 和 TUI/Desktop 诊断入口尚未在本切片启用，不能据此把完整 `E2E-OBS-003` 标为通过。
+
 ### 19.3 用户和运维查询
 
 公共 SDK 提供只读 `diagnostics.query`、`diagnostics.get_tree` 和两步诊断导出。TUI 至少能从 Run、ToolCall、ModelCall 和 typed error 打开诊断树；Desktop 的 Run/Trace Inspector 显示 stage、attempt、耗时、stable code、安全摘要、cause chain、关联 Ledger/Trace refs 和 payload 是否已被 retention 清除。诊断视图不得向无权主体透露 prompt、credential、私有 capability 内容或 Source 正文。

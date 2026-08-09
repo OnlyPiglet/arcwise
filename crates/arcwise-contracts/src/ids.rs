@@ -93,6 +93,8 @@ string_id!(ClientInstanceId, "client");
 string_id!(LineageNodeId, "lineage-node");
 string_id!(DerivationEdgeId, "derivation-edge");
 string_id!(TraceEventId, "trace-event");
+string_id!(TraceId, "trace");
+string_id!(DiagnosticId, "diagnostic");
 string_id!(ArtifactRef, "artifact");
 string_id!(CheckpointRef, "checkpoint");
 string_id!(ErrorRef, "error");

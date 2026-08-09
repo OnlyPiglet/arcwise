@@ -51,8 +51,14 @@ fn in_process_client_submits_to_engine_and_projects_real_tool_and_lineage_data()
     let mut registry = ToolRegistry::new();
     registry.register(tool).into_valid();
     let engine = Arc::new(
-        Engine::new(ledger, payloads, provider, b"base policy".to_vec())
-            .with_tools(Arc::new(registry)),
+        Engine::new(
+            ledger,
+            payloads,
+            provider,
+            b"base policy".to_vec(),
+            Arc::new(arcwise_runtime::DiagnosticStore::open_in_memory().into_valid()),
+        )
+        .with_tools(Arc::new(registry)),
     );
     let client = InProcessRuntimeClient::new(
         engine,

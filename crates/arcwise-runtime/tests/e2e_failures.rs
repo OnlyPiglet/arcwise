@@ -34,6 +34,7 @@ fn model_failure_retains_request_identity_and_never_publishes() {
         payloads,
         provider.clone(),
         b"policy".to_vec(),
+        Arc::new(arcwise_runtime::DiagnosticStore::open_in_memory().into_valid()),
     );
     let command = submit_command("model failure");
 
@@ -106,6 +107,7 @@ fn tool_failure_is_not_observation_or_plausible_success() {
         payloads,
         provider.clone(),
         b"policy".to_vec(),
+        Arc::new(arcwise_runtime::DiagnosticStore::open_in_memory().into_valid()),
     )
     .with_tools(Arc::new(registry));
 
@@ -164,6 +166,7 @@ fn event_commit_failure_is_rolled_back_and_never_acknowledged_or_dispatched() {
         payloads,
         provider.clone(),
         b"policy".to_vec(),
+        Arc::new(arcwise_runtime::DiagnosticStore::open_in_memory().into_valid()),
     );
     let command = submit_command("commit must fail");
 
