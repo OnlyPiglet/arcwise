@@ -1,0 +1,206 @@
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    ActorRef, CallRef, ClientInstanceId, CommandId, DerivationEdge, EventId,
+    ExternalSideEffectStatus, IdempotencyKey, LineageNode, MessageId, PayloadRef, ProfileId,
+    RequestId, RunId, RunStatus, RunTermination, SerializedError, SessionId, Sha256Digest,
+    ThreadId, Timestamp, ToolEffectClass, TurnId, UserActionId, WorkspaceId,
+};
+
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArtifactRole {
+    Intermediate,
+    Deliverable,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArtifactAudience {
+    Runtime,
+    Team,
+    User,
+}
+
+#[derive(
+    Clone, Copy, Debug, Deserialize, JsonSchema, Ord, PartialEq, Eq, PartialOrd, Serialize,
+)]
+#[serde(transparent)]
+pub struct CommitPosition(u64);
+
+impl CommitPosition {
+    pub fn new(value: u64) -> Result<Self, PositionError> {
+        if value == 0 {
+            return Err(PositionError::Zero);
+        }
+        Ok(Self(value))
+    }
+
+    #[must_use]
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+#[derive(Clone, Debug, thiserror::Error, PartialEq, Eq)]
+pub enum PositionError {
+    #[error("commit position starts at one")]
+    Zero,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, Ord, PartialEq, Eq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EventScope {
+    Profile(ProfileId),
+    Workspace(WorkspaceId),
+    Session(SessionId),
+    Thread(ThreadId),
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UserActionKind {
+    StopRun,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandEnvelope<T> {
+    pub request_id: RequestId,
+    pub command_id: CommandId,
+    pub idempotency_key: IdempotencyKey,
+    pub client_instance_id: ClientInstanceId,
+    pub scope: EventScope,
+    pub expected_scope_sequence: Option<u64>,
+    pub session_control_lease: Option<String>,
+    pub payload: T,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
+#[serde(tag = "type", content = "data", rename_all = "snake_case")]
+pub enum DomainEvent {
+    UserActionRecorded {
+        action_id: UserActionId,
+        action: UserActionKind,
+        actor: ActorRef,
+    },
+    UserMessageRecorded {
+        message_id: MessageId,
+        payload_ref: PayloadRef,
+        content_hash: Sha256Digest,
+        content_code_point_length: u64,
+    },
+    RunStarted {
+        snapshot_hash: Sha256Digest,
+    },
+    RunStageChanged {
+        status: RunStatus,
+    },
+    ModelCallStarted {
+        call_ref: CallRef,
+    },
+    ModelCallCompleted {
+        call_ref: CallRef,
+        provider_request_id: String,
+    },
+    ModelCallFailed {
+        call_ref: CallRef,
+        provider_request_id: Option<String>,
+        provider_error_code: String,
+        error: SerializedError,
+    },
+    ModelCallAborted {
+        call_ref: CallRef,
+        provider_request_id: Option<String>,
+        reason_code: String,
+    },
+    ToolCallStarted {
+        call_ref: CallRef,
+        tool_name: String,
+        argument_hash: Sha256Digest,
+        effect_class: ToolEffectClass,
+    },
+    ToolCallCompleted {
+        call_ref: CallRef,
+        payload_ref: PayloadRef,
+        output_hash: Sha256Digest,
+        side_effect_status: ExternalSideEffectStatus,
+    },
+    ToolCallFailed {
+        call_ref: CallRef,
+        tool_error_code: String,
+        error: SerializedError,
+        side_effect_status: ExternalSideEffectStatus,
+    },
+    ToolCallAborted {
+        call_ref: CallRef,
+        tool_error_code: String,
+        side_effect_status: ExternalSideEffectStatus,
+    },
+    RunStopRequested {
+        action_id: UserActionId,
+        requested_at: Timestamp,
+        affected_call_refs: Vec<CallRef>,
+        external_side_effect_status: ExternalSideEffectStatus,
+    },
+    RunRecoveryAborted {
+        reason_code: String,
+        interrupted_call_refs: Vec<CallRef>,
+    },
+    MessageStarted {
+        message_id: MessageId,
+    },
+    MessageDelta {
+        message_id: MessageId,
+        delta_index: u64,
+        payload_ref: PayloadRef,
+        content_hash: Sha256Digest,
+        cumulative_code_point_length: u64,
+    },
+    MessageEnded {
+        message_id: MessageId,
+        payload_ref: PayloadRef,
+        content_hash: Sha256Digest,
+        content_code_point_length: u64,
+        delta_count: u64,
+    },
+    MessageAborted {
+        message_id: MessageId,
+        error: SerializedError,
+    },
+    LineageNodeCreated(LineageNode),
+    DerivationEdgeCreated(DerivationEdge),
+    ArtifactSealed {
+        artifact_ref: crate::ArtifactRef,
+        role: ArtifactRole,
+        audience: ArtifactAudience,
+        content_hash: Sha256Digest,
+        lineage_node_id: crate::LineageNodeId,
+    },
+    ArtifactValidated {
+        artifact_ref: crate::ArtifactRef,
+    },
+    ArtifactPublished {
+        artifact_ref: crate::ArtifactRef,
+        content_hash: Sha256Digest,
+    },
+    RunTerminated(RunTermination),
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventEnvelope {
+    pub event_id: EventId,
+    pub commit_position: CommitPosition,
+    pub scope: EventScope,
+    pub run_id: Option<RunId>,
+    pub turn_id: Option<TurnId>,
+    pub scope_sequence: u64,
+    pub causation_command_id: Option<CommandId>,
+    pub payload_refs: Vec<PayloadRef>,
+    pub event: DomainEvent,
+    pub occurred_at: Timestamp,
+    pub previous_hash: Option<Sha256Digest>,
+    pub event_hash: Sha256Digest,
+}

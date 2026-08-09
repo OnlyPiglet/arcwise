@@ -1,0 +1,43 @@
+[workspace]
+members = [
+    "crates/arcwise-contracts",
+    "crates/arcwise-providers",
+    "crates/arcwise-runtime",
+    "crates/arcwise-tui",
+]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+rust-version = "1.97.1"
+
+[workspace.dependencies]
+arcwise-contracts = { path = "crates/arcwise-contracts" }
+arcwise-providers = { path = "crates/arcwise-providers" }
+arcwise-runtime = { path = "crates/arcwise-runtime" }
+chacha20poly1305 = "0.10.1"
+jsonschema = { version = "0.49.8", default-features = false }
+rand_core = { version = "0.6.4", features = ["getrandom"] }
+schemars = "1.0.4"
+rusqlite = { version = "0.37.0", features = ["bundled"] }
+serde = { version = "1.0.219", features = ["derive"] }
+serde_json = "1.0.140"
+sha2 = "0.10.9"
+thiserror = "2.0.12"
+uuid = { version = "1.16.0", features = ["serde", "v4"] }
+zeroize = "1.8.1"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+expect_used = "deny"
+panic = "deny"
+unwrap_used = "deny"
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+strip = "symbols"

@@ -1,0 +1,212 @@
+use std::{fs, sync::Arc};
+
+use arcwise_contracts::{PayloadPurpose, SessionId};
+use arcwise_runtime::{InMemoryKeyStore, KeyStore, ProtectedPayloadStore, SqliteLedger};
+
+#[test]
+fn payloads_are_encrypted_and_bound_to_session_and_purpose() {
+    let directory = tempfile::tempdir().into_valid();
+    let ledger = Arc::new(SqliteLedger::open_in_memory().into_valid());
+    let keys = Arc::new(InMemoryKeyStore::new());
+    let store = ProtectedPayloadStore::new(directory.path(), ledger, keys).into_valid();
+    let session = SessionId::parse("session-1").into_valid();
+    let plaintext = b"private message body";
+
+    let descriptor = store
+        .seal(&session, PayloadPurpose::Message, "text/plain", plaintext)
+        .into_valid();
+    assert_eq!(
+        store
+            .open(&descriptor.payload_ref, &session, PayloadPurpose::Message)
+            .into_valid(),
+        plaintext
+    );
+
+    let other_session = SessionId::parse("session-2").into_valid();
+    assert!(
+        store
+            .open(
+                &descriptor.payload_ref,
+                &other_session,
+                PayloadPurpose::Message
+            )
+            .is_err()
+    );
+    assert!(
+        store
+            .open(
+                &descriptor.payload_ref,
+                &session,
+                PayloadPurpose::ToolResult
+            )
+            .is_err()
+    );
+
+    let stored_bytes = read_all_files(directory.path());
+    assert!(!contains_bytes(&stored_bytes, plaintext));
+}
+
+#[test]
+fn locked_or_destroyed_keys_fail_without_generating_replacements() {
+    let directory = tempfile::tempdir().into_valid();
+    let ledger = Arc::new(SqliteLedger::open_in_memory().into_valid());
+    let keys = Arc::new(InMemoryKeyStore::new());
+    let store = ProtectedPayloadStore::new(directory.path(), ledger, keys.clone()).into_valid();
+    let session = SessionId::parse("session-1").into_valid();
+    let descriptor = store
+        .seal(&session, PayloadPurpose::UserInput, "text/plain", b"secret")
+        .into_valid();
+
+    keys.set_locked(true).into_valid();
+    assert!(
+        store
+            .open(&descriptor.payload_ref, &session, PayloadPurpose::UserInput)
+            .is_err()
+    );
+    assert!(
+        store
+            .seal(
+                &session,
+                PayloadPurpose::Message,
+                "text/plain",
+                b"new secret"
+            )
+            .is_err()
+    );
+
+    keys.set_locked(false).into_valid();
+    keys.destroy_session(&session).into_valid();
+    assert!(
+        store
+            .open(&descriptor.payload_ref, &session, PayloadPurpose::UserInput)
+            .is_err()
+    );
+    assert!(
+        store
+            .seal(
+                &session,
+                PayloadPurpose::Message,
+                "text/plain",
+                b"replacement"
+            )
+            .is_err()
+    );
+}
+
+#[test]
+fn phase_zero_payload_matrix_is_encrypted_and_destroyed_as_one_session() {
+    let directory = tempfile::tempdir().into_valid();
+    let ledger_path = directory.path().join("ledger.sqlite");
+    let blob_path = directory.path().join("blobs");
+    let ledger = Arc::new(SqliteLedger::open(&ledger_path).into_valid());
+    let keys = Arc::new(InMemoryKeyStore::new());
+    let store = ProtectedPayloadStore::new(&blob_path, ledger.clone(), keys.clone()).into_valid();
+    let session = SessionId::parse("session-matrix").into_valid();
+    let fixtures = [
+        (PayloadPurpose::UserInput, b"matrix-user-input".as_slice()),
+        (PayloadPurpose::Message, b"matrix-agent-message".as_slice()),
+        (PayloadPurpose::ToolResult, b"matrix-tool-result".as_slice()),
+    ];
+    let mut descriptors = Vec::new();
+
+    for (purpose, plaintext) in fixtures {
+        let descriptor = store
+            .seal(&session, purpose, "text/plain", plaintext)
+            .into_valid();
+        assert_eq!(
+            store
+                .open(&descriptor.payload_ref, &session, purpose)
+                .into_valid(),
+            plaintext
+        );
+        let wrong_purpose = match purpose {
+            PayloadPurpose::UserInput => PayloadPurpose::Message,
+            PayloadPurpose::Message | PayloadPurpose::ToolResult => PayloadPurpose::UserInput,
+            PayloadPurpose::Source
+            | PayloadPurpose::Context
+            | PayloadPurpose::Artifact
+            | PayloadPurpose::Voice
+            | PayloadPurpose::Diagnostic => {
+                eprintln!("fixture contains a payload purpose not activated in Phase 0");
+                std::process::abort();
+            }
+        };
+        assert!(
+            store
+                .open(&descriptor.payload_ref, &session, wrong_purpose)
+                .is_err()
+        );
+        descriptors.push((purpose, plaintext.to_vec(), descriptor));
+    }
+
+    let other_session = SessionId::parse("session-matrix-other").into_valid();
+    for (purpose, _, descriptor) in &descriptors {
+        assert!(
+            store
+                .open(&descriptor.payload_ref, &other_session, *purpose)
+                .is_err()
+        );
+    }
+    let stored_bytes = read_all_files(directory.path());
+    for (_, plaintext, _) in &descriptors {
+        assert!(!contains_bytes(&stored_bytes, plaintext));
+    }
+
+    keys.destroy_session(&session).into_valid();
+    keys.destroy_session(&session).into_valid();
+    for (purpose, _, descriptor) in &descriptors {
+        assert!(
+            store
+                .open(&descriptor.payload_ref, &session, *purpose)
+                .is_err()
+        );
+    }
+    assert!(
+        store
+            .seal(
+                &session,
+                PayloadPurpose::ToolResult,
+                "text/plain",
+                b"must not get a replacement key",
+            )
+            .is_err()
+    );
+}
+
+fn read_all_files(root: &std::path::Path) -> Vec<Vec<u8>> {
+    let mut result = Vec::new();
+    let entries = fs::read_dir(root).into_valid();
+    for entry in entries {
+        let path = entry.into_valid().path();
+        if path.is_dir() {
+            result.extend(read_all_files(&path));
+        } else if path.is_file() {
+            result.push(fs::read(path).into_valid());
+        }
+    }
+    result
+}
+
+fn contains_bytes(haystacks: &[Vec<u8>], needle: &[u8]) -> bool {
+    haystacks.iter().any(|haystack| {
+        haystack
+            .windows(needle.len())
+            .any(|window| window == needle)
+    })
+}
+
+trait IntoValid<T> {
+    fn into_valid(self) -> T;
+}
+
+impl<T, E: core::fmt::Debug> IntoValid<T> for Result<T, E> {
+    fn into_valid(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => {
+                eprintln!("unexpected error: {error:?}");
+                std::process::abort();
+            }
+        }
+    }
+}

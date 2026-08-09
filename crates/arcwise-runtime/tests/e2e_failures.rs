@@ -1,0 +1,275 @@
+use std::sync::Arc;
+
+use arcwise_contracts::{
+    ClientInstanceId, CommandEnvelope, CommandId, DomainEvent, ErrorCode, EventEnvelope,
+    EventScope, ExternalEffectState, IdempotencyKey, LineageNodeKind, ModelDirective, ModelFailure,
+    ModelResponse, ModelUsage, RequestId, RunStatus, RunTerminationKind, SessionId,
+    SubmitTextCommand, ThreadId, ToolEffectClass, ToolFailure,
+};
+use arcwise_providers::ScriptedProvider;
+use arcwise_runtime::{
+    Engine, InMemoryKeyStore, ProtectedPayloadStore, ScriptedTool, SqliteLedger, ToolRegistry,
+};
+use serde_json::json;
+
+#[test]
+fn model_failure_retains_request_identity_and_never_publishes() {
+    let directory = tempfile::tempdir().into_valid();
+    let ledger = Arc::new(SqliteLedger::open_in_memory().into_valid());
+    let keys = Arc::new(InMemoryKeyStore::new());
+    let payloads =
+        Arc::new(ProtectedPayloadStore::new(directory.path(), ledger.clone(), keys).into_valid());
+    let provider = Arc::new(ScriptedProvider::new(vec![Err(ModelFailure {
+        provider_request_id: Some("provider-failed-1".to_owned()),
+        stable_code: "MODEL_UPSTREAM_TIMEOUT".to_owned(),
+        safe_summary: "model request timed out".to_owned(),
+        retryable: true,
+    })]));
+    let engine = Engine::new(
+        ledger.clone(),
+        payloads,
+        provider.clone(),
+        b"policy".to_vec(),
+    );
+    let command = submit_command("model failure");
+
+    let outcome = engine.submit_text(&command).into_valid();
+
+    assert_eq!(provider.request_count(), 1);
+    assert!(outcome.published_text.is_none());
+    assert!(outcome.artifact_ref.is_none());
+    assert_eq!(outcome.termination_count, 1);
+    assert_eq!(outcome.termination.kind, RunTerminationKind::ModelFailure);
+    assert_eq!(outcome.termination.terminal_status, RunStatus::Failed);
+    let error = outcome.error.as_ref().into_present("model failure error");
+    assert_eq!(error.code, ErrorCode::ModelProviderFailure);
+    assert_eq!(error.safe_summary, "model request timed out");
+    assert_eq!(error.context.run_id.as_ref(), Some(&outcome.run_id));
+    assert_eq!(error.context.turn_id.as_ref(), Some(&outcome.turn_id));
+
+    let events = ledger.replay(None, 200).into_valid();
+    let failure = model_failure(&events);
+    assert_eq!(
+        failure.provider_request_id.as_deref(),
+        Some("provider-failed-1")
+    );
+    assert_eq!(failure.provider_error_code, "MODEL_UPSTREAM_TIMEOUT");
+    assert_eq!(
+        failure.error.context.call_ref.as_ref(),
+        outcome.termination.affected_call_refs.first()
+    );
+    assert_eq!(count_events(&events, EventKind::ModelStarted), 1);
+    assert_eq!(count_events(&events, EventKind::ModelFailed), 1);
+    assert_eq!(count_events(&events, EventKind::ModelCompleted), 0);
+    assert_eq!(count_events(&events, EventKind::Published), 0);
+}
+
+#[test]
+fn tool_failure_is_not_observation_or_plausible_success() {
+    let directory = tempfile::tempdir().into_valid();
+    let ledger = Arc::new(SqliteLedger::open_in_memory().into_valid());
+    let keys = Arc::new(InMemoryKeyStore::new());
+    let payloads =
+        Arc::new(ProtectedPayloadStore::new(directory.path(), ledger.clone(), keys).into_valid());
+    let provider = Arc::new(ScriptedProvider::new(vec![Ok(ModelResponse {
+        provider_request_id: "provider-tool-call".to_owned(),
+        directive: ModelDirective::ToolCall {
+            tool_name: "lookup".to_owned(),
+            arguments: json!({"query": "arcwise"}),
+        },
+        usage: ModelUsage::default(),
+    })]));
+    let tool = Arc::new(ScriptedTool::new(
+        "lookup",
+        json!({
+            "type": "object",
+            "properties": {"query": {"type": "string"}},
+            "required": ["query"],
+            "additionalProperties": false
+        }),
+        ToolEffectClass::IdempotentExternalMutation,
+        vec![Err(ToolFailure {
+            stable_code: "LOOKUP_TIMEOUT".to_owned(),
+            safe_summary: "lookup timed out after dispatch".to_owned(),
+            external_effect_state: ExternalEffectState::OutcomeUnknown,
+            retryable: true,
+        })],
+    ));
+    let mut registry = ToolRegistry::new();
+    registry.register(tool.clone()).into_valid();
+    let engine = Engine::new(
+        ledger.clone(),
+        payloads,
+        provider.clone(),
+        b"policy".to_vec(),
+    )
+    .with_tools(Arc::new(registry));
+
+    let outcome = engine
+        .submit_text(&submit_command("tool failure"))
+        .into_valid();
+
+    assert_eq!(provider.request_count(), 1);
+    assert_eq!(tool.request_count(), 1);
+    assert!(outcome.published_text.is_none());
+    assert!(outcome.artifact_ref.is_none());
+    assert_eq!(outcome.termination_count, 1);
+    assert_eq!(outcome.termination.kind, RunTerminationKind::ToolFailure);
+    assert_eq!(outcome.termination.terminal_status, RunStatus::Failed);
+    assert_eq!(
+        outcome.termination.external_side_effect_status.state,
+        ExternalEffectState::OutcomeUnknown
+    );
+    let error = outcome.error.as_ref().into_present("tool failure error");
+    assert_eq!(error.code, ErrorCode::ToolExecutionFailed);
+    assert_eq!(error.safe_summary, "lookup timed out after dispatch");
+
+    let events = ledger.replay(None, 200).into_valid();
+    let failure = tool_failure(&events);
+    assert_eq!(failure.tool_error_code, "LOOKUP_TIMEOUT");
+    assert_eq!(
+        failure.side_effect_status,
+        &outcome.termination.external_side_effect_status
+    );
+    assert!(failure.side_effect_status.idempotency_key_hash.is_some());
+    assert_eq!(count_events(&events, EventKind::ToolStarted), 1);
+    assert_eq!(count_events(&events, EventKind::ToolFailed), 1);
+    assert_eq!(count_events(&events, EventKind::ToolCompleted), 0);
+    assert_eq!(count_events(&events, EventKind::ToolObservation), 0);
+    assert_eq!(count_events(&events, EventKind::Published), 0);
+}
+
+struct ModelFailureEvent<'a> {
+    provider_request_id: &'a Option<String>,
+    provider_error_code: &'a str,
+    error: &'a arcwise_contracts::SerializedError,
+}
+
+fn model_failure(events: &[EventEnvelope]) -> ModelFailureEvent<'_> {
+    let found = events.iter().find_map(|event| match &event.event {
+        DomainEvent::ModelCallFailed {
+            provider_request_id,
+            provider_error_code,
+            error,
+            ..
+        } => Some(ModelFailureEvent {
+            provider_request_id,
+            provider_error_code,
+            error,
+        }),
+        _ => None,
+    });
+    found.into_present("model failure event")
+}
+
+struct ToolFailureEvent<'a> {
+    tool_error_code: &'a str,
+    side_effect_status: &'a arcwise_contracts::ExternalSideEffectStatus,
+}
+
+fn tool_failure(events: &[EventEnvelope]) -> ToolFailureEvent<'_> {
+    let found = events.iter().find_map(|event| match &event.event {
+        DomainEvent::ToolCallFailed {
+            tool_error_code,
+            side_effect_status,
+            ..
+        } => Some(ToolFailureEvent {
+            tool_error_code,
+            side_effect_status,
+        }),
+        _ => None,
+    });
+    found.into_present("tool failure event")
+}
+
+#[derive(Clone, Copy)]
+enum EventKind {
+    ModelStarted,
+    ModelCompleted,
+    ModelFailed,
+    ToolStarted,
+    ToolCompleted,
+    ToolFailed,
+    ToolObservation,
+    Published,
+}
+
+fn count_events(events: &[EventEnvelope], kind: EventKind) -> usize {
+    events
+        .iter()
+        .filter(|event| {
+            matches!(
+                (kind, &event.event),
+                (
+                    EventKind::ModelStarted,
+                    DomainEvent::ModelCallStarted { .. }
+                ) | (
+                    EventKind::ModelCompleted,
+                    DomainEvent::ModelCallCompleted { .. }
+                ) | (EventKind::ModelFailed, DomainEvent::ModelCallFailed { .. })
+                    | (EventKind::ToolStarted, DomainEvent::ToolCallStarted { .. })
+                    | (
+                        EventKind::ToolCompleted,
+                        DomainEvent::ToolCallCompleted { .. }
+                    )
+                    | (EventKind::ToolFailed, DomainEvent::ToolCallFailed { .. })
+                    | (
+                        EventKind::ToolObservation,
+                        DomainEvent::LineageNodeCreated(arcwise_contracts::LineageNode {
+                            kind: LineageNodeKind::ToolObservation,
+                            ..
+                        })
+                    )
+                    | (EventKind::Published, DomainEvent::ArtifactPublished { .. })
+            )
+        })
+        .count()
+}
+
+fn submit_command(text: &str) -> CommandEnvelope<SubmitTextCommand> {
+    CommandEnvelope {
+        request_id: RequestId::generate(),
+        command_id: CommandId::generate(),
+        idempotency_key: IdempotencyKey::generate(),
+        client_instance_id: ClientInstanceId::generate(),
+        scope: EventScope::Thread(ThreadId::generate()),
+        expected_scope_sequence: Some(0),
+        session_control_lease: None,
+        payload: SubmitTextCommand {
+            session_id: SessionId::generate(),
+            text: text.to_owned(),
+        },
+    }
+}
+
+trait IntoValid<T> {
+    fn into_valid(self) -> T;
+}
+
+impl<T, E: core::fmt::Debug> IntoValid<T> for Result<T, E> {
+    fn into_valid(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => {
+                eprintln!("unexpected error: {error:?}");
+                std::process::abort();
+            }
+        }
+    }
+}
+
+trait IntoPresent<T> {
+    fn into_present(self, description: &str) -> T;
+}
+
+impl<T> IntoPresent<T> for Option<T> {
+    fn into_present(self, description: &str) -> T {
+        match self {
+            Some(value) => value,
+            None => {
+                eprintln!("missing {description}");
+                std::process::abort();
+            }
+        }
+    }
+}

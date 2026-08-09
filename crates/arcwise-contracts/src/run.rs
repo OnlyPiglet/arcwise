@@ -1,0 +1,176 @@
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::{
+    ArtifactRef, CallRef, CheckpointRef, ErrorRef, EventId, ExternalOperationRef, PayloadRef,
+    Sha256Digest, Timestamp,
+};
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ActorRef {
+    Runtime,
+    User { subject_id: String },
+    Model { resource_ref: String },
+    Tool { resource_ref: String },
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunStatus {
+    Queued,
+    Resolving,
+    Running,
+    WaitingForModel,
+    WaitingForTool,
+    CompilingProvenance,
+    Validating,
+    Cancelling,
+    Completed,
+    Failed,
+    Cancelled,
+    Aborted,
+    BudgetExhausted,
+    DeadlineExhausted,
+}
+
+impl RunStatus {
+    #[must_use]
+    pub const fn is_terminal(self) -> bool {
+        matches!(
+            self,
+            Self::Completed
+                | Self::Failed
+                | Self::Cancelled
+                | Self::Aborted
+                | Self::BudgetExhausted
+                | Self::DeadlineExhausted
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunTerminationKind {
+    NormalCompletion,
+    UserRequestedStop,
+    ModelFailure,
+    ToolFailure,
+    PolicyDenied,
+    ProvenanceRejected,
+    BudgetExceeded,
+    DeadlineExceeded,
+    RuntimeFailure,
+    DependencyLost,
+    Superseded,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExternalEffectState {
+    NotApplicable,
+    NotDispatched,
+    KnownNotApplied,
+    Applied,
+    OutcomeUnknown,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalSideEffectStatus {
+    pub state: ExternalEffectState,
+    pub operation_ref: Option<ExternalOperationRef>,
+    pub idempotency_key_hash: Option<Sha256Digest>,
+    pub receipt_ref: Option<PayloadRef>,
+    pub reason_code: Option<String>,
+    pub checked_at: Timestamp,
+}
+
+impl ExternalSideEffectStatus {
+    #[must_use]
+    pub const fn none(checked_at: Timestamp) -> Self {
+        Self {
+            state: ExternalEffectState::NotApplicable,
+            operation_ref: None,
+            idempotency_key_hash: None,
+            receipt_ref: None,
+            reason_code: None,
+            checked_at,
+        }
+    }
+
+    #[must_use]
+    pub const fn outcome_unknown(&self) -> bool {
+        matches!(self.state, ExternalEffectState::OutcomeUnknown)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunTermination {
+    pub kind: RunTerminationKind,
+    pub terminal_status: RunStatus,
+    pub initiator: ActorRef,
+    pub requested_at: Option<Timestamp>,
+    pub effective_at: Timestamp,
+    pub last_committed_event_id: EventId,
+    pub last_checkpoint_ref: Option<CheckpointRef>,
+    pub error_ref: Option<ErrorRef>,
+    pub affected_call_refs: Vec<CallRef>,
+    pub partial_artifact_refs: Vec<ArtifactRef>,
+    pub external_side_effect_status: ExternalSideEffectStatus,
+}
+
+impl RunTermination {
+    pub fn validate(&self) -> Result<(), RunTerminationError> {
+        if !self.terminal_status.is_terminal() {
+            return Err(RunTerminationError::NonTerminalStatus(self.terminal_status));
+        }
+        let status_matches_kind = match self.kind {
+            RunTerminationKind::NormalCompletion => self.terminal_status == RunStatus::Completed,
+            RunTerminationKind::UserRequestedStop => self.terminal_status == RunStatus::Cancelled,
+            RunTerminationKind::BudgetExceeded => {
+                self.terminal_status == RunStatus::BudgetExhausted
+            }
+            RunTerminationKind::DeadlineExceeded => {
+                self.terminal_status == RunStatus::DeadlineExhausted
+            }
+            RunTerminationKind::RuntimeFailure
+            | RunTerminationKind::DependencyLost
+            | RunTerminationKind::Superseded => {
+                matches!(self.terminal_status, RunStatus::Failed | RunStatus::Aborted)
+            }
+            RunTerminationKind::ModelFailure
+            | RunTerminationKind::ToolFailure
+            | RunTerminationKind::PolicyDenied
+            | RunTerminationKind::ProvenanceRejected => self.terminal_status == RunStatus::Failed,
+        };
+        if !status_matches_kind {
+            return Err(RunTerminationError::KindStatusMismatch {
+                kind: self.kind,
+                status: self.terminal_status,
+            });
+        }
+        if self.kind == RunTerminationKind::NormalCompletion
+            && self.external_side_effect_status.outcome_unknown()
+        {
+            return Err(RunTerminationError::NormalCompletionWithUnknownEffect);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Error, JsonSchema, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunTerminationError {
+    #[error("run termination uses non-terminal status {0:?}")]
+    NonTerminalStatus(RunStatus),
+    #[error("run termination kind {kind:?} does not match status {status:?}")]
+    KindStatusMismatch {
+        kind: RunTerminationKind,
+        status: RunStatus,
+    },
+    #[error("normal completion cannot retain an unknown external side effect")]
+    NormalCompletionWithUnknownEffect,
+}

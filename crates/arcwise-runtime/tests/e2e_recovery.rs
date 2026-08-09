@@ -1,0 +1,472 @@
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicUsize, Ordering},
+    mpsc,
+};
+use std::time::Duration;
+
+use arcwise_contracts::{
+    CallRef, ClientInstanceId, CommandEnvelope, CommandId, DomainEvent, EventScope,
+    ExternalEffectState, IdempotencyKey, ModelDirective, ModelFailure, ModelRequest, ModelResponse,
+    ModelUsage, RequestId, RunId, RunStatus, RunTerminationKind, SessionId, SubmitTextCommand,
+    ThreadId, ToolDescriptor, ToolEffectClass, ToolFailure, ToolOutput, ToolRequest,
+};
+use arcwise_providers::{CancellationToken, ModelProvider, ScriptedProvider};
+use arcwise_runtime::{
+    Engine, InMemoryKeyStore, ProtectedPayloadStore, SqliteLedger, ToolExecutor, ToolRegistry,
+};
+use serde_json::json;
+
+#[test]
+fn committed_command_replays_after_reopen_without_repeating_model_effect() {
+    let directory = tempfile::tempdir().into_valid();
+    let ledger_path = directory.path().join("arcwise.sqlite");
+    let payload_path = directory.path().join("payloads");
+    let keys = Arc::new(InMemoryKeyStore::new());
+    let command = fixed_submit_command();
+
+    let first_ledger = Arc::new(SqliteLedger::open(&ledger_path).into_valid());
+    let first_payloads = Arc::new(
+        ProtectedPayloadStore::new(&payload_path, first_ledger.clone(), keys.clone()).into_valid(),
+    );
+    let first_provider = Arc::new(ScriptedProvider::new(vec![Ok(ModelResponse {
+        provider_request_id: "provider-before-restart".to_owned(),
+        directive: ModelDirective::FinalText {
+            content: "durable answer".to_owned(),
+        },
+        usage: ModelUsage::default(),
+    })]));
+    let first_engine = Engine::new(
+        first_ledger.clone(),
+        first_payloads,
+        first_provider.clone(),
+        b"policy".to_vec(),
+    );
+    let first_outcome = first_engine.submit_text(&command).into_valid();
+    assert_eq!(first_provider.request_count(), 1);
+    drop(first_engine);
+    drop(first_ledger);
+
+    let reopened_ledger = Arc::new(SqliteLedger::open(&ledger_path).into_valid());
+    let reopened_payloads = Arc::new(
+        ProtectedPayloadStore::new(&payload_path, reopened_ledger.clone(), keys).into_valid(),
+    );
+    let reopened_provider = Arc::new(ScriptedProvider::new(Vec::new()));
+    let reopened_engine = Engine::new(
+        reopened_ledger.clone(),
+        reopened_payloads,
+        reopened_provider.clone(),
+        b"policy".to_vec(),
+    );
+
+    let replayed_outcome = reopened_engine.submit_text(&command).into_valid();
+
+    assert_eq!(replayed_outcome, first_outcome);
+    assert_eq!(reopened_provider.request_count(), 0);
+    let events = reopened_ledger.replay(None, 300).into_valid();
+    assert_eq!(termination_count(&events, &first_outcome.run_id), 1);
+}
+
+#[test]
+fn recovery_aborts_model_wait_and_rejects_the_late_worker_result() {
+    let directory = tempfile::tempdir().into_valid();
+    let ledger = Arc::new(SqliteLedger::open_in_memory().into_valid());
+    let keys = Arc::new(InMemoryKeyStore::new());
+    let payloads =
+        Arc::new(ProtectedPayloadStore::new(directory.path(), ledger.clone(), keys).into_valid());
+    let (started_tx, started_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let blocked_provider = Arc::new(RecoveryBlockingProvider::new(started_tx, release_rx));
+    let active_engine = Arc::new(Engine::new(
+        ledger.clone(),
+        payloads.clone(),
+        blocked_provider.clone(),
+        b"policy".to_vec(),
+    ));
+    let command = generated_submit_command("recover model boundary");
+    let worker_engine = active_engine.clone();
+    let worker_command = command.clone();
+    let worker = std::thread::spawn(move || worker_engine.submit_text(&worker_command));
+
+    let (run_id, call_ref) = started_rx.recv_timeout(Duration::from_secs(5)).into_valid();
+    let recovery_provider = Arc::new(ScriptedProvider::new(Vec::new()));
+    let recovery_engine = Engine::new(
+        ledger.clone(),
+        payloads,
+        recovery_provider.clone(),
+        b"policy".to_vec(),
+    );
+    let recovered = recovery_engine.recover_incomplete_runs().into_valid();
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(recovered[0].run_id, run_id);
+    assert_eq!(
+        recovered[0].termination.kind,
+        RunTerminationKind::RuntimeFailure
+    );
+    assert_eq!(recovered[0].termination.terminal_status, RunStatus::Aborted);
+    assert_eq!(recovered[0].termination.affected_call_refs, vec![call_ref]);
+    assert_eq!(
+        recovered[0].termination.external_side_effect_status.state,
+        ExternalEffectState::NotApplicable
+    );
+    assert!(
+        recovery_engine
+            .recover_incomplete_runs()
+            .into_valid()
+            .is_empty()
+    );
+    release_tx.send(()).into_valid();
+    let late_outcome = worker.join().into_valid().into_valid();
+
+    assert_eq!(late_outcome.termination, recovered[0].termination);
+    assert!(late_outcome.published_text.is_none());
+    assert!(late_outcome.artifact_ref.is_none());
+    assert_eq!(blocked_provider.request_count(), 1);
+    assert_eq!(recovery_provider.request_count(), 0);
+    let events = ledger.replay(None, 300).into_valid();
+    assert_eq!(termination_count(&events, &run_id), 1);
+    assert_eq!(
+        event_count(&events, &run_id, RecoveryEventKind::ModelAborted),
+        1
+    );
+    assert_eq!(
+        event_count(&events, &run_id, RecoveryEventKind::Recovery),
+        1
+    );
+    assert_eq!(
+        event_count(&events, &run_id, RecoveryEventKind::Published),
+        0
+    );
+}
+
+#[test]
+fn recovery_marks_dispatched_mutating_tool_unknown_and_rejects_late_success() {
+    let directory = tempfile::tempdir().into_valid();
+    let ledger = Arc::new(SqliteLedger::open_in_memory().into_valid());
+    let keys = Arc::new(InMemoryKeyStore::new());
+    let payloads =
+        Arc::new(ProtectedPayloadStore::new(directory.path(), ledger.clone(), keys).into_valid());
+    let provider = Arc::new(ScriptedProvider::new(vec![Ok(ModelResponse {
+        provider_request_id: "provider-recovery-tool".to_owned(),
+        directive: ModelDirective::ToolCall {
+            tool_name: "external.write".to_owned(),
+            arguments: json!({"value": 9}),
+        },
+        usage: ModelUsage::default(),
+    })]));
+    let (started_tx, started_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let tool = Arc::new(RecoveryBlockingTool::new(started_tx, release_rx));
+    let mut registry = ToolRegistry::new();
+    registry.register(tool.clone()).into_valid();
+    let active_engine = Arc::new(
+        Engine::new(
+            ledger.clone(),
+            payloads.clone(),
+            provider.clone(),
+            b"policy".to_vec(),
+        )
+        .with_tools(Arc::new(registry)),
+    );
+    let command = generated_submit_command("recover tool boundary");
+    let worker_engine = active_engine.clone();
+    let worker = std::thread::spawn(move || worker_engine.submit_text(&command));
+
+    let (run_id, tool_call_ref) = started_rx.recv_timeout(Duration::from_secs(5)).into_valid();
+    let recovery_provider = Arc::new(ScriptedProvider::new(Vec::new()));
+    let recovery_engine = Engine::new(
+        ledger.clone(),
+        payloads,
+        recovery_provider.clone(),
+        b"policy".to_vec(),
+    );
+    let recovered = recovery_engine.recover_incomplete_runs().into_valid();
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(recovered[0].run_id, run_id);
+    assert_eq!(
+        recovered[0].termination.affected_call_refs,
+        vec![tool_call_ref]
+    );
+    assert_eq!(
+        recovered[0].termination.external_side_effect_status.state,
+        ExternalEffectState::OutcomeUnknown
+    );
+    release_tx.send(()).into_valid();
+    let late_outcome = worker.join().into_valid().into_valid();
+
+    assert_eq!(late_outcome.termination, recovered[0].termination);
+    assert!(late_outcome.published_text.is_none());
+    assert_eq!(provider.request_count(), 1);
+    assert_eq!(recovery_provider.request_count(), 0);
+    assert_eq!(tool.request_count(), 1);
+    let events = ledger.replay(None, 300).into_valid();
+    assert_eq!(termination_count(&events, &run_id), 1);
+    assert_eq!(
+        event_count(&events, &run_id, RecoveryEventKind::ToolAborted),
+        1
+    );
+    assert_eq!(
+        event_count(&events, &run_id, RecoveryEventKind::ToolCompleted),
+        0
+    );
+    assert_eq!(
+        event_count(&events, &run_id, RecoveryEventKind::Published),
+        0
+    );
+}
+
+#[test]
+fn run_message_and_artifact_projection_rebuilds_from_ledger_with_same_hash() {
+    let directory = tempfile::tempdir().into_valid();
+    let ledger = Arc::new(SqliteLedger::open_in_memory().into_valid());
+    let keys = Arc::new(InMemoryKeyStore::new());
+    let payloads =
+        Arc::new(ProtectedPayloadStore::new(directory.path(), ledger.clone(), keys).into_valid());
+    let provider = Arc::new(ScriptedProvider::new(vec![Ok(ModelResponse {
+        provider_request_id: "provider-projection".to_owned(),
+        directive: ModelDirective::FinalText {
+            content: "答案🙂".to_owned(),
+        },
+        usage: ModelUsage::default(),
+    })]));
+    let engine = Engine::new(ledger.clone(), payloads, provider, b"policy".to_vec());
+    let outcome = engine
+        .submit_text(&generated_submit_command("问题e\u{301}"))
+        .into_valid();
+
+    let first = ledger.rebuild_projection().into_valid();
+    assert_eq!(first.runs.len(), 1);
+    assert_eq!(first.runs[0].run_id, outcome.run_id);
+    assert_eq!(first.runs[0].status, RunStatus::Completed);
+    assert_eq!(first.messages.len(), 2);
+    assert!(first.messages.iter().all(|message| message.complete));
+    assert_eq!(first.artifacts.len(), 1);
+    assert!(first.artifacts[0].published);
+    assert_eq!(ledger.load_projection().into_valid(), Some(first.clone()));
+
+    ledger.clear_rebuildable_projection().into_valid();
+    assert!(ledger.load_projection().into_valid().is_none());
+    let rebuilt = ledger.rebuild_projection().into_valid();
+
+    assert_eq!(rebuilt, first);
+    assert_eq!(rebuilt.state_hash, first.state_hash);
+    assert_eq!(rebuilt.as_of_commit_position, first.as_of_commit_position);
+}
+
+#[derive(Debug)]
+struct RecoveryBlockingProvider {
+    started: Mutex<mpsc::Sender<(RunId, CallRef)>>,
+    release: Mutex<mpsc::Receiver<()>>,
+    request_count: AtomicUsize,
+}
+
+impl RecoveryBlockingProvider {
+    fn new(started: mpsc::Sender<(RunId, CallRef)>, release: mpsc::Receiver<()>) -> Self {
+        Self {
+            started: Mutex::new(started),
+            release: Mutex::new(release),
+            request_count: AtomicUsize::new(0),
+        }
+    }
+
+    fn request_count(&self) -> usize {
+        self.request_count.load(Ordering::Relaxed)
+    }
+}
+
+impl ModelProvider for RecoveryBlockingProvider {
+    fn complete(
+        &self,
+        request: &ModelRequest,
+        _cancellation: &CancellationToken,
+    ) -> Result<ModelResponse, ModelFailure> {
+        self.request_count.fetch_add(1, Ordering::Relaxed);
+        let sender = self.started.lock().map_err(test_model_state_failure)?;
+        sender
+            .send((request.run_id.clone(), request.call_ref.clone()))
+            .map_err(|_| test_model_state_failure(()))?;
+        let release = self.release.lock().map_err(test_model_state_failure)?;
+        release
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(|_| test_model_state_failure(()))?;
+        Ok(ModelResponse {
+            provider_request_id: "provider-late-after-recovery".to_owned(),
+            directive: ModelDirective::FinalText {
+                content: "must not publish".to_owned(),
+            },
+            usage: ModelUsage::default(),
+        })
+    }
+}
+
+fn test_model_state_failure<T>(_error: T) -> ModelFailure {
+    ModelFailure {
+        provider_request_id: None,
+        stable_code: "TEST_PROVIDER_STATE_UNAVAILABLE".to_owned(),
+        safe_summary: "test provider state is unavailable".to_owned(),
+        retryable: false,
+    }
+}
+
+#[derive(Debug)]
+struct RecoveryBlockingTool {
+    started: Mutex<mpsc::Sender<(RunId, CallRef)>>,
+    release: Mutex<mpsc::Receiver<()>>,
+    request_count: AtomicUsize,
+}
+
+impl RecoveryBlockingTool {
+    fn new(started: mpsc::Sender<(RunId, CallRef)>, release: mpsc::Receiver<()>) -> Self {
+        Self {
+            started: Mutex::new(started),
+            release: Mutex::new(release),
+            request_count: AtomicUsize::new(0),
+        }
+    }
+
+    fn request_count(&self) -> usize {
+        self.request_count.load(Ordering::Relaxed)
+    }
+}
+
+impl ToolExecutor for RecoveryBlockingTool {
+    fn descriptor(&self) -> ToolDescriptor {
+        ToolDescriptor {
+            name: "external.write".to_owned(),
+            argument_schema: json!({
+                "type": "object",
+                "properties": {"value": {"type": "integer"}},
+                "required": ["value"],
+                "additionalProperties": false
+            }),
+            effect_class: ToolEffectClass::IdempotentExternalMutation,
+        }
+    }
+
+    fn execute(
+        &self,
+        request: &ToolRequest,
+        _cancellation: &CancellationToken,
+    ) -> Result<ToolOutput, ToolFailure> {
+        self.request_count.fetch_add(1, Ordering::Relaxed);
+        let sender = self.started.lock().map_err(test_tool_state_failure)?;
+        sender
+            .send((request.run_id.clone(), request.call_ref.clone()))
+            .map_err(|_| test_tool_state_failure(()))?;
+        let release = self.release.lock().map_err(test_tool_state_failure)?;
+        release
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(|_| test_tool_state_failure(()))?;
+        Ok(ToolOutput {
+            content: json!({"status": "late success"}),
+        })
+    }
+}
+
+fn test_tool_state_failure<T>(_error: T) -> ToolFailure {
+    ToolFailure {
+        stable_code: "TEST_TOOL_STATE_UNAVAILABLE".to_owned(),
+        safe_summary: "test tool state is unavailable".to_owned(),
+        external_effect_state: ExternalEffectState::OutcomeUnknown,
+        retryable: false,
+    }
+}
+
+#[derive(Clone, Copy)]
+enum RecoveryEventKind {
+    ModelAborted,
+    ToolAborted,
+    ToolCompleted,
+    Recovery,
+    Published,
+}
+
+fn event_count(
+    events: &[arcwise_contracts::EventEnvelope],
+    run_id: &RunId,
+    kind: RecoveryEventKind,
+) -> usize {
+    events
+        .iter()
+        .filter(|event| {
+            event.run_id.as_ref() == Some(run_id)
+                && matches!(
+                    (kind, &event.event),
+                    (
+                        RecoveryEventKind::ModelAborted,
+                        DomainEvent::ModelCallAborted { .. }
+                    ) | (
+                        RecoveryEventKind::ToolAborted,
+                        DomainEvent::ToolCallAborted { .. }
+                    ) | (
+                        RecoveryEventKind::ToolCompleted,
+                        DomainEvent::ToolCallCompleted { .. }
+                    ) | (
+                        RecoveryEventKind::Recovery,
+                        DomainEvent::RunRecoveryAborted { .. }
+                    ) | (
+                        RecoveryEventKind::Published,
+                        DomainEvent::ArtifactPublished { .. }
+                    )
+                )
+        })
+        .count()
+}
+
+fn termination_count(events: &[arcwise_contracts::EventEnvelope], run_id: &RunId) -> usize {
+    events
+        .iter()
+        .filter(|event| {
+            event.run_id.as_ref() == Some(run_id)
+                && matches!(event.event, DomainEvent::RunTerminated(_))
+        })
+        .count()
+}
+
+fn fixed_submit_command() -> CommandEnvelope<SubmitTextCommand> {
+    CommandEnvelope {
+        request_id: RequestId::parse("request-recovery-1").into_valid(),
+        command_id: CommandId::parse("command-recovery-1").into_valid(),
+        idempotency_key: IdempotencyKey::parse("idempotency-recovery-1").into_valid(),
+        client_instance_id: ClientInstanceId::parse("client-recovery-1").into_valid(),
+        scope: EventScope::Thread(ThreadId::parse("thread-recovery-1").into_valid()),
+        expected_scope_sequence: Some(0),
+        session_control_lease: None,
+        payload: SubmitTextCommand {
+            session_id: SessionId::parse("session-recovery-1").into_valid(),
+            text: "durable question".to_owned(),
+        },
+    }
+}
+
+fn generated_submit_command(text: &str) -> CommandEnvelope<SubmitTextCommand> {
+    CommandEnvelope {
+        request_id: RequestId::generate(),
+        command_id: CommandId::generate(),
+        idempotency_key: IdempotencyKey::generate(),
+        client_instance_id: ClientInstanceId::generate(),
+        scope: EventScope::Thread(ThreadId::generate()),
+        expected_scope_sequence: Some(0),
+        session_control_lease: None,
+        payload: SubmitTextCommand {
+            session_id: SessionId::generate(),
+            text: text.to_owned(),
+        },
+    }
+}
+
+trait IntoValid<T> {
+    fn into_valid(self) -> T;
+}
+
+impl<T, E: core::fmt::Debug> IntoValid<T> for Result<T, E> {
+    fn into_valid(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => {
+                eprintln!("unexpected error: {error:?}");
+                std::process::abort();
+            }
+        }
+    }
+}

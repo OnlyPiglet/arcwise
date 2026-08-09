@@ -1,0 +1,87 @@
+use arcwise_contracts::{
+    ActorRef, EventId, ExternalSideEffectStatus, RunId, RunStatus, RunTermination,
+    RunTerminationKind, TextRange, ThreadId, Timestamp, TurnId,
+};
+
+#[test]
+fn identifiers_reject_empty_or_whitespace_values() {
+    assert!(RunId::parse("").is_err());
+    assert!(RunId::parse("   ").is_err());
+    assert!(RunId::parse("run-01").is_ok());
+}
+
+#[test]
+fn text_ranges_use_half_open_unicode_code_point_offsets() {
+    let text = "A中🧑‍💻";
+    let range = TextRange::new(2, 5, text.chars().count() as u64);
+
+    assert_eq!(
+        range,
+        Ok(TextRange {
+            start_code_point: 2,
+            end_code_point: 5
+        })
+    );
+    assert!(TextRange::new(2, 2, 5).is_err());
+    assert!(TextRange::new(4, 6, 5).is_err());
+}
+
+#[test]
+fn run_termination_kind_must_match_terminal_status() {
+    let valid = RunTermination {
+        kind: RunTerminationKind::NormalCompletion,
+        terminal_status: RunStatus::Completed,
+        initiator: ActorRef::Runtime,
+        requested_at: None,
+        effective_at: Timestamp::from_unix_millis(2),
+        last_committed_event_id: EventId::parse("event-02").into_valid(),
+        last_checkpoint_ref: None,
+        error_ref: None,
+        affected_call_refs: Vec::new(),
+        partial_artifact_refs: Vec::new(),
+        external_side_effect_status: ExternalSideEffectStatus::none(Timestamp::from_unix_millis(2)),
+    };
+    assert!(valid.validate().is_ok());
+
+    let invalid = RunTermination {
+        terminal_status: RunStatus::Failed,
+        ..valid
+    };
+    assert!(invalid.validate().is_err());
+}
+
+#[test]
+fn public_contracts_use_stable_camel_case_fields() {
+    let range = TextRange::new(1, 3, 3).into_valid();
+    let json = serde_json::to_value(range);
+    assert!(json.is_ok());
+    let value = json.into_valid();
+
+    assert_eq!(value["startCodePoint"], 1);
+    assert_eq!(value["endCodePoint"], 3);
+}
+
+#[test]
+fn typed_ids_remain_distinct_at_compile_time_and_serialize_transparently() {
+    let thread = ThreadId::parse("thread-01").into_valid();
+    let turn = TurnId::parse("turn-01").into_valid();
+
+    assert_eq!(serde_json::to_string(&thread).into_valid(), "\"thread-01\"");
+    assert_eq!(serde_json::to_string(&turn).into_valid(), "\"turn-01\"");
+}
+
+trait IntoValid<T> {
+    fn into_valid(self) -> T;
+}
+
+impl<T, E: core::fmt::Debug> IntoValid<T> for Result<T, E> {
+    fn into_valid(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => {
+                eprintln!("unexpected error: {error:?}");
+                std::process::abort();
+            }
+        }
+    }
+}

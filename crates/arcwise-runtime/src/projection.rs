@@ -1,0 +1,428 @@
+use std::collections::BTreeMap;
+
+use arcwise_contracts::{
+    ArtifactAudience, ArtifactRef, ArtifactRole, CommitPosition, DomainEvent, ErrorCode,
+    EventEnvelope, EventScope, LineageNodeId, MessageId, RunId, RunStatus, RunTermination,
+    Sha256Digest, ThreadId, TurnId,
+};
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::{ReducerError, RunProjection};
+
+pub const PROJECTION_VERSION: u64 = 1;
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectionSnapshot {
+    pub projection_version: u64,
+    pub as_of_commit_position: Option<CommitPosition>,
+    pub state_hash: Sha256Digest,
+    pub runs: Vec<RunView>,
+    pub messages: Vec<MessageView>,
+    pub artifacts: Vec<ArtifactView>,
+}
+
+impl ProjectionSnapshot {
+    pub fn validate_hash(&self) -> Result<(), ProjectionError> {
+        let expected = hash_state(
+            self.projection_version,
+            self.as_of_commit_position,
+            &self.runs,
+            &self.messages,
+            &self.artifacts,
+        )?;
+        if expected != self.state_hash {
+            return Err(ProjectionError::StateHashMismatch);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunView {
+    pub run_id: RunId,
+    pub thread_id: ThreadId,
+    pub turn_id: TurnId,
+    pub status: RunStatus,
+    pub termination: Option<RunTermination>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageRole {
+    User,
+    Assistant,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageView {
+    pub message_id: MessageId,
+    pub run_id: RunId,
+    pub turn_id: TurnId,
+    pub role: MessageRole,
+    pub content_hash: Option<Sha256Digest>,
+    pub content_code_point_length: Option<u64>,
+    pub delta_count: u64,
+    pub complete: bool,
+    pub aborted_error_code: Option<ErrorCode>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactView {
+    pub artifact_ref: ArtifactRef,
+    pub run_id: RunId,
+    pub turn_id: TurnId,
+    pub role: ArtifactRole,
+    pub audience: ArtifactAudience,
+    pub content_hash: Sha256Digest,
+    pub lineage_node_id: LineageNodeId,
+    pub validated: bool,
+    pub published: bool,
+}
+
+pub fn build_projection(events: &[EventEnvelope]) -> Result<ProjectionSnapshot, ProjectionError> {
+    validate_global_positions(events)?;
+    let mut runs = BTreeMap::<RunId, RunProjection>::new();
+    let mut messages = BTreeMap::<MessageId, MessageView>::new();
+    let mut artifacts = BTreeMap::<ArtifactRef, ArtifactView>::new();
+
+    for envelope in events {
+        fold_message(&mut messages, envelope)?;
+        fold_artifact(&mut artifacts, envelope)?;
+        let Some(run_id) = envelope.run_id.as_ref() else {
+            continue;
+        };
+        if matches!(envelope.event, DomainEvent::RunStarted { .. }) {
+            if runs.contains_key(run_id) {
+                return Err(ProjectionError::DuplicateRun(run_id.clone()));
+            }
+            let thread_id = match &envelope.scope {
+                EventScope::Thread(thread_id) => thread_id.clone(),
+                EventScope::Profile(_) | EventScope::Workspace(_) | EventScope::Session(_) => {
+                    return Err(ProjectionError::RunOutsideThread(run_id.clone()));
+                }
+            };
+            let turn_id = envelope
+                .turn_id
+                .clone()
+                .ok_or_else(|| ProjectionError::RunMissingTurn(run_id.clone()))?;
+            let mut projection = RunProjection::new(run_id.clone(), thread_id, turn_id);
+            projection.fold(&envelope.event)?;
+            runs.insert(run_id.clone(), projection);
+        } else if let Some(projection) = runs.get_mut(run_id) {
+            projection.fold(&envelope.event)?;
+        }
+    }
+
+    let runs: Vec<_> = runs
+        .into_values()
+        .map(|run| RunView {
+            run_id: run.run_id().clone(),
+            thread_id: run.thread_id().clone(),
+            turn_id: run.turn_id().clone(),
+            status: run.status(),
+            termination: run.termination().cloned(),
+        })
+        .collect();
+    let messages: Vec<_> = messages.into_values().collect();
+    let artifacts: Vec<_> = artifacts.into_values().collect();
+    let as_of_commit_position = events.last().map(|event| event.commit_position);
+    let state_hash = hash_state(
+        PROJECTION_VERSION,
+        as_of_commit_position,
+        &runs,
+        &messages,
+        &artifacts,
+    )?;
+    Ok(ProjectionSnapshot {
+        projection_version: PROJECTION_VERSION,
+        as_of_commit_position,
+        state_hash,
+        runs,
+        messages,
+        artifacts,
+    })
+}
+
+fn fold_message(
+    messages: &mut BTreeMap<MessageId, MessageView>,
+    envelope: &EventEnvelope,
+) -> Result<(), ProjectionError> {
+    match &envelope.event {
+        DomainEvent::UserMessageRecorded {
+            message_id,
+            content_hash,
+            content_code_point_length,
+            ..
+        } => {
+            let (run_id, turn_id) = run_and_turn(envelope)?;
+            if messages
+                .insert(
+                    message_id.clone(),
+                    MessageView {
+                        message_id: message_id.clone(),
+                        run_id,
+                        turn_id,
+                        role: MessageRole::User,
+                        content_hash: Some(content_hash.clone()),
+                        content_code_point_length: Some(*content_code_point_length),
+                        delta_count: 0,
+                        complete: true,
+                        aborted_error_code: None,
+                    },
+                )
+                .is_some()
+            {
+                return Err(ProjectionError::DuplicateMessage(message_id.clone()));
+            }
+        }
+        DomainEvent::MessageStarted { message_id } => {
+            let (run_id, turn_id) = run_and_turn(envelope)?;
+            if messages
+                .insert(
+                    message_id.clone(),
+                    MessageView {
+                        message_id: message_id.clone(),
+                        run_id,
+                        turn_id,
+                        role: MessageRole::Assistant,
+                        content_hash: None,
+                        content_code_point_length: None,
+                        delta_count: 0,
+                        complete: false,
+                        aborted_error_code: None,
+                    },
+                )
+                .is_some()
+            {
+                return Err(ProjectionError::DuplicateMessage(message_id.clone()));
+            }
+        }
+        DomainEvent::MessageDelta {
+            message_id,
+            delta_index,
+            content_hash,
+            cumulative_code_point_length,
+            ..
+        } => {
+            let message = messages
+                .get_mut(message_id)
+                .ok_or_else(|| ProjectionError::UnknownMessage(message_id.clone()))?;
+            if *delta_index != message.delta_count {
+                return Err(ProjectionError::MessageDeltaSequence {
+                    message_id: message_id.clone(),
+                    expected: message.delta_count,
+                    actual: *delta_index,
+                });
+            }
+            message.delta_count += 1;
+            message.content_hash = Some(content_hash.clone());
+            message.content_code_point_length = Some(*cumulative_code_point_length);
+        }
+        DomainEvent::MessageEnded {
+            message_id,
+            content_hash,
+            content_code_point_length,
+            delta_count,
+            ..
+        } => {
+            let message = messages
+                .get_mut(message_id)
+                .ok_or_else(|| ProjectionError::UnknownMessage(message_id.clone()))?;
+            if *delta_count != message.delta_count {
+                return Err(ProjectionError::MessageDeltaCount {
+                    message_id: message_id.clone(),
+                    expected: message.delta_count,
+                    actual: *delta_count,
+                });
+            }
+            message.content_hash = Some(content_hash.clone());
+            message.content_code_point_length = Some(*content_code_point_length);
+            message.complete = true;
+        }
+        DomainEvent::MessageAborted { message_id, error } => {
+            let message = messages
+                .get_mut(message_id)
+                .ok_or_else(|| ProjectionError::UnknownMessage(message_id.clone()))?;
+            message.complete = false;
+            message.aborted_error_code = Some(error.code.clone());
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn fold_artifact(
+    artifacts: &mut BTreeMap<ArtifactRef, ArtifactView>,
+    envelope: &EventEnvelope,
+) -> Result<(), ProjectionError> {
+    match &envelope.event {
+        DomainEvent::ArtifactSealed {
+            artifact_ref,
+            role,
+            audience,
+            content_hash,
+            lineage_node_id,
+        } => {
+            let (run_id, turn_id) = run_and_turn(envelope)?;
+            if artifacts
+                .insert(
+                    artifact_ref.clone(),
+                    ArtifactView {
+                        artifact_ref: artifact_ref.clone(),
+                        run_id,
+                        turn_id,
+                        role: *role,
+                        audience: *audience,
+                        content_hash: content_hash.clone(),
+                        lineage_node_id: lineage_node_id.clone(),
+                        validated: false,
+                        published: false,
+                    },
+                )
+                .is_some()
+            {
+                return Err(ProjectionError::DuplicateArtifact(artifact_ref.clone()));
+            }
+        }
+        DomainEvent::ArtifactValidated { artifact_ref } => {
+            let artifact = artifacts
+                .get_mut(artifact_ref)
+                .ok_or_else(|| ProjectionError::UnknownArtifact(artifact_ref.clone()))?;
+            artifact.validated = true;
+        }
+        DomainEvent::ArtifactPublished {
+            artifact_ref,
+            content_hash,
+        } => {
+            let artifact = artifacts
+                .get_mut(artifact_ref)
+                .ok_or_else(|| ProjectionError::UnknownArtifact(artifact_ref.clone()))?;
+            if !artifact.validated || artifact.content_hash != *content_hash {
+                return Err(ProjectionError::ArtifactPublicationInvalid(
+                    artifact_ref.clone(),
+                ));
+            }
+            artifact.published = true;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn run_and_turn(envelope: &EventEnvelope) -> Result<(RunId, TurnId), ProjectionError> {
+    let run_id = envelope
+        .run_id
+        .clone()
+        .ok_or_else(|| ProjectionError::EventMissingRun(envelope.event_id.clone()))?;
+    let turn_id = envelope
+        .turn_id
+        .clone()
+        .ok_or_else(|| ProjectionError::EventMissingTurn(envelope.event_id.clone()))?;
+    Ok((run_id, turn_id))
+}
+
+fn validate_global_positions(events: &[EventEnvelope]) -> Result<(), ProjectionError> {
+    let mut expected = 1_u64;
+    for event in events {
+        if event.commit_position.get() != expected {
+            return Err(ProjectionError::CommitPositionGap {
+                expected,
+                actual: event.commit_position.get(),
+            });
+        }
+        expected = expected
+            .checked_add(1)
+            .ok_or(ProjectionError::CommitPositionOverflow)?;
+    }
+    Ok(())
+}
+
+fn hash_state(
+    projection_version: u64,
+    as_of_commit_position: Option<CommitPosition>,
+    runs: &[RunView],
+    messages: &[MessageView],
+    artifacts: &[ArtifactView],
+) -> Result<Sha256Digest, ProjectionError> {
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct State<'a> {
+        projection_version: u64,
+        as_of_commit_position: Option<CommitPosition>,
+        runs: &'a [RunView],
+        messages: &'a [MessageView],
+        artifacts: &'a [ArtifactView],
+    }
+    let bytes = serde_json::to_vec(&State {
+        projection_version,
+        as_of_commit_position,
+        runs,
+        messages,
+        artifacts,
+    })
+    .map_err(ProjectionError::serialization)?;
+    Ok(Sha256Digest::hash_bytes(&bytes))
+}
+
+#[derive(Clone, Debug, Error, PartialEq, Eq)]
+pub enum ProjectionError {
+    #[error("projection commit position gap: expected {expected}, got {actual}")]
+    CommitPositionGap { expected: u64, actual: u64 },
+    #[error("projection commit position overflow")]
+    CommitPositionOverflow,
+    #[error("run {0} was started more than once")]
+    DuplicateRun(RunId),
+    #[error("run {0} is outside Thread scope")]
+    RunOutsideThread(RunId),
+    #[error("run {0} has no Turn")]
+    RunMissingTurn(RunId),
+    #[error("message {0} was created more than once")]
+    DuplicateMessage(MessageId),
+    #[error("message {0} does not exist")]
+    UnknownMessage(MessageId),
+    #[error("message {message_id} expected delta {expected}, got {actual}")]
+    MessageDeltaSequence {
+        message_id: MessageId,
+        expected: u64,
+        actual: u64,
+    },
+    #[error("message {message_id} expected {expected} deltas, got {actual}")]
+    MessageDeltaCount {
+        message_id: MessageId,
+        expected: u64,
+        actual: u64,
+    },
+    #[error("artifact {0} was sealed more than once")]
+    DuplicateArtifact(ArtifactRef),
+    #[error("artifact {0} does not exist")]
+    UnknownArtifact(ArtifactRef),
+    #[error("artifact {0} publication is inconsistent with its sealed state")]
+    ArtifactPublicationInvalid(ArtifactRef),
+    #[error("event {0} has no Run")]
+    EventMissingRun(arcwise_contracts::EventId),
+    #[error("event {0} has no Turn")]
+    EventMissingTurn(arcwise_contracts::EventId),
+    #[error("projection reducer failed: {0}")]
+    Reducer(String),
+    #[error("projection serialization failed: {0}")]
+    Serialization(String),
+    #[error("projection state hash does not match its content")]
+    StateHashMismatch,
+}
+
+impl From<ReducerError> for ProjectionError {
+    fn from(error: ReducerError) -> Self {
+        Self::Reducer(error.to_string())
+    }
+}
+
+impl ProjectionError {
+    fn serialization(error: serde_json::Error) -> Self {
+        Self::Serialization(error.to_string())
+    }
+}

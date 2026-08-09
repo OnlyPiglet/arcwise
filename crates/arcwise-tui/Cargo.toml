@@ -1,0 +1,17 @@
+[package]
+name = "arcwise-tui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+arcwise-contracts.workspace = true
+arcwise-runtime.workspace = true
+
+[[bin]]
+name = "arcwise"
+path = "src/main.rs"
+
+[lints]
+workspace = true

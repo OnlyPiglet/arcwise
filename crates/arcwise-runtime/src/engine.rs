@@ -1,0 +1,1886 @@
+use std::{
+    collections::BTreeMap,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicI64, Ordering},
+    },
+};
+
+use arcwise_contracts::{
+    ActorRef, ArtifactAudience, ArtifactRef, ArtifactRole, CallRef, ClientInstanceId,
+    CommandEnvelope, CommandId, DerivationEdge, DerivationEdgeId, DerivationRelation,
+    DiagnosticContext, DomainEvent, ErrorCode, ErrorRef, EventEnvelope, EventId, EventScope,
+    ExternalEffectState, ExternalSideEffectStatus, IdempotencyKey, LineageMapping, LineageNode,
+    LineageNodeId, LineageNodeKind, LineageSelector, MessageId, ModelDirective, ModelInput,
+    ModelInputRole, ModelRequest, PayloadPurpose, RequestId, RunId, RunStatus, RunTermination,
+    RunTerminationKind, SerializedError, SessionId, Sha256Digest, StopRunCommand,
+    SubmitTextCommand, Timestamp, ToolEffectClass, ToolRequest, TraceEventId, TraceRef, TurnId,
+    UserActionId, UserActionKind,
+};
+use arcwise_providers::{CancellationToken, ModelProvider};
+use serde::Serialize;
+use thiserror::Error;
+
+use crate::{
+    CommitReceipt, EventProposal, KeyStore, LedgerError, LineageGraph, PayloadStoreError,
+    ProtectedPayloadStore, SqliteLedger, ToolDispatchError, ToolRegistry,
+};
+
+const USER_METHOD: &str = "run.submit_text";
+const STOP_METHOD: &str = "run.request_stop";
+const USER_PRINCIPAL: &str = "local-user";
+const RUNTIME_PRINCIPAL: &str = "runtime";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunOutcome {
+    pub run_id: RunId,
+    pub turn_id: TurnId,
+    pub artifact_ref: Option<ArtifactRef>,
+    pub published_text: Option<String>,
+    pub termination: RunTermination,
+    pub termination_count: usize,
+    pub error: Option<SerializedError>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecoveryRecord {
+    pub run_id: RunId,
+    pub termination: RunTermination,
+}
+
+pub struct Engine<P: ModelProvider, K: KeyStore> {
+    ledger: Arc<SqliteLedger>,
+    payloads: Arc<ProtectedPayloadStore<K>>,
+    provider: Arc<P>,
+    tools: Arc<ToolRegistry>,
+    base_policy_hash: Sha256Digest,
+    owner_lock: Mutex<()>,
+    active_cancellations: Mutex<BTreeMap<RunId, CancellationToken>>,
+    logical_clock: AtomicI64,
+}
+
+impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
+    #[must_use]
+    pub fn new(
+        ledger: Arc<SqliteLedger>,
+        payloads: Arc<ProtectedPayloadStore<K>>,
+        provider: Arc<P>,
+        base_policy: Vec<u8>,
+    ) -> Self {
+        Self {
+            ledger,
+            payloads,
+            provider,
+            tools: Arc::new(ToolRegistry::new()),
+            base_policy_hash: Sha256Digest::hash_bytes(&base_policy),
+            owner_lock: Mutex::new(()),
+            active_cancellations: Mutex::new(BTreeMap::new()),
+            logical_clock: AtomicI64::new(1),
+        }
+    }
+
+    #[must_use]
+    pub fn with_tools(mut self, tools: Arc<ToolRegistry>) -> Self {
+        self.tools = tools;
+        self
+    }
+
+    pub fn submit_text(
+        &self,
+        command: &CommandEnvelope<SubmitTextCommand>,
+    ) -> Result<RunOutcome, EngineError> {
+        let _owner = self
+            .owner_lock
+            .lock()
+            .map_err(|_| EngineError::OwnerStateCorrupt)?;
+        match &command.scope {
+            EventScope::Thread(_) => {}
+            EventScope::Profile(_) | EventScope::Workspace(_) | EventScope::Session(_) => {
+                return Err(EngineError::SubmitRequiresThreadScope);
+            }
+        }
+        if command.payload.text.is_empty() {
+            return Err(EngineError::EmptyUserInput);
+        }
+
+        if let Some(receipt) =
+            self.ledger
+                .existing_command_receipt(USER_METHOD, USER_PRINCIPAL, command)?
+        {
+            let run_id = self.run_id_from_receipt(&receipt)?;
+            return self.load_outcome(&run_id, &command.payload.session_id);
+        }
+
+        let run_id = RunId::generate();
+        let turn_id = TurnId::generate();
+        let user_message_id = MessageId::generate();
+        let model_call_ref = CallRef::generate();
+        let root_node_id = LineageNodeId::generate();
+        let user_payload = self.payloads.seal(
+            &command.payload.session_id,
+            PayloadPurpose::UserInput,
+            "text/plain; charset=utf-8",
+            command.payload.text.as_bytes(),
+        )?;
+        let root_event_id = EventId::generate();
+        let root_node = LineageNode {
+            node_id: root_node_id.clone(),
+            kind: LineageNodeKind::CapturedSource,
+            subject_ref: TraceRef::parse(user_message_id.as_str())
+                .map_err(EngineError::identifier)?,
+            content_hash: user_payload.content_hash.clone(),
+            content_code_point_length: Some(command.payload.text.chars().count() as u64),
+            schema_ref: None,
+            producer_trace_event_id: None,
+            created_by_event_id: root_event_id.clone(),
+            created_at: self.now(),
+        };
+        let initial_events = vec![
+            EventProposal {
+                event_id: EventId::generate(),
+                scope: command.scope.clone(),
+                run_id: Some(run_id.clone()),
+                turn_id: Some(turn_id.clone()),
+                payload_refs: vec![user_payload.payload_ref.clone()],
+                event: DomainEvent::UserMessageRecorded {
+                    message_id: user_message_id,
+                    payload_ref: user_payload.payload_ref,
+                    content_hash: user_payload.content_hash.clone(),
+                    content_code_point_length: command.payload.text.chars().count() as u64,
+                },
+                occurred_at: self.now(),
+            },
+            EventProposal {
+                event_id: root_event_id,
+                scope: command.scope.clone(),
+                run_id: Some(run_id.clone()),
+                turn_id: Some(turn_id.clone()),
+                payload_refs: Vec::new(),
+                event: DomainEvent::LineageNodeCreated(root_node.clone()),
+                occurred_at: self.now(),
+            },
+            EventProposal {
+                event_id: EventId::generate(),
+                scope: command.scope.clone(),
+                run_id: Some(run_id.clone()),
+                turn_id: Some(turn_id.clone()),
+                payload_refs: Vec::new(),
+                event: DomainEvent::RunStarted {
+                    snapshot_hash: self.base_policy_hash.clone(),
+                },
+                occurred_at: self.now(),
+            },
+            EventProposal {
+                event_id: EventId::generate(),
+                scope: command.scope.clone(),
+                run_id: Some(run_id.clone()),
+                turn_id: Some(turn_id.clone()),
+                payload_refs: Vec::new(),
+                event: DomainEvent::ModelCallStarted {
+                    call_ref: model_call_ref.clone(),
+                },
+                occurred_at: self.now(),
+            },
+        ];
+        self.ledger
+            .commit_command(USER_METHOD, USER_PRINCIPAL, command, initial_events)?;
+        let cancellation = CancellationToken::new();
+        self.register_cancellation(&run_id, cancellation.clone())?;
+        drop(_owner);
+
+        let model_request = ModelRequest {
+            call_ref: model_call_ref.clone(),
+            run_id: run_id.clone(),
+            turn_id: turn_id.clone(),
+            snapshot_hash: self.base_policy_hash.clone(),
+            inputs: vec![ModelInput {
+                role: ModelInputRole::User,
+                content: command.payload.text.clone(),
+                content_hash: user_payload.content_hash,
+            }],
+        };
+        let provider_result = self.provider.complete(&model_request, &cancellation);
+        let cancellation_provider_request_id = match &provider_result {
+            Ok(response) => Some(response.provider_request_id.clone()),
+            Err(failure) => failure.provider_request_id.clone(),
+        };
+        let _owner = self
+            .owner_lock
+            .lock()
+            .map_err(|_| EngineError::OwnerStateCorrupt)?;
+        self.remove_cancellation(&run_id)?;
+        if self.run_termination(&run_id)?.is_some() {
+            drop(_owner);
+            return self.load_outcome(&run_id, &command.payload.session_id);
+        }
+        if let Some(stop_request) = self.stop_request(&run_id)? {
+            self.commit_model_cancelled(
+                &command.scope,
+                &run_id,
+                &turn_id,
+                &model_call_ref,
+                cancellation_provider_request_id,
+                &stop_request,
+            )?;
+            drop(_owner);
+            return self.load_outcome(&run_id, &command.payload.session_id);
+        }
+
+        let tool_turn = match provider_result {
+            Ok(response) => match response.directive {
+                ModelDirective::FinalText { content } if !content.is_empty() => {
+                    self.commit_final_text(
+                        &command.scope,
+                        &command.payload.session_id,
+                        &run_id,
+                        &turn_id,
+                        &model_call_ref,
+                        vec![root_node.clone()],
+                        Vec::new(),
+                        root_node.node_id.clone(),
+                        ExternalSideEffectStatus::none(self.now()),
+                        &response.provider_request_id,
+                        content,
+                    )?;
+                    None
+                }
+                ModelDirective::FinalText { .. } => {
+                    self.commit_model_failure(
+                        &command.scope,
+                        &run_id,
+                        &turn_id,
+                        &model_call_ref,
+                        None,
+                        "MODEL_EMPTY_FINAL",
+                        "model returned an empty final response",
+                        ErrorCode::ModelProtocolFailure,
+                    )?;
+                    None
+                }
+                ModelDirective::ToolCall {
+                    tool_name,
+                    arguments,
+                } => Some((response.provider_request_id, tool_name, arguments)),
+            },
+            Err(failure) => {
+                self.commit_model_failure(
+                    &command.scope,
+                    &run_id,
+                    &turn_id,
+                    &model_call_ref,
+                    failure.provider_request_id,
+                    &failure.stable_code,
+                    &failure.safe_summary,
+                    ErrorCode::ModelProviderFailure,
+                )?;
+                None
+            }
+        };
+        drop(_owner);
+        if let Some((provider_request_id, tool_name, arguments)) = tool_turn {
+            self.execute_tool_turn(
+                &command.scope,
+                &command.payload.session_id,
+                &run_id,
+                &turn_id,
+                &model_call_ref,
+                &root_node,
+                &command.payload.text,
+                provider_request_id,
+                tool_name,
+                arguments,
+            )?;
+        }
+        self.load_outcome(&run_id, &command.payload.session_id)
+    }
+
+    pub fn request_stop(
+        &self,
+        command: &CommandEnvelope<StopRunCommand>,
+    ) -> Result<CommitReceipt, EngineError> {
+        let _owner = self
+            .owner_lock
+            .lock()
+            .map_err(|_| EngineError::OwnerStateCorrupt)?;
+        match &command.scope {
+            EventScope::Thread(_) => {}
+            EventScope::Profile(_) | EventScope::Workspace(_) | EventScope::Session(_) => {
+                return Err(EngineError::StopRequiresThreadScope);
+            }
+        }
+        if let Some(receipt) =
+            self.ledger
+                .existing_command_receipt(STOP_METHOD, USER_PRINCIPAL, command)?
+        {
+            return Ok(receipt);
+        }
+
+        let run_events = self.run_events(&command.payload.run_id)?;
+        if run_events.iter().any(|event| event.scope != command.scope) {
+            return Err(EngineError::RunScopeMismatch(
+                command.payload.run_id.clone(),
+            ));
+        }
+        if run_events
+            .iter()
+            .any(|event| matches!(event.event, DomainEvent::RunTerminated(_)))
+        {
+            return Err(EngineError::RunAlreadyTerminal(
+                command.payload.run_id.clone(),
+            ));
+        }
+        if run_events
+            .iter()
+            .any(|event| matches!(event.event, DomainEvent::RunStopRequested { .. }))
+        {
+            return Err(EngineError::StopAlreadyRequested(
+                command.payload.run_id.clone(),
+            ));
+        }
+        let turn_id = run_events
+            .iter()
+            .find_map(|event| event.turn_id.clone())
+            .ok_or(EngineError::CommittedRunMissing)?;
+        let affected_call_refs = Self::active_call_refs(&run_events);
+        if affected_call_refs.is_empty() {
+            return Err(EngineError::RunHasNoCancellableCall(
+                command.payload.run_id.clone(),
+            ));
+        }
+        let cancellation = self
+            .active_cancellations
+            .lock()
+            .map_err(|_| EngineError::ControlStateCorrupt)?
+            .get(&command.payload.run_id)
+            .cloned();
+        let action_id = UserActionId::generate();
+        let requested_at = self.now();
+        let external_side_effect_status = self.run_external_effect_status(&run_events);
+        let actor = ActorRef::User {
+            subject_id: USER_PRINCIPAL.to_owned(),
+        };
+        let events = vec![
+            self.proposal(
+                &command.scope,
+                &command.payload.run_id,
+                &turn_id,
+                DomainEvent::UserActionRecorded {
+                    action_id: action_id.clone(),
+                    action: UserActionKind::StopRun,
+                    actor,
+                },
+            ),
+            self.proposal(
+                &command.scope,
+                &command.payload.run_id,
+                &turn_id,
+                DomainEvent::RunStopRequested {
+                    action_id,
+                    requested_at,
+                    affected_call_refs,
+                    external_side_effect_status,
+                },
+            ),
+            self.proposal(
+                &command.scope,
+                &command.payload.run_id,
+                &turn_id,
+                DomainEvent::RunStageChanged {
+                    status: RunStatus::Cancelling,
+                },
+            ),
+        ];
+        let receipt = self
+            .ledger
+            .commit_command(STOP_METHOD, USER_PRINCIPAL, command, events)?;
+        if let Some(cancellation) = cancellation {
+            cancellation.cancel();
+        }
+        Ok(receipt)
+    }
+
+    pub fn recover_incomplete_runs(&self) -> Result<Vec<RecoveryRecord>, EngineError> {
+        let _owner = self
+            .owner_lock
+            .lock()
+            .map_err(|_| EngineError::OwnerStateCorrupt)?;
+        let active = self
+            .active_cancellations
+            .lock()
+            .map_err(|_| EngineError::ControlStateCorrupt)?;
+        if !active.is_empty() {
+            return Err(EngineError::RecoveryWhileWorkersActive);
+        }
+        drop(active);
+
+        let mut events_by_run: BTreeMap<RunId, Vec<EventEnvelope>> = BTreeMap::new();
+        for event in self.ledger.replay(None, 10_000)? {
+            if let Some(run_id) = event.run_id.clone() {
+                events_by_run.entry(run_id).or_default().push(event);
+            }
+        }
+
+        let mut recovered = Vec::new();
+        for (run_id, run_events) in events_by_run {
+            let started = run_events
+                .iter()
+                .any(|event| matches!(event.event, DomainEvent::RunStarted { .. }));
+            let terminal = run_events
+                .iter()
+                .any(|event| matches!(event.event, DomainEvent::RunTerminated(_)));
+            if !started || terminal {
+                continue;
+            }
+            let scope = run_events
+                .first()
+                .map(|event| event.scope.clone())
+                .ok_or(EngineError::CommittedRunMissing)?;
+            let turn_id = run_events
+                .iter()
+                .find_map(|event| event.turn_id.clone())
+                .ok_or(EngineError::CommittedRunMissing)?;
+            let active_calls = Self::active_calls(&run_events);
+            let affected_call_refs: Vec<_> = active_calls.keys().cloned().collect();
+            let side_effect_status = self.run_external_effect_status(&run_events);
+            let mut proposals = Vec::new();
+            for (call_ref, call_kind) in active_calls {
+                let event = match call_kind {
+                    ActiveCallKind::Model => DomainEvent::ModelCallAborted {
+                        call_ref,
+                        provider_request_id: None,
+                        reason_code: "RUNTIME_RESTART".to_owned(),
+                    },
+                    ActiveCallKind::Tool => DomainEvent::ToolCallAborted {
+                        call_ref,
+                        tool_error_code: match side_effect_status.state {
+                            ExternalEffectState::OutcomeUnknown => {
+                                "RUNTIME_RESTART_OUTCOME_UNKNOWN".to_owned()
+                            }
+                            ExternalEffectState::NotApplicable
+                            | ExternalEffectState::NotDispatched
+                            | ExternalEffectState::KnownNotApplied
+                            | ExternalEffectState::Applied => "RUNTIME_RESTART_ABORTED".to_owned(),
+                        },
+                        side_effect_status: side_effect_status.clone(),
+                    },
+                };
+                proposals.push(self.proposal(&scope, &run_id, &turn_id, event));
+            }
+            let recovery_event_id = EventId::generate();
+            let termination = RunTermination {
+                kind: RunTerminationKind::RuntimeFailure,
+                terminal_status: RunStatus::Aborted,
+                initiator: ActorRef::Runtime,
+                requested_at: None,
+                effective_at: self.now(),
+                last_committed_event_id: recovery_event_id.clone(),
+                last_checkpoint_ref: None,
+                error_ref: Some(ErrorRef::generate()),
+                affected_call_refs: affected_call_refs.clone(),
+                partial_artifact_refs: Vec::new(),
+                external_side_effect_status: side_effect_status,
+            };
+            proposals.push(self.proposal_with_id(
+                recovery_event_id,
+                &scope,
+                &run_id,
+                &turn_id,
+                Vec::new(),
+                DomainEvent::RunRecoveryAborted {
+                    reason_code: "RUNTIME_RESTART".to_owned(),
+                    interrupted_call_refs: affected_call_refs,
+                },
+            ));
+            proposals.push(self.proposal(
+                &scope,
+                &run_id,
+                &turn_id,
+                DomainEvent::RunTerminated(termination.clone()),
+            ));
+            let command = self.worker_command(&scope, &run_id, "RUNTIME_RESTART");
+            self.ledger.commit_command(
+                "recovery.abort_incomplete",
+                RUNTIME_PRINCIPAL,
+                &command,
+                proposals,
+            )?;
+            recovered.push(RecoveryRecord {
+                run_id,
+                termination,
+            });
+        }
+        Ok(recovered)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn execute_tool_turn(
+        &self,
+        scope: &EventScope,
+        session_id: &SessionId,
+        run_id: &RunId,
+        turn_id: &TurnId,
+        first_model_call_ref: &CallRef,
+        root_node: &LineageNode,
+        user_text: &str,
+        provider_request_id: String,
+        tool_name: String,
+        arguments: serde_json::Value,
+    ) -> Result<(), EngineError> {
+        let _owner = self
+            .owner_lock
+            .lock()
+            .map_err(|_| EngineError::OwnerStateCorrupt)?;
+        if self.run_termination(run_id)?.is_some() {
+            return Ok(());
+        }
+        if let Some(stop_request) = self.stop_request(run_id)? {
+            self.commit_model_cancelled(
+                scope,
+                run_id,
+                turn_id,
+                first_model_call_ref,
+                Some(provider_request_id),
+                &stop_request,
+            )?;
+            return Ok(());
+        }
+        let tool_call_ref = CallRef::generate();
+        let argument_bytes = serde_json::to_vec(&arguments).map_err(EngineError::serialization)?;
+        let argument_hash = Sha256Digest::hash_bytes(&argument_bytes);
+        let idempotency_key_hash = Sha256Digest::hash_bytes(
+            format!("{}\0{}", tool_call_ref.as_str(), argument_hash.as_str()).as_bytes(),
+        );
+        let descriptor = match self.tools.resolve(&tool_name, &arguments) {
+            Ok(descriptor) => descriptor,
+            Err(error) => {
+                let (code, stable_code, summary) = match error {
+                    ToolDispatchError::UnknownTool(_) => (
+                        ErrorCode::ToolNotFound,
+                        "TOOL_NOT_FOUND",
+                        "requested tool is not registered",
+                    ),
+                    ToolDispatchError::ArgumentsInvalid
+                    | ToolDispatchError::ArgumentHashMismatch => (
+                        ErrorCode::ToolArgumentInvalid,
+                        "TOOL_ARGUMENT_INVALID",
+                        "tool arguments do not match the registered schema",
+                    ),
+                    ToolDispatchError::Execution(_) => (
+                        ErrorCode::InternalInvariantViolation,
+                        "TOOL_DISPATCH_INVALID_STATE",
+                        "tool execution was reached before dispatch",
+                    ),
+                };
+                let prefix = vec![self.proposal(
+                    scope,
+                    run_id,
+                    turn_id,
+                    DomainEvent::ModelCallCompleted {
+                        call_ref: first_model_call_ref.clone(),
+                        provider_request_id,
+                    },
+                )];
+                self.commit_tool_failure(
+                    scope,
+                    run_id,
+                    turn_id,
+                    first_model_call_ref,
+                    &tool_call_ref,
+                    code,
+                    stable_code,
+                    summary,
+                    self.side_effect_status(
+                        ExternalEffectState::NotDispatched,
+                        Some(idempotency_key_hash),
+                    ),
+                    prefix,
+                )?;
+                return Ok(());
+            }
+        };
+
+        let intent_value = serde_json::json!({
+            "tool": tool_name,
+            "arguments": arguments,
+        });
+        let intent_bytes = serde_json::to_vec(&intent_value).map_err(EngineError::serialization)?;
+        let intent_text =
+            serde_json::to_string(&intent_value).map_err(EngineError::serialization)?;
+        let intent_event_id = EventId::generate();
+        let intent_trace_id = TraceEventId::generate();
+        let intent_node = LineageNode {
+            node_id: LineageNodeId::generate(),
+            kind: LineageNodeKind::ModelGeneration,
+            subject_ref: TraceRef::parse(tool_call_ref.as_str())
+                .map_err(EngineError::identifier)?,
+            content_hash: Sha256Digest::hash_bytes(&intent_bytes),
+            content_code_point_length: Some(intent_text.chars().count() as u64),
+            schema_ref: None,
+            producer_trace_event_id: Some(intent_trace_id.clone()),
+            created_by_event_id: intent_event_id.clone(),
+            created_at: self.now(),
+        };
+        let intent_edge_event_id = EventId::generate();
+        let intent_edge = DerivationEdge {
+            edge_id: DerivationEdgeId::generate(),
+            child_node_id: intent_node.node_id.clone(),
+            parent_node_id: root_node.node_id.clone(),
+            relation: DerivationRelation::DerivedFrom,
+            mappings: vec![LineageMapping {
+                child_selector: LineageSelector::Whole,
+                parent_selector: LineageSelector::Whole,
+            }],
+            producer_trace_event_id: intent_trace_id,
+            created_by_event_id: intent_edge_event_id.clone(),
+        };
+        let started_events = vec![
+            self.proposal(
+                scope,
+                run_id,
+                turn_id,
+                DomainEvent::ModelCallCompleted {
+                    call_ref: first_model_call_ref.clone(),
+                    provider_request_id,
+                },
+            ),
+            self.proposal_with_id(
+                intent_event_id,
+                scope,
+                run_id,
+                turn_id,
+                Vec::new(),
+                DomainEvent::LineageNodeCreated(intent_node.clone()),
+            ),
+            self.proposal_with_id(
+                intent_edge_event_id,
+                scope,
+                run_id,
+                turn_id,
+                Vec::new(),
+                DomainEvent::DerivationEdgeCreated(intent_edge.clone()),
+            ),
+            self.proposal(
+                scope,
+                run_id,
+                turn_id,
+                DomainEvent::RunStageChanged {
+                    status: RunStatus::WaitingForTool,
+                },
+            ),
+            self.proposal(
+                scope,
+                run_id,
+                turn_id,
+                DomainEvent::ToolCallStarted {
+                    call_ref: tool_call_ref.clone(),
+                    tool_name: descriptor.name.clone(),
+                    argument_hash: argument_hash.clone(),
+                    effect_class: descriptor.effect_class,
+                },
+            ),
+        ];
+        let started_command = self.worker_command(scope, run_id, "tool_started");
+        self.ledger.commit_command(
+            "worker.tool_started",
+            RUNTIME_PRINCIPAL,
+            &started_command,
+            started_events,
+        )?;
+        let tool_cancellation = CancellationToken::new();
+        self.register_cancellation(run_id, tool_cancellation.clone())?;
+        drop(_owner);
+
+        let tool_request = ToolRequest {
+            call_ref: tool_call_ref.clone(),
+            run_id: run_id.clone(),
+            turn_id: turn_id.clone(),
+            snapshot_hash: self.base_policy_hash.clone(),
+            tool_name: descriptor.name.clone(),
+            arguments: intent_value["arguments"].clone(),
+            argument_hash,
+            idempotency_key_hash: idempotency_key_hash.clone(),
+        };
+        let tool_result = self.tools.execute(&tool_request, &tool_cancellation);
+        let _owner = self
+            .owner_lock
+            .lock()
+            .map_err(|_| EngineError::OwnerStateCorrupt)?;
+        self.remove_cancellation(run_id)?;
+        if self.run_termination(run_id)?.is_some() {
+            return Ok(());
+        }
+        if let Some(stop_request) = self.stop_request(run_id)? {
+            self.commit_tool_cancelled(
+                scope,
+                session_id,
+                run_id,
+                turn_id,
+                &tool_call_ref,
+                descriptor.effect_class,
+                idempotency_key_hash,
+                tool_result,
+                &stop_request,
+            )?;
+            return Ok(());
+        }
+        let tool_output = match tool_result {
+            Ok(output) => output,
+            Err(ToolDispatchError::Execution(failure)) => {
+                self.commit_tool_failure(
+                    scope,
+                    run_id,
+                    turn_id,
+                    first_model_call_ref,
+                    &tool_call_ref,
+                    ErrorCode::ToolExecutionFailed,
+                    &failure.stable_code,
+                    &failure.safe_summary,
+                    self.side_effect_status(
+                        failure.external_effect_state,
+                        Some(idempotency_key_hash),
+                    ),
+                    Vec::new(),
+                )?;
+                return Ok(());
+            }
+            Err(
+                ToolDispatchError::UnknownTool(_)
+                | ToolDispatchError::ArgumentsInvalid
+                | ToolDispatchError::ArgumentHashMismatch,
+            ) => {
+                self.commit_tool_failure(
+                    scope,
+                    run_id,
+                    turn_id,
+                    first_model_call_ref,
+                    &tool_call_ref,
+                    ErrorCode::InternalInvariantViolation,
+                    "TOOL_VALIDATION_CHANGED",
+                    "tool validation changed after dispatch was committed",
+                    self.side_effect_status(
+                        ExternalEffectState::OutcomeUnknown,
+                        Some(idempotency_key_hash),
+                    ),
+                    Vec::new(),
+                )?;
+                return Ok(());
+            }
+        };
+
+        let output_text =
+            serde_json::to_string(&tool_output.content).map_err(EngineError::serialization)?;
+        let output_payload = self.payloads.seal(
+            session_id,
+            PayloadPurpose::ToolResult,
+            "application/json",
+            output_text.as_bytes(),
+        )?;
+        let observation_event_id = EventId::generate();
+        let observation_trace_id = TraceEventId::generate();
+        let observation_node = LineageNode {
+            node_id: LineageNodeId::generate(),
+            kind: LineageNodeKind::ToolObservation,
+            subject_ref: TraceRef::parse(output_payload.payload_ref.as_str())
+                .map_err(EngineError::identifier)?,
+            content_hash: output_payload.content_hash.clone(),
+            content_code_point_length: Some(output_text.chars().count() as u64),
+            schema_ref: None,
+            producer_trace_event_id: Some(observation_trace_id.clone()),
+            created_by_event_id: observation_event_id.clone(),
+            created_at: self.now(),
+        };
+        let observation_edge_event_id = EventId::generate();
+        let observation_edge = DerivationEdge {
+            edge_id: DerivationEdgeId::generate(),
+            child_node_id: observation_node.node_id.clone(),
+            parent_node_id: intent_node.node_id.clone(),
+            relation: DerivationRelation::DerivedFrom,
+            mappings: vec![LineageMapping {
+                child_selector: LineageSelector::Whole,
+                parent_selector: LineageSelector::Whole,
+            }],
+            producer_trace_event_id: observation_trace_id,
+            created_by_event_id: observation_edge_event_id.clone(),
+        };
+        let second_model_call_ref = CallRef::generate();
+        let side_effect_status = self.side_effect_status(
+            match descriptor.effect_class {
+                ToolEffectClass::ReadOnly => ExternalEffectState::NotApplicable,
+                ToolEffectClass::LocalMutation
+                | ToolEffectClass::IdempotentExternalMutation
+                | ToolEffectClass::NonIdempotentExternalMutation => ExternalEffectState::Applied,
+            },
+            Some(idempotency_key_hash),
+        );
+        let completed_events = vec![
+            self.proposal_with_id(
+                EventId::generate(),
+                scope,
+                run_id,
+                turn_id,
+                vec![output_payload.payload_ref.clone()],
+                DomainEvent::ToolCallCompleted {
+                    call_ref: tool_call_ref,
+                    payload_ref: output_payload.payload_ref,
+                    output_hash: output_payload.content_hash.clone(),
+                    side_effect_status: side_effect_status.clone(),
+                },
+            ),
+            self.proposal_with_id(
+                observation_event_id,
+                scope,
+                run_id,
+                turn_id,
+                Vec::new(),
+                DomainEvent::LineageNodeCreated(observation_node.clone()),
+            ),
+            self.proposal_with_id(
+                observation_edge_event_id,
+                scope,
+                run_id,
+                turn_id,
+                Vec::new(),
+                DomainEvent::DerivationEdgeCreated(observation_edge.clone()),
+            ),
+            self.proposal(
+                scope,
+                run_id,
+                turn_id,
+                DomainEvent::RunStageChanged {
+                    status: RunStatus::WaitingForModel,
+                },
+            ),
+            self.proposal(
+                scope,
+                run_id,
+                turn_id,
+                DomainEvent::ModelCallStarted {
+                    call_ref: second_model_call_ref.clone(),
+                },
+            ),
+        ];
+        let completed_command = self.worker_command(scope, run_id, "tool_completed");
+        self.ledger.commit_command(
+            "worker.tool_completed",
+            RUNTIME_PRINCIPAL,
+            &completed_command,
+            completed_events,
+        )?;
+        let model_cancellation = CancellationToken::new();
+        self.register_cancellation(run_id, model_cancellation.clone())?;
+        drop(_owner);
+
+        let second_request = ModelRequest {
+            call_ref: second_model_call_ref.clone(),
+            run_id: run_id.clone(),
+            turn_id: turn_id.clone(),
+            snapshot_hash: self.base_policy_hash.clone(),
+            inputs: vec![
+                ModelInput {
+                    role: ModelInputRole::User,
+                    content: user_text.to_owned(),
+                    content_hash: root_node.content_hash.clone(),
+                },
+                ModelInput {
+                    role: ModelInputRole::Tool,
+                    content: output_text,
+                    content_hash: output_payload.content_hash,
+                },
+            ],
+        };
+        let provider_result = self.provider.complete(&second_request, &model_cancellation);
+        let cancellation_provider_request_id = match &provider_result {
+            Ok(response) => Some(response.provider_request_id.clone()),
+            Err(failure) => failure.provider_request_id.clone(),
+        };
+        let _owner = self
+            .owner_lock
+            .lock()
+            .map_err(|_| EngineError::OwnerStateCorrupt)?;
+        self.remove_cancellation(run_id)?;
+        if self.run_termination(run_id)?.is_some() {
+            return Ok(());
+        }
+        if let Some(stop_request) = self.stop_request(run_id)? {
+            self.commit_model_cancelled(
+                scope,
+                run_id,
+                turn_id,
+                &second_model_call_ref,
+                cancellation_provider_request_id,
+                &stop_request,
+            )?;
+            return Ok(());
+        }
+        match provider_result {
+            Ok(response) => match response.directive {
+                ModelDirective::FinalText { content } if !content.is_empty() => {
+                    self.commit_final_text(
+                        scope,
+                        session_id,
+                        run_id,
+                        turn_id,
+                        &second_model_call_ref,
+                        vec![root_node.clone(), intent_node, observation_node.clone()],
+                        vec![intent_edge, observation_edge],
+                        observation_node.node_id,
+                        side_effect_status,
+                        &response.provider_request_id,
+                        content,
+                    )?;
+                }
+                ModelDirective::FinalText { .. } => {
+                    self.commit_model_failure(
+                        scope,
+                        run_id,
+                        turn_id,
+                        &second_model_call_ref,
+                        None,
+                        "MODEL_EMPTY_FINAL",
+                        "model returned an empty final response",
+                        ErrorCode::ModelProtocolFailure,
+                    )?;
+                }
+                ModelDirective::ToolCall { .. } => {
+                    self.commit_model_failure(
+                        scope,
+                        run_id,
+                        turn_id,
+                        &second_model_call_ref,
+                        Some(response.provider_request_id),
+                        "PHASE0_TOOL_LIMIT",
+                        "the current run slice permits one tool call",
+                        ErrorCode::InvalidStateTransition,
+                    )?;
+                }
+            },
+            Err(failure) => {
+                self.commit_model_failure(
+                    scope,
+                    run_id,
+                    turn_id,
+                    &second_model_call_ref,
+                    failure.provider_request_id,
+                    &failure.stable_code,
+                    &failure.safe_summary,
+                    ErrorCode::ModelProviderFailure,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn commit_tool_cancelled(
+        &self,
+        scope: &EventScope,
+        session_id: &SessionId,
+        run_id: &RunId,
+        turn_id: &TurnId,
+        tool_call_ref: &CallRef,
+        effect_class: ToolEffectClass,
+        idempotency_key_hash: Sha256Digest,
+        tool_result: Result<arcwise_contracts::ToolOutput, ToolDispatchError>,
+        stop_request: &StopRequestState,
+    ) -> Result<(), EngineError> {
+        let terminal_event_id = EventId::generate();
+        let (terminal_event, payload_refs, side_effect_status) = match tool_result {
+            Ok(output) => {
+                let output_text =
+                    serde_json::to_string(&output.content).map_err(EngineError::serialization)?;
+                let output_payload = self.payloads.seal(
+                    session_id,
+                    PayloadPurpose::ToolResult,
+                    "application/json",
+                    output_text.as_bytes(),
+                )?;
+                let status = self.side_effect_status(
+                    match effect_class {
+                        ToolEffectClass::ReadOnly => ExternalEffectState::NotApplicable,
+                        ToolEffectClass::LocalMutation
+                        | ToolEffectClass::IdempotentExternalMutation
+                        | ToolEffectClass::NonIdempotentExternalMutation => {
+                            ExternalEffectState::Applied
+                        }
+                    },
+                    Some(idempotency_key_hash),
+                );
+                (
+                    DomainEvent::ToolCallCompleted {
+                        call_ref: tool_call_ref.clone(),
+                        payload_ref: output_payload.payload_ref.clone(),
+                        output_hash: output_payload.content_hash,
+                        side_effect_status: status.clone(),
+                    },
+                    vec![output_payload.payload_ref],
+                    status,
+                )
+            }
+            Err(ToolDispatchError::Execution(failure)) => {
+                let mut status = self
+                    .side_effect_status(failure.external_effect_state, Some(idempotency_key_hash));
+                status.reason_code = Some(failure.stable_code.clone());
+                (
+                    DomainEvent::ToolCallAborted {
+                        call_ref: tool_call_ref.clone(),
+                        tool_error_code: failure.stable_code,
+                        side_effect_status: status.clone(),
+                    },
+                    Vec::new(),
+                    status,
+                )
+            }
+            Err(
+                ToolDispatchError::UnknownTool(_)
+                | ToolDispatchError::ArgumentsInvalid
+                | ToolDispatchError::ArgumentHashMismatch,
+            ) => {
+                let stable_code = "TOOL_VALIDATION_CHANGED_DURING_CANCELLATION";
+                let mut status = self.side_effect_status(
+                    ExternalEffectState::OutcomeUnknown,
+                    Some(idempotency_key_hash),
+                );
+                status.reason_code = Some(stable_code.to_owned());
+                (
+                    DomainEvent::ToolCallAborted {
+                        call_ref: tool_call_ref.clone(),
+                        tool_error_code: stable_code.to_owned(),
+                        side_effect_status: status.clone(),
+                    },
+                    Vec::new(),
+                    status,
+                )
+            }
+        };
+        let termination = RunTermination {
+            kind: RunTerminationKind::UserRequestedStop,
+            terminal_status: RunStatus::Cancelled,
+            initiator: ActorRef::User {
+                subject_id: USER_PRINCIPAL.to_owned(),
+            },
+            requested_at: Some(stop_request.requested_at),
+            effective_at: self.now(),
+            last_committed_event_id: terminal_event_id.clone(),
+            last_checkpoint_ref: None,
+            error_ref: None,
+            affected_call_refs: stop_request.affected_call_refs.clone(),
+            partial_artifact_refs: Vec::new(),
+            external_side_effect_status: side_effect_status,
+        };
+        let events = vec![
+            self.proposal_with_id(
+                terminal_event_id,
+                scope,
+                run_id,
+                turn_id,
+                payload_refs,
+                terminal_event,
+            ),
+            self.proposal(
+                scope,
+                run_id,
+                turn_id,
+                DomainEvent::RunTerminated(termination),
+            ),
+        ];
+        let worker_command = self.worker_command(scope, run_id, "USER_REQUESTED_STOP");
+        self.ledger.commit_command(
+            "worker.tool_cancelled",
+            RUNTIME_PRINCIPAL,
+            &worker_command,
+            events,
+        )?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn commit_tool_failure(
+        &self,
+        scope: &EventScope,
+        run_id: &RunId,
+        turn_id: &TurnId,
+        model_call_ref: &CallRef,
+        tool_call_ref: &CallRef,
+        code: ErrorCode,
+        stable_code: &str,
+        safe_summary: &str,
+        side_effect_status: ExternalSideEffectStatus,
+        mut prefix_events: Vec<EventProposal>,
+    ) -> Result<(), EngineError> {
+        let error = SerializedError {
+            code,
+            safe_summary: safe_summary.to_owned(),
+            context: DiagnosticContext {
+                thread_id: match scope {
+                    EventScope::Thread(id) => Some(id.clone()),
+                    EventScope::Profile(_) | EventScope::Workspace(_) | EventScope::Session(_) => {
+                        None
+                    }
+                },
+                run_id: Some(run_id.clone()),
+                turn_id: Some(turn_id.clone()),
+                call_ref: Some(tool_call_ref.clone()),
+                ..DiagnosticContext::default()
+            },
+        };
+        let failure_event_id = EventId::generate();
+        let termination = RunTermination {
+            kind: RunTerminationKind::ToolFailure,
+            terminal_status: RunStatus::Failed,
+            initiator: ActorRef::Runtime,
+            requested_at: None,
+            effective_at: self.now(),
+            last_committed_event_id: failure_event_id.clone(),
+            last_checkpoint_ref: None,
+            error_ref: Some(ErrorRef::generate()),
+            affected_call_refs: vec![model_call_ref.clone(), tool_call_ref.clone()],
+            partial_artifact_refs: Vec::new(),
+            external_side_effect_status: side_effect_status.clone(),
+        };
+        prefix_events.push(self.proposal_with_id(
+            failure_event_id,
+            scope,
+            run_id,
+            turn_id,
+            Vec::new(),
+            DomainEvent::ToolCallFailed {
+                call_ref: tool_call_ref.clone(),
+                tool_error_code: stable_code.to_owned(),
+                error,
+                side_effect_status,
+            },
+        ));
+        prefix_events.push(self.proposal(
+            scope,
+            run_id,
+            turn_id,
+            DomainEvent::RunTerminated(termination),
+        ));
+        let command = self.worker_command(scope, run_id, stable_code);
+        self.ledger.commit_command(
+            "worker.tool_failure",
+            RUNTIME_PRINCIPAL,
+            &command,
+            prefix_events,
+        )?;
+        Ok(())
+    }
+
+    fn side_effect_status(
+        &self,
+        state: ExternalEffectState,
+        idempotency_key_hash: Option<Sha256Digest>,
+    ) -> ExternalSideEffectStatus {
+        ExternalSideEffectStatus {
+            state,
+            operation_ref: None,
+            idempotency_key_hash,
+            receipt_ref: None,
+            reason_code: None,
+            checked_at: self.now(),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn commit_final_text(
+        &self,
+        scope: &EventScope,
+        session_id: &SessionId,
+        run_id: &RunId,
+        turn_id: &TurnId,
+        model_call_ref: &CallRef,
+        mut lineage_nodes: Vec<LineageNode>,
+        mut lineage_edges: Vec<DerivationEdge>,
+        final_parent_node_id: LineageNodeId,
+        external_side_effect_status: ExternalSideEffectStatus,
+        provider_request_id: &str,
+        content: String,
+    ) -> Result<(), EngineError> {
+        let message_payload = self.payloads.seal(
+            session_id,
+            PayloadPurpose::Message,
+            "text/plain; charset=utf-8",
+            content.as_bytes(),
+        )?;
+        let message_id = MessageId::generate();
+        let artifact_ref = ArtifactRef::generate();
+        let generated_node_id = LineageNodeId::generate();
+        let deliverable_node_id = LineageNodeId::generate();
+        let generated_event_id = EventId::generate();
+        let deliverable_event_id = EventId::generate();
+        let generated_trace_id = TraceEventId::generate();
+        let publication_trace_id = TraceEventId::generate();
+        let generated_node = LineageNode {
+            node_id: generated_node_id.clone(),
+            kind: LineageNodeKind::ModelGeneration,
+            subject_ref: TraceRef::parse(message_id.as_str()).map_err(EngineError::identifier)?,
+            content_hash: message_payload.content_hash.clone(),
+            content_code_point_length: Some(content.chars().count() as u64),
+            schema_ref: None,
+            producer_trace_event_id: Some(generated_trace_id.clone()),
+            created_by_event_id: generated_event_id.clone(),
+            created_at: self.now(),
+        };
+        let deliverable_node = LineageNode {
+            node_id: deliverable_node_id.clone(),
+            kind: LineageNodeKind::DeliverableArtifact,
+            subject_ref: TraceRef::parse(artifact_ref.as_str()).map_err(EngineError::identifier)?,
+            content_hash: message_payload.content_hash.clone(),
+            content_code_point_length: Some(content.chars().count() as u64),
+            schema_ref: None,
+            producer_trace_event_id: Some(publication_trace_id.clone()),
+            created_by_event_id: deliverable_event_id.clone(),
+            created_at: self.now(),
+        };
+        let generated_edge_event_id = EventId::generate();
+        let generated_edge = DerivationEdge {
+            edge_id: DerivationEdgeId::generate(),
+            child_node_id: generated_node_id.clone(),
+            parent_node_id: final_parent_node_id,
+            relation: DerivationRelation::DerivedFrom,
+            mappings: vec![LineageMapping {
+                child_selector: LineageSelector::Whole,
+                parent_selector: LineageSelector::Whole,
+            }],
+            producer_trace_event_id: generated_trace_id,
+            created_by_event_id: generated_edge_event_id.clone(),
+        };
+        let deliverable_edge_event_id = EventId::generate();
+        let deliverable_edge = DerivationEdge {
+            edge_id: DerivationEdgeId::generate(),
+            child_node_id: deliverable_node_id.clone(),
+            parent_node_id: generated_node_id,
+            relation: DerivationRelation::DerivedFrom,
+            mappings: vec![LineageMapping {
+                child_selector: LineageSelector::Whole,
+                parent_selector: LineageSelector::Whole,
+            }],
+            producer_trace_event_id: publication_trace_id,
+            created_by_event_id: deliverable_edge_event_id.clone(),
+        };
+        let mut graph = LineageGraph::default();
+        lineage_nodes.push(generated_node.clone());
+        lineage_nodes.push(deliverable_node.clone());
+        lineage_edges.push(generated_edge.clone());
+        lineage_edges.push(deliverable_edge.clone());
+        graph.apply_batch(lineage_nodes, lineage_edges)?;
+        graph.validate_publication(&deliverable_node_id)?;
+
+        let sealed_event_id = EventId::generate();
+        let validated_event_id = EventId::generate();
+        let published_event_id = EventId::generate();
+        let termination = RunTermination {
+            kind: RunTerminationKind::NormalCompletion,
+            terminal_status: RunStatus::Completed,
+            initiator: ActorRef::Runtime,
+            requested_at: None,
+            effective_at: self.now(),
+            last_committed_event_id: published_event_id.clone(),
+            last_checkpoint_ref: None,
+            error_ref: None,
+            affected_call_refs: vec![model_call_ref.clone()],
+            partial_artifact_refs: Vec::new(),
+            external_side_effect_status,
+        };
+        let events = vec![
+            self.proposal(
+                scope,
+                run_id,
+                turn_id,
+                DomainEvent::ModelCallCompleted {
+                    call_ref: model_call_ref.clone(),
+                    provider_request_id: provider_request_id.to_owned(),
+                },
+            ),
+            self.proposal(
+                scope,
+                run_id,
+                turn_id,
+                DomainEvent::RunStageChanged {
+                    status: RunStatus::CompilingProvenance,
+                },
+            ),
+            self.proposal_with_id(
+                EventId::generate(),
+                scope,
+                run_id,
+                turn_id,
+                vec![message_payload.payload_ref.clone()],
+                DomainEvent::MessageStarted {
+                    message_id: message_id.clone(),
+                },
+            ),
+            self.proposal_with_id(
+                EventId::generate(),
+                scope,
+                run_id,
+                turn_id,
+                vec![message_payload.payload_ref.clone()],
+                DomainEvent::MessageEnded {
+                    message_id,
+                    payload_ref: message_payload.payload_ref,
+                    content_hash: message_payload.content_hash.clone(),
+                    content_code_point_length: content.chars().count() as u64,
+                    delta_count: 0,
+                },
+            ),
+            self.proposal_with_id(
+                generated_event_id,
+                scope,
+                run_id,
+                turn_id,
+                Vec::new(),
+                DomainEvent::LineageNodeCreated(generated_node),
+            ),
+            self.proposal_with_id(
+                deliverable_event_id,
+                scope,
+                run_id,
+                turn_id,
+                Vec::new(),
+                DomainEvent::LineageNodeCreated(deliverable_node),
+            ),
+            self.proposal_with_id(
+                generated_edge_event_id,
+                scope,
+                run_id,
+                turn_id,
+                Vec::new(),
+                DomainEvent::DerivationEdgeCreated(generated_edge),
+            ),
+            self.proposal_with_id(
+                deliverable_edge_event_id,
+                scope,
+                run_id,
+                turn_id,
+                Vec::new(),
+                DomainEvent::DerivationEdgeCreated(deliverable_edge),
+            ),
+            self.proposal(
+                scope,
+                run_id,
+                turn_id,
+                DomainEvent::RunStageChanged {
+                    status: RunStatus::Validating,
+                },
+            ),
+            self.proposal_with_id(
+                sealed_event_id,
+                scope,
+                run_id,
+                turn_id,
+                Vec::new(),
+                DomainEvent::ArtifactSealed {
+                    artifact_ref: artifact_ref.clone(),
+                    role: ArtifactRole::Deliverable,
+                    audience: ArtifactAudience::User,
+                    content_hash: message_payload.content_hash.clone(),
+                    lineage_node_id: deliverable_node_id,
+                },
+            ),
+            self.proposal_with_id(
+                validated_event_id,
+                scope,
+                run_id,
+                turn_id,
+                Vec::new(),
+                DomainEvent::ArtifactValidated {
+                    artifact_ref: artifact_ref.clone(),
+                },
+            ),
+            self.proposal_with_id(
+                published_event_id,
+                scope,
+                run_id,
+                turn_id,
+                Vec::new(),
+                DomainEvent::ArtifactPublished {
+                    artifact_ref,
+                    content_hash: message_payload.content_hash,
+                },
+            ),
+            self.proposal(
+                scope,
+                run_id,
+                turn_id,
+                DomainEvent::RunTerminated(termination),
+            ),
+        ];
+        let worker_command = self.worker_command(scope, run_id, "model_final");
+        self.ledger.commit_command(
+            "worker.model_final",
+            RUNTIME_PRINCIPAL,
+            &worker_command,
+            events,
+        )?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn commit_model_failure(
+        &self,
+        scope: &EventScope,
+        run_id: &RunId,
+        turn_id: &TurnId,
+        model_call_ref: &CallRef,
+        provider_request_id: Option<String>,
+        stable_code: &str,
+        safe_summary: &str,
+        code: ErrorCode,
+    ) -> Result<(), EngineError> {
+        let context = DiagnosticContext {
+            thread_id: match scope {
+                EventScope::Thread(id) => Some(id.clone()),
+                EventScope::Profile(_) | EventScope::Workspace(_) | EventScope::Session(_) => None,
+            },
+            run_id: Some(run_id.clone()),
+            turn_id: Some(turn_id.clone()),
+            call_ref: Some(model_call_ref.clone()),
+            ..DiagnosticContext::default()
+        };
+        let error = SerializedError {
+            code,
+            safe_summary: safe_summary.to_owned(),
+            context,
+        };
+        let failure_event_id = EventId::generate();
+        let termination = RunTermination {
+            kind: RunTerminationKind::ModelFailure,
+            terminal_status: RunStatus::Failed,
+            initiator: ActorRef::Runtime,
+            requested_at: None,
+            effective_at: self.now(),
+            last_committed_event_id: failure_event_id.clone(),
+            last_checkpoint_ref: None,
+            error_ref: Some(ErrorRef::generate()),
+            affected_call_refs: vec![model_call_ref.clone()],
+            partial_artifact_refs: Vec::new(),
+            external_side_effect_status: ExternalSideEffectStatus::none(self.now()),
+        };
+        let events = vec![
+            self.proposal_with_id(
+                failure_event_id,
+                scope,
+                run_id,
+                turn_id,
+                Vec::new(),
+                DomainEvent::ModelCallFailed {
+                    call_ref: model_call_ref.clone(),
+                    provider_request_id,
+                    provider_error_code: stable_code.to_owned(),
+                    error: error.clone(),
+                },
+            ),
+            self.proposal(
+                scope,
+                run_id,
+                turn_id,
+                DomainEvent::RunTerminated(termination),
+            ),
+        ];
+        let worker_command = self.worker_command(scope, run_id, stable_code);
+        self.ledger.commit_command(
+            "worker.model_failure",
+            RUNTIME_PRINCIPAL,
+            &worker_command,
+            events,
+        )?;
+        Ok(())
+    }
+
+    fn commit_model_cancelled(
+        &self,
+        scope: &EventScope,
+        run_id: &RunId,
+        turn_id: &TurnId,
+        model_call_ref: &CallRef,
+        provider_request_id: Option<String>,
+        stop_request: &StopRequestState,
+    ) -> Result<(), EngineError> {
+        let aborted_event_id = EventId::generate();
+        let termination = RunTermination {
+            kind: RunTerminationKind::UserRequestedStop,
+            terminal_status: RunStatus::Cancelled,
+            initiator: ActorRef::User {
+                subject_id: USER_PRINCIPAL.to_owned(),
+            },
+            requested_at: Some(stop_request.requested_at),
+            effective_at: self.now(),
+            last_committed_event_id: aborted_event_id.clone(),
+            last_checkpoint_ref: None,
+            error_ref: None,
+            affected_call_refs: stop_request.affected_call_refs.clone(),
+            partial_artifact_refs: Vec::new(),
+            external_side_effect_status: stop_request.external_side_effect_status.clone(),
+        };
+        let events = vec![
+            self.proposal_with_id(
+                aborted_event_id,
+                scope,
+                run_id,
+                turn_id,
+                Vec::new(),
+                DomainEvent::ModelCallAborted {
+                    call_ref: model_call_ref.clone(),
+                    provider_request_id,
+                    reason_code: "USER_REQUESTED_STOP".to_owned(),
+                },
+            ),
+            self.proposal(
+                scope,
+                run_id,
+                turn_id,
+                DomainEvent::RunTerminated(termination),
+            ),
+        ];
+        let worker_command = self.worker_command(scope, run_id, "USER_REQUESTED_STOP");
+        self.ledger.commit_command(
+            "worker.model_cancelled",
+            RUNTIME_PRINCIPAL,
+            &worker_command,
+            events,
+        )?;
+        Ok(())
+    }
+
+    fn register_cancellation(
+        &self,
+        run_id: &RunId,
+        cancellation: CancellationToken,
+    ) -> Result<(), EngineError> {
+        let mut active = self
+            .active_cancellations
+            .lock()
+            .map_err(|_| EngineError::ControlStateCorrupt)?;
+        if active.insert(run_id.clone(), cancellation).is_some() {
+            return Err(EngineError::ActiveCancellationAlreadyRegistered(
+                run_id.clone(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn remove_cancellation(&self, run_id: &RunId) -> Result<(), EngineError> {
+        let removed = self
+            .active_cancellations
+            .lock()
+            .map_err(|_| EngineError::ControlStateCorrupt)?
+            .remove(run_id);
+        if removed.is_none() {
+            return Err(EngineError::ActiveCancellationMissing(run_id.clone()));
+        }
+        Ok(())
+    }
+
+    fn run_events(&self, run_id: &RunId) -> Result<Vec<EventEnvelope>, EngineError> {
+        let events: Vec<_> = self
+            .ledger
+            .replay(None, 10_000)?
+            .into_iter()
+            .filter(|event| event.run_id.as_ref() == Some(run_id))
+            .collect();
+        if events.is_empty() {
+            return Err(EngineError::CommittedRunMissing);
+        }
+        Ok(events)
+    }
+
+    fn run_termination(&self, run_id: &RunId) -> Result<Option<RunTermination>, EngineError> {
+        Ok(self
+            .run_events(run_id)?
+            .iter()
+            .find_map(|event| match &event.event {
+                DomainEvent::RunTerminated(termination) => Some(termination.clone()),
+                _ => None,
+            }))
+    }
+
+    fn active_call_refs(events: &[EventEnvelope]) -> Vec<CallRef> {
+        Self::active_calls(events).into_keys().collect()
+    }
+
+    fn active_calls(events: &[EventEnvelope]) -> BTreeMap<CallRef, ActiveCallKind> {
+        let mut active = BTreeMap::new();
+        for event in events {
+            match &event.event {
+                DomainEvent::ModelCallStarted { call_ref } => {
+                    active.insert(call_ref.clone(), ActiveCallKind::Model);
+                }
+                DomainEvent::ToolCallStarted { call_ref, .. } => {
+                    active.insert(call_ref.clone(), ActiveCallKind::Tool);
+                }
+                DomainEvent::ModelCallCompleted { call_ref, .. }
+                | DomainEvent::ModelCallFailed { call_ref, .. }
+                | DomainEvent::ModelCallAborted { call_ref, .. }
+                | DomainEvent::ToolCallCompleted { call_ref, .. }
+                | DomainEvent::ToolCallFailed { call_ref, .. }
+                | DomainEvent::ToolCallAborted { call_ref, .. } => {
+                    active.remove(call_ref);
+                }
+                _ => {}
+            }
+        }
+        active
+    }
+
+    fn stop_request(&self, run_id: &RunId) -> Result<Option<StopRequestState>, EngineError> {
+        let events = self.run_events(run_id)?;
+        Ok(events.iter().find_map(|event| match &event.event {
+            DomainEvent::RunStopRequested {
+                requested_at,
+                affected_call_refs,
+                external_side_effect_status,
+                ..
+            } => Some(StopRequestState {
+                requested_at: *requested_at,
+                affected_call_refs: affected_call_refs.clone(),
+                external_side_effect_status: external_side_effect_status.clone(),
+            }),
+            _ => None,
+        }))
+    }
+
+    fn run_external_effect_status(&self, events: &[EventEnvelope]) -> ExternalSideEffectStatus {
+        let mut status = ExternalSideEffectStatus::none(self.now());
+        let mut active_effect = None;
+        for event in events {
+            match &event.event {
+                DomainEvent::ToolCallStarted { effect_class, .. } => {
+                    active_effect = Some(*effect_class);
+                }
+                DomainEvent::ToolCallCompleted {
+                    side_effect_status, ..
+                }
+                | DomainEvent::ToolCallFailed {
+                    side_effect_status, ..
+                }
+                | DomainEvent::ToolCallAborted {
+                    side_effect_status, ..
+                } => {
+                    status = side_effect_status.clone();
+                    active_effect = None;
+                }
+                _ => {}
+            }
+        }
+        match active_effect {
+            Some(ToolEffectClass::ReadOnly) => {
+                self.side_effect_status(ExternalEffectState::NotApplicable, None)
+            }
+            Some(
+                ToolEffectClass::LocalMutation
+                | ToolEffectClass::IdempotentExternalMutation
+                | ToolEffectClass::NonIdempotentExternalMutation,
+            ) => self.side_effect_status(ExternalEffectState::OutcomeUnknown, None),
+            None => status,
+        }
+    }
+
+    fn worker_command(
+        &self,
+        scope: &EventScope,
+        run_id: &RunId,
+        result_code: &str,
+    ) -> CommandEnvelope<WorkerResultCommand> {
+        CommandEnvelope {
+            request_id: RequestId::generate(),
+            command_id: CommandId::generate(),
+            idempotency_key: IdempotencyKey::generate(),
+            client_instance_id: ClientInstanceId::generate(),
+            scope: scope.clone(),
+            expected_scope_sequence: None,
+            session_control_lease: None,
+            payload: WorkerResultCommand {
+                run_id: run_id.clone(),
+                result_code: result_code.to_owned(),
+            },
+        }
+    }
+
+    fn proposal(
+        &self,
+        scope: &EventScope,
+        run_id: &RunId,
+        turn_id: &TurnId,
+        event: DomainEvent,
+    ) -> EventProposal {
+        self.proposal_with_id(
+            EventId::generate(),
+            scope,
+            run_id,
+            turn_id,
+            Vec::new(),
+            event,
+        )
+    }
+
+    fn proposal_with_id(
+        &self,
+        event_id: EventId,
+        scope: &EventScope,
+        run_id: &RunId,
+        turn_id: &TurnId,
+        payload_refs: Vec<arcwise_contracts::PayloadRef>,
+        event: DomainEvent,
+    ) -> EventProposal {
+        EventProposal {
+            event_id,
+            scope: scope.clone(),
+            run_id: Some(run_id.clone()),
+            turn_id: Some(turn_id.clone()),
+            payload_refs,
+            event,
+            occurred_at: self.now(),
+        }
+    }
+
+    fn run_id_from_receipt(&self, receipt: &CommitReceipt) -> Result<RunId, EngineError> {
+        let events = self.ledger.replay(None, 10_000)?;
+        events
+            .iter()
+            .find(|event| receipt.event_ids.contains(&event.event_id))
+            .and_then(|event| event.run_id.clone())
+            .ok_or(EngineError::CommittedRunMissing)
+    }
+
+    fn load_outcome(
+        &self,
+        run_id: &RunId,
+        session_id: &SessionId,
+    ) -> Result<RunOutcome, EngineError> {
+        let events = self.ledger.replay(None, 10_000)?;
+        let run_events: Vec<_> = events
+            .iter()
+            .filter(|event| event.run_id.as_ref() == Some(run_id))
+            .collect();
+        let terminations: Vec<_> = run_events
+            .iter()
+            .filter_map(|event| match &event.event {
+                DomainEvent::RunTerminated(termination) => Some(termination.clone()),
+                _ => None,
+            })
+            .collect();
+        if terminations.len() != 1 {
+            return Err(EngineError::RunNotClosed {
+                run_id: run_id.clone(),
+                termination_count: terminations.len(),
+            });
+        }
+        let termination = terminations[0].clone();
+        let turn_id = run_events
+            .iter()
+            .find_map(|event| event.turn_id.clone())
+            .ok_or(EngineError::CommittedRunMissing)?;
+        let artifact_ref = run_events.iter().find_map(|event| match &event.event {
+            DomainEvent::ArtifactPublished { artifact_ref, .. } => Some(artifact_ref.clone()),
+            _ => None,
+        });
+        let final_payload_ref = run_events.iter().find_map(|event| match &event.event {
+            DomainEvent::MessageEnded { payload_ref, .. } => Some(payload_ref.clone()),
+            _ => None,
+        });
+        let published_text = final_payload_ref
+            .map(|payload_ref| {
+                let bytes =
+                    self.payloads
+                        .open(&payload_ref, session_id, PayloadPurpose::Message)?;
+                String::from_utf8(bytes).map_err(|_| EngineError::PublishedTextInvalidUtf8)
+            })
+            .transpose()?;
+        let error = run_events.iter().find_map(|event| match &event.event {
+            DomainEvent::ModelCallFailed { error, .. }
+            | DomainEvent::ToolCallFailed { error, .. } => Some(error.clone()),
+            _ => None,
+        });
+        Ok(RunOutcome {
+            run_id: run_id.clone(),
+            turn_id,
+            artifact_ref,
+            published_text,
+            termination,
+            termination_count: terminations.len(),
+            error,
+        })
+    }
+
+    fn now(&self) -> Timestamp {
+        Timestamp::from_unix_millis(self.logical_clock.fetch_add(1, Ordering::SeqCst))
+    }
+}
+
+#[derive(Clone, Debug)]
+struct StopRequestState {
+    requested_at: Timestamp,
+    affected_call_refs: Vec<CallRef>,
+    external_side_effect_status: ExternalSideEffectStatus,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ActiveCallKind {
+    Model,
+    Tool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WorkerResultCommand {
+    run_id: RunId,
+    result_code: String,
+}
+
+#[derive(Debug, Error)]
+pub enum EngineError {
+    #[error(transparent)]
+    Ledger(#[from] LedgerError),
+    #[error(transparent)]
+    Payload(#[from] PayloadStoreError),
+    #[error(transparent)]
+    Lineage(#[from] crate::LineageError),
+    #[error("runtime owner state is corrupt")]
+    OwnerStateCorrupt,
+    #[error("text submission requires Thread scope")]
+    SubmitRequiresThreadScope,
+    #[error("run stop requires Thread scope")]
+    StopRequiresThreadScope,
+    #[error("user input must not be empty")]
+    EmptyUserInput,
+    #[error("committed run cannot be located from its receipt")]
+    CommittedRunMissing,
+    #[error("run {run_id} has {termination_count} termination records")]
+    RunNotClosed {
+        run_id: RunId,
+        termination_count: usize,
+    },
+    #[error("run {0} does not belong to the command scope")]
+    RunScopeMismatch(RunId),
+    #[error("run {0} is already terminal")]
+    RunAlreadyTerminal(RunId),
+    #[error("run {0} already has a stop request")]
+    StopAlreadyRequested(RunId),
+    #[error("run {0} has no cancellable call")]
+    RunHasNoCancellableCall(RunId),
+    #[error("runtime cancellation control state is corrupt")]
+    ControlStateCorrupt,
+    #[error("recovery cannot run while this runtime still owns active workers")]
+    RecoveryWhileWorkersActive,
+    #[error("run {0} already has an active cancellation token")]
+    ActiveCancellationAlreadyRegistered(RunId),
+    #[error("run {0} has no active cancellation token")]
+    ActiveCancellationMissing(RunId),
+    #[error("published text is not valid UTF-8")]
+    PublishedTextInvalidUtf8,
+    #[error("runtime JSON serialization failed: {0}")]
+    Serialization(#[source] serde_json::Error),
+    #[error("generated identifier is invalid: {0}")]
+    InvalidIdentifier(String),
+}
+
+impl EngineError {
+    fn serialization(error: serde_json::Error) -> Self {
+        Self::Serialization(error)
+    }
+
+    fn identifier(error: arcwise_contracts::IdentifierError) -> Self {
+        Self::InvalidIdentifier(error.to_string())
+    }
+}

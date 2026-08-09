@@ -1177,6 +1177,7 @@ Provider adapter 统一产出：
 
 - provider request/response metadata；
 - model、参数、usage 和 provider request ID；
+- model terminal failure event 必须保留 provider request ID（若 provider 已分配）和 provider 原生稳定错误码；公共错误同时保留映射后的 `ErrorCode` 与安全摘要，不能只留下笼统的“模型调用失败”，也不能把 provider 原始敏感错误正文写入 Ledger；
 - 流式 message events 与 tool calls；
 - 原始响应的受控 hash 或加密 blob reference；
 - `model_call_id`，作为生成内容的 origin。
@@ -1511,7 +1512,7 @@ pub struct RunTermination {
 }
 ```
 
-映射必须确定：正常完成写 `artifact.published`（存在交付物时）后写 `run.completed + NormalCompletion`；用户点击停止或发出取消命令在同一 transaction 写 `user.action.recorded(stop_requested) + run.stop_requested`，owner 转入 `cancelling` 并向当前 worker 发 cancellation token，只有安全取消确认后才写 `run.cancelled + UserRequestedStop`；LLM provider/schema/stream 失败写 `run.failed + ModelFailure` 并引用具体 model attempt/error；Runtime/helper 崩溃或依赖断开在恢复扫描后写 `run.aborted` 或可证明的 `run.failed`，不能伪装成用户取消或正常完成。若 Tool 外部副作用状态不确定，termination 必须保留 `outcome_unknown`，禁止自动重试或启动依赖它的 queued Run。
+映射必须确定：正常完成写 `artifact.published`（存在交付物时）后写 `run.completed + NormalCompletion`；用户点击停止或发出取消命令在同一 transaction 写 `user.action.recorded(stop_requested) + run.stop_requested`，owner 转入 `cancelling` 并向当前 worker 发 cancellation token，只有安全取消确认后才写 `run.cancelled + UserRequestedStop`；LLM provider/schema/stream 失败写 `run.failed + ModelFailure` 并引用具体 model attempt/error；Runtime/helper 崩溃或依赖断开在恢复扫描后写 `run.aborted` 或可证明的 `run.failed`，不能伪装成用户取消或正常完成。`run.stop_requested` 固定 action ID、requested time、当时仍活动的 call refs 和已知/保守的外部副作用状态；进程内 cancellation token 只是提交成功后通知 worker 的临时控制信号，不能代替这条 Ledger 事实。若 Tool 外部副作用状态不确定，停止请求、Tool terminal event 和 Run termination 必须保留 `outcome_unknown`，禁止自动重试或启动依赖它的 queued Run。
 
 `run.completed` 只表示执行正常结束；只有 `artifact.published` 表示存在可作为正常答案展示的 Artifact。LLM 失败、用户停止或单个 Run 正常完成都不会自动关闭 Thread/Session，用户仍可继续输入或重试。Session/Thread 只有显式 `session.close`/`thread.close` 才写关闭事件及 `normal_close`、`user_requested_close`、`retention_expired` 或 `administrative_close` 原因；关闭不改写其历史。Voice Session 同样独立记录 `user_requested_stop`、`permission_lost`、`device_lost`、`adapter_disconnected`、`provider_failure` 或 `runtime_shutdown`，不能用 Voice 停止原因代替 Run termination。
 
@@ -1578,6 +1579,8 @@ pub struct ToolAttemptRecord {
 
 `ToolEffectClass` 由 Tool manifest、参数和 Runtime policy 在 dispatch 前共同解析并写入 call revision，Tool 或模型不能自行把写操作声明为只读。稳定 idempotency key 从逻辑 ToolCall ID、call revision、operation scope 和 Run Snapshot 派生，同一逻辑操作的安全 retry 复用该 key；改变参数或范围必须创建新 call revision 和新 key。每个 attempt 仍使用不同 attempt ID。
 
+Tool terminal failure event 必须保留 Tool 返回的稳定错误码、映射后的公共 `ErrorCode`、安全摘要和真实副作用状态；原始 stderr、响应正文或 credential 只能进入受权限与 retention 约束的诊断 payload，不能写入普通 Ledger 字段。
+
 副作用状态按真实边界推进：只读操作为 `not_applicable`；尚未交给外部边界前为 `not_dispatched`；只有 provider 的可验证 receipt/status query 才能确认 `known_not_applied` 或 `applied`。请求已经 dispatch 后发生 timeout、断线、进程崩溃或响应无法验证时必须写 `outcome_unknown`。后续查询或带来源的人工结果通过新事件解决不确定状态，不能原地改写旧 attempt。Run 级状态按所有 attempt 合并，任一未解决的 `outcome_unknown` 优先级最高并保留相关 call refs。
 
 自动重试只在以下条件全部满足时允许：
@@ -1604,6 +1607,8 @@ pub struct ToolAttemptRecord {
 新 Run 使用 `ContinuationRef` 记录 `reason`、predecessor run、采用的 checkpoint、Message/Artifact/Source refs 和创建者；新的 `RunSnapshot` 重新校验版本、权限、Evidence、Context lineage 和商业授权。checkpoint 只是新 Run 的输入引用，不会把 terminated Run 改回 running。只有原 Run 结束前的 checkpoint 完整、输入 hash 可验证且 `external_side_effect_status` 明确为 none/known 时，UI 才提供 recovery continuation；`outcome_unknown` 不得继承为可执行 checkpoint。新预算只存在于新 snapshot，旧 termination 和 usage 永远不改写。
 
 恢复状态全部来自 Canonical Event Ledger、可校验 checkpoint 和确定性 projection，不建立独立 recovery database、恢复日志真相或客户端 shadow state。Events 负责 replay 事实并发现未闭合对象；Session 负责验证 checkpoint、Thread 水位与 continuation eligibility；Runtime 负责给中断的旧 Run 生成恰好一个符合已知事实的 `RunTermination`，以及在用户明确继续后创建新 Run。无法证明 Tool 或其他外部副作用成功、失败或未发生时，终态必须保留 `outcome_unknown`；恢复代码不得根据超时、进程退出或缺少 receipt 猜测结果。
+
+恢复 owner 对每个未闭合 Run 在一个 transaction 中先写活动 Model/Tool call 的 aborted terminal event，再写 `run.recovery_aborted` 和唯一的 `RuntimeFailure/Aborted` termination。`run.recovery_aborted` 固定稳定 reason code 与 interrupted call refs；写 Tool 已 dispatch 但没有可信 receipt 时，Tool aborted event 与 Run termination 都记录 `outcome_unknown`。恢复完成后到达的旧 worker result 必须在 owner 接纳前发现 Run 已 terminal 并丢弃，不能追加 call success、Observation、第二次模型请求、Artifact 或另一个 termination。
 
 ### 9.3 HITL、暂停与恢复
 
@@ -3726,7 +3731,7 @@ Arcwise 将端到端自动化作为纵向切片和发布的强制门禁。规范
 - 建立 4-crate Rust 2024 workspace，pin toolchain/Cargo.lock，启用 lint；
 - 在 `arcwise-contracts` 定义首条闭环实际使用的 ID、command、event 和 typed error；
 - 在 `arcwise-runtime` 内实现 E/T/C/S/L/V 六个 module、单 owner reducer 和 SQLite append-only ledger；
-- 接入一个非流式 LLM provider；不实现重试、fallback 或 provider catalog；
+- 接入一个支持显式 cancellation token 的非流式 LLM provider；不实现重试、fallback 或 provider catalog；
 - TUI 支持提交文本、显示 Run 状态、最终文本、Tool 结果和显式错误；
 - 定义最小 `LineageNode`、`DerivationEdge` 和 selector mapping；最终文本的每个范围至少映射到 UserInput、ModelGeneration 或 ToolObservation origin，并能通过 `lineage.ancestors` 递归到合法 root；引用未知 origin、出现 cycle 或 root closure 不完整时拒绝发布；
 - 用确定性 fake provider 完成端到端测试。

@@ -1,0 +1,25 @@
+[package]
+name = "arcwise-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+arcwise-contracts.workspace = true
+arcwise-providers.workspace = true
+chacha20poly1305.workspace = true
+jsonschema.workspace = true
+rand_core.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile = "3.20.0"
