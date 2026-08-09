@@ -7,7 +7,11 @@ rust-version.workspace = true
 
 [dependencies]
 arcwise-contracts.workspace = true
+arcwise-providers.workspace = true
 arcwise-runtime.workspace = true
+crossterm.workspace = true
+ratatui.workspace = true
+thiserror.workspace = true
 
 [[bin]]
 name = "arcwise"
@@ -15,3 +19,7 @@ path = "src/main.rs"
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile = "3.20.0"

@@ -37,9 +37,25 @@ pub struct RunOutcome {
     pub turn_id: TurnId,
     pub artifact_ref: Option<ArtifactRef>,
     pub published_text: Option<String>,
+    pub tool_results: Vec<RunToolResult>,
+    pub origin_blocks: Vec<RunOriginBlock>,
     pub termination: RunTermination,
     pub termination_count: usize,
     pub error: Option<SerializedError>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunToolResult {
+    pub call_ref: CallRef,
+    pub tool_name: String,
+    pub content: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunOriginBlock {
+    pub node_id: LineageNodeId,
+    pub kind: LineageNodeKind,
+    pub output_selector: LineageSelector,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1787,6 +1803,44 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 String::from_utf8(bytes).map_err(|_| EngineError::PublishedTextInvalidUtf8)
             })
             .transpose()?;
+        let mut tool_names = BTreeMap::new();
+        let mut tool_results = Vec::new();
+        for event in &run_events {
+            match &event.event {
+                DomainEvent::ToolCallStarted {
+                    call_ref,
+                    tool_name,
+                    ..
+                } => {
+                    tool_names.insert(call_ref.clone(), tool_name.clone());
+                }
+                DomainEvent::ToolCallCompleted {
+                    call_ref,
+                    payload_ref,
+                    ..
+                } => {
+                    let tool_name = tool_names
+                        .get(call_ref)
+                        .cloned()
+                        .ok_or_else(|| EngineError::ToolResultMissingStart(call_ref.clone()))?;
+                    let bytes =
+                        self.payloads
+                            .open(payload_ref, session_id, PayloadPurpose::ToolResult)?;
+                    let content = String::from_utf8(bytes)
+                        .map_err(|_| EngineError::ToolResultInvalidUtf8(call_ref.clone()))?;
+                    tool_results.push(RunToolResult {
+                        call_ref: call_ref.clone(),
+                        tool_name,
+                        content,
+                    });
+                }
+                _ => {}
+            }
+        }
+        let origin_blocks = match &artifact_ref {
+            Some(artifact_ref) => Self::origin_blocks(&run_events, artifact_ref)?,
+            None => Vec::new(),
+        };
         let error = run_events.iter().find_map(|event| match &event.event {
             DomainEvent::ModelCallFailed { error, .. }
             | DomainEvent::ToolCallFailed { error, .. } => Some(error.clone()),
@@ -1797,10 +1851,90 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             turn_id,
             artifact_ref,
             published_text,
+            tool_results,
+            origin_blocks,
             termination,
             termination_count: terminations.len(),
             error,
         })
+    }
+
+    fn origin_blocks(
+        events: &[&EventEnvelope],
+        artifact_ref: &ArtifactRef,
+    ) -> Result<Vec<RunOriginBlock>, EngineError> {
+        let nodes: BTreeMap<_, _> = events
+            .iter()
+            .filter_map(|event| match &event.event {
+                DomainEvent::LineageNodeCreated(node) => Some((node.node_id.clone(), node)),
+                _ => None,
+            })
+            .collect();
+        let edges: Vec<_> = events
+            .iter()
+            .filter_map(|event| match &event.event {
+                DomainEvent::DerivationEdgeCreated(edge) => Some(edge),
+                _ => None,
+            })
+            .collect();
+        let deliverable_node_id = events
+            .iter()
+            .find_map(|event| match &event.event {
+                DomainEvent::ArtifactSealed {
+                    artifact_ref: sealed_ref,
+                    lineage_node_id,
+                    ..
+                } if sealed_ref == artifact_ref => Some(lineage_node_id),
+                _ => None,
+            })
+            .ok_or_else(|| EngineError::PublishedArtifactMissingLineage(artifact_ref.clone()))?;
+        let deliverable_edges: Vec<_> = edges
+            .iter()
+            .filter(|edge| &edge.child_node_id == deliverable_node_id)
+            .copied()
+            .collect();
+        if deliverable_edges.is_empty() {
+            return Err(EngineError::PublishedArtifactMissingLineage(
+                artifact_ref.clone(),
+            ));
+        }
+
+        let mut blocks = Vec::new();
+        for deliverable_edge in deliverable_edges {
+            let exact_bridge = deliverable_edge.mappings.iter().all(|mapping| {
+                matches!(mapping.child_selector, LineageSelector::Whole)
+                    && matches!(mapping.parent_selector, LineageSelector::Whole)
+            });
+            for origin_edge in edges
+                .iter()
+                .filter(|edge| edge.child_node_id == deliverable_edge.parent_node_id)
+            {
+                let origin = nodes.get(&origin_edge.parent_node_id).ok_or_else(|| {
+                    EngineError::PublishedArtifactMissingLineage(artifact_ref.clone())
+                })?;
+                for mapping in &origin_edge.mappings {
+                    let output_selector = if exact_bridge {
+                        mapping.child_selector.clone()
+                    } else {
+                        LineageSelector::Whole
+                    };
+                    let block = RunOriginBlock {
+                        node_id: origin.node_id.clone(),
+                        kind: origin.kind.clone(),
+                        output_selector,
+                    };
+                    if !blocks.contains(&block) {
+                        blocks.push(block);
+                    }
+                }
+            }
+        }
+        if blocks.is_empty() {
+            return Err(EngineError::PublishedArtifactMissingLineage(
+                artifact_ref.clone(),
+            ));
+        }
+        Ok(blocks)
     }
 
     fn now(&self) -> Timestamp {
@@ -1869,6 +2003,12 @@ pub enum EngineError {
     ActiveCancellationMissing(RunId),
     #[error("published text is not valid UTF-8")]
     PublishedTextInvalidUtf8,
+    #[error("Tool result {0} has no preceding Tool call")]
+    ToolResultMissingStart(CallRef),
+    #[error("Tool result {0} is not valid UTF-8")]
+    ToolResultInvalidUtf8(CallRef),
+    #[error("published artifact {0} has no queryable lineage")]
+    PublishedArtifactMissingLineage(ArtifactRef),
     #[error("runtime JSON serialization failed: {0}")]
     Serialization(#[source] serde_json::Error),
     #[error("generated identifier is invalid: {0}")]
