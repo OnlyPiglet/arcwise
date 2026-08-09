@@ -79,6 +79,7 @@ impl RunProjection {
             | DomainEvent::MessageAborted { .. }
             | DomainEvent::LineageNodeCreated(_)
             | DomainEvent::DerivationEdgeCreated(_)
+            | DomainEvent::ProvenanceRejected { .. }
             | DomainEvent::ArtifactSealed { .. }
             | DomainEvent::ArtifactValidated { .. }
             | DomainEvent::ArtifactPublished { .. } => {}

@@ -2129,6 +2129,8 @@ Artifact 不用文件名、目录名、模型措辞或单一 `final` 布尔值�
 
 验证成功后，单个 SQLite transaction 按确定顺序提交 canonical lineage node/edge、`provenance.validated`、`artifact.validated`、`artifact.published` 以及适用的 `run.completed`。验证失败则提交带稳定 reason code 和问题目标的 `provenance.rejected`、`artifact.rejected`，以及 output contract 要求的 Run failure/termination，绝不能同时出现 published。事务失败不发布事件、不返回成功，也不能把 sealed 内容降级成普通聊天答案。Unknown、unauthorized、future、hash mismatch 和非法 range 引用始终硬失败，不受普通 Expert 的 unsupported 许可影响。
 
+Phase 0 已激活的最小失败合同使用公开 `provenance_rejected` 事件承载 `SerializedError`，随后提交唯一的 `RunTerminationKind::ProvenanceRejected`；由于校验发生在 Message payload 封存和 Artifact sealing 之前，失败路径不创建 Artifact lifecycle 事件。后续引入独立 sealed candidate 后，才按同一事务补充 `artifact.rejected`，不得为尚未存在的 Artifact 伪造 rejection record。默认 `PublicationValidator` 只读待提交 lineage batch 并执行严格 DAG、root closure 和 origin coverage 校验；测试可在这个显式边界注入 typed rejection，但 validator 无权直接写 Ledger。
+
 ### 10.5 Provenance Export Package
 
 Provenance 组件先把选择对象、exact revisions、Ledger 水位、权限、脱敏与 payload inclusion 固定成不可变 export plan，再使用版本化 `.arcwise-provenance.zip` 包同时服务人工和机器审阅。客户端只提交对象选择和保存位置；它不能自行生成或修改 report、manifest、digest、引用闭包和 signature status。包生成后由同一公共合同提供可独立运行、默认不信任生成端的 verifier：
@@ -2405,6 +2407,8 @@ pub struct NotificationIntent {
 DuckDB 默认不进入发行包。未来启用时只读取脱敏结构化 projection；不得保存可绕过 Session deletion key 的正文、token dictionary 或解密密钥。
 
 Runtime store owner 使用 lock 中的 process identity、启动时间、generation 和 endpoint metadata 检测冲突；不得仅凭 PID 或文件存在与否删除锁。Phase 0 的进程内 TUI 可以成为唯一 owner，第二进程得到明确 busy 错误；多客户端协议切片启用后，owner 暴露用户私有本地 endpoint，Desktop/TUI 都连接它。启动者退出时，存在 active Run 或其他 client 的 owner 不得被一并误杀。
+
+Phase 0 的 SQLite adapter 在打开 store 时验证已有 projection 的 reducer version、metadata 与内部 state hash，并公开 `StoreHealth::Writable` 或带稳定错误码的 `StoreHealth::Blocked`。blocked store 拒绝 command commit 和 payload 注册；客户端缓存、旧 projection 或 recovery database 都不能解除该状态。只有从 Canonical Ledger 完整 replay、重建、验证并成功原子写入 projection 后才能恢复 `Writable`，重建失败继续保持 blocked。
 
 Session control lease 带 `lease_id`、generation、owner client、acquired/renewed deadline。acquire、transfer、release 和经过 Runtime 判定的 expiry 是持久事件；高频 heartbeat 是 transient，不进入 Ledger。每条用户 mutation command 携带当前 lease ID/generation；缺少租约返回 `SESSION_CONTROL_LEASE_REQUIRED`，旧 generation 返回 `SESSION_CONTROL_LEASE_STALE`。在线移交在一个 transaction 中递增 generation、授予新 owner 并使旧 generation 失效：移交前已经 commit 的命令保持真实，尚未 commit、延迟到达或重试的旧 generation 命令全部拒绝，不能在新 owner 后补写。失联只在 Runtime 验证 heartbeat deadline 和 client connection generation 后提交 expiry，不能由另一个客户端自行宣布过期。read/query/subscription 不需要 control lease；写入权移交不提交、复制或合并任一客户端的未发送草稿，旧客户端只在自己的加密本地状态中保留它。
 

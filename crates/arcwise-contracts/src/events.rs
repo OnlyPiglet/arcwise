@@ -171,6 +171,9 @@ pub enum DomainEvent {
     },
     LineageNodeCreated(LineageNode),
     DerivationEdgeCreated(DerivationEdge),
+    ProvenanceRejected {
+        error: SerializedError,
+    },
     ArtifactSealed {
         artifact_ref: crate::ArtifactRef,
         role: ArtifactRole,

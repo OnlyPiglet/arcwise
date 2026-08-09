@@ -1,4 +1,7 @@
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use arcwise_contracts::{
     ClientInstanceId, CommandEnvelope, CommandId, DomainEvent, ErrorCode, EventEnvelope,
@@ -8,7 +11,8 @@ use arcwise_contracts::{
 };
 use arcwise_providers::ScriptedProvider;
 use arcwise_runtime::{
-    Engine, InMemoryKeyStore, ProtectedPayloadStore, ScriptedTool, SqliteLedger, ToolRegistry,
+    Engine, EngineError, InMemoryKeyStore, LedgerCommitBoundary, LedgerCommitContext, LedgerError,
+    ProtectedPayloadStore, ScriptedTool, SqliteLedger, ToolRegistry,
 };
 use serde_json::json;
 
@@ -137,6 +141,86 @@ fn tool_failure_is_not_observation_or_plausible_success() {
     assert_eq!(count_events(&events, EventKind::ToolCompleted), 0);
     assert_eq!(count_events(&events, EventKind::ToolObservation), 0);
     assert_eq!(count_events(&events, EventKind::Published), 0);
+}
+
+#[test]
+fn event_commit_failure_is_rolled_back_and_never_acknowledged_or_dispatched() {
+    let directory = tempfile::tempdir().into_valid();
+    let boundary = Arc::new(RejectOneCommit::new());
+    let ledger =
+        Arc::new(SqliteLedger::open_in_memory_with_commit_boundary(boundary.clone()).into_valid());
+    let keys = Arc::new(InMemoryKeyStore::new());
+    let payloads =
+        Arc::new(ProtectedPayloadStore::new(directory.path(), ledger.clone(), keys).into_valid());
+    let provider = Arc::new(ScriptedProvider::new(vec![Ok(ModelResponse {
+        provider_request_id: "must-not-dispatch".to_owned(),
+        directive: ModelDirective::FinalText {
+            content: "must not be returned".to_owned(),
+        },
+        usage: ModelUsage::default(),
+    })]));
+    let engine = Engine::new(
+        ledger.clone(),
+        payloads,
+        provider.clone(),
+        b"policy".to_vec(),
+    );
+    let command = submit_command("commit must fail");
+
+    let result = engine.submit_text(&command);
+
+    assert!(matches!(
+        result,
+        Err(EngineError::Ledger(LedgerError::CommitBoundaryRejected {
+            ref stable_code,
+            ..
+        })) if stable_code == "TEST_EVENT_COMMIT_FAILED"
+    ));
+    assert_eq!(provider.request_count(), 0);
+    assert_eq!(ledger.event_count().into_valid(), 0);
+    assert!(
+        ledger
+            .existing_command_receipt("run.submit_text", "local-user", &command)
+            .into_valid()
+            .is_none()
+    );
+    assert_eq!(boundary.attempt_count(), 1);
+}
+
+#[derive(Debug)]
+struct RejectOneCommit {
+    rejected: AtomicBool,
+    attempts: std::sync::atomic::AtomicUsize,
+}
+
+impl RejectOneCommit {
+    fn new() -> Self {
+        Self {
+            rejected: AtomicBool::new(false),
+            attempts: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    fn attempt_count(&self) -> usize {
+        self.attempts.load(Ordering::SeqCst)
+    }
+}
+
+impl LedgerCommitBoundary for RejectOneCommit {
+    fn before_transaction_commit(
+        &self,
+        context: &LedgerCommitContext<'_>,
+    ) -> Result<(), LedgerError> {
+        self.attempts.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(context.method, "run.submit_text");
+        if !self.rejected.swap(true, Ordering::SeqCst) {
+            return Err(LedgerError::CommitBoundaryRejected {
+                stable_code: "TEST_EVENT_COMMIT_FAILED".to_owned(),
+                safe_summary: "event transaction commit was rejected".to_owned(),
+            });
+        }
+        Ok(())
+    }
 }
 
 struct ModelFailureEvent<'a> {

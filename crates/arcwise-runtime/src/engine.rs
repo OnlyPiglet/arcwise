@@ -64,11 +64,37 @@ pub struct RecoveryRecord {
     pub termination: RunTermination,
 }
 
+pub trait PublicationValidator: std::fmt::Debug + Send + Sync {
+    fn validate(
+        &self,
+        nodes: &[LineageNode],
+        edges: &[DerivationEdge],
+        deliverable_node_id: &LineageNodeId,
+    ) -> Result<(), crate::LineageError>;
+}
+
+#[derive(Debug)]
+struct StrictPublicationValidator;
+
+impl PublicationValidator for StrictPublicationValidator {
+    fn validate(
+        &self,
+        nodes: &[LineageNode],
+        edges: &[DerivationEdge],
+        deliverable_node_id: &LineageNodeId,
+    ) -> Result<(), crate::LineageError> {
+        let mut graph = LineageGraph::default();
+        graph.apply_batch(nodes.to_vec(), edges.to_vec())?;
+        graph.validate_publication(deliverable_node_id)
+    }
+}
+
 pub struct Engine<P: ModelProvider, K: KeyStore> {
     ledger: Arc<SqliteLedger>,
     payloads: Arc<ProtectedPayloadStore<K>>,
     provider: Arc<P>,
     tools: Arc<ToolRegistry>,
+    publication_validator: Arc<dyn PublicationValidator>,
     base_policy_hash: Sha256Digest,
     owner_lock: Mutex<()>,
     active_cancellations: Mutex<BTreeMap<RunId, CancellationToken>>,
@@ -88,6 +114,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             payloads,
             provider,
             tools: Arc::new(ToolRegistry::new()),
+            publication_validator: Arc::new(StrictPublicationValidator),
             base_policy_hash: Sha256Digest::hash_bytes(&base_policy),
             owner_lock: Mutex::new(()),
             active_cancellations: Mutex::new(BTreeMap::new()),
@@ -98,6 +125,15 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
     #[must_use]
     pub fn with_tools(mut self, tools: Arc<ToolRegistry>) -> Self {
         self.tools = tools;
+        self
+    }
+
+    #[must_use]
+    pub fn with_publication_validator(
+        mut self,
+        publication_validator: Arc<dyn PublicationValidator>,
+    ) -> Self {
+        self.publication_validator = publication_validator;
         self
     }
 
@@ -245,7 +281,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         let tool_turn = match provider_result {
             Ok(response) => match response.directive {
                 ModelDirective::FinalText { content } if !content.is_empty() => {
-                    self.commit_final_text(
+                    self.commit_final_text_or_reject(
                         &command.scope,
                         &command.payload.session_id,
                         &run_id,
@@ -931,7 +967,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         match provider_result {
             Ok(response) => match response.directive {
                 ModelDirective::FinalText { content } if !content.is_empty() => {
-                    self.commit_final_text(
+                    self.commit_final_text_or_reject(
                         scope,
                         session_id,
                         run_id,
@@ -1198,6 +1234,49 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
     }
 
     #[allow(clippy::too_many_arguments)]
+    fn commit_final_text_or_reject(
+        &self,
+        scope: &EventScope,
+        session_id: &SessionId,
+        run_id: &RunId,
+        turn_id: &TurnId,
+        model_call_ref: &CallRef,
+        lineage_nodes: Vec<LineageNode>,
+        lineage_edges: Vec<DerivationEdge>,
+        final_parent_node_id: LineageNodeId,
+        external_side_effect_status: ExternalSideEffectStatus,
+        provider_request_id: &str,
+        content: String,
+    ) -> Result<(), EngineError> {
+        let rejection_effect_status = external_side_effect_status.clone();
+        match self.commit_final_text(
+            scope,
+            session_id,
+            run_id,
+            turn_id,
+            model_call_ref,
+            lineage_nodes,
+            lineage_edges,
+            final_parent_node_id,
+            external_side_effect_status,
+            provider_request_id,
+            content,
+        ) {
+            Ok(()) => Ok(()),
+            Err(EngineError::Lineage(error)) => self.commit_provenance_failure(
+                scope,
+                run_id,
+                turn_id,
+                model_call_ref,
+                provider_request_id,
+                error,
+                rejection_effect_status,
+            ),
+            Err(error) => Err(error),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn commit_final_text(
         &self,
         scope: &EventScope,
@@ -1212,12 +1291,8 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         provider_request_id: &str,
         content: String,
     ) -> Result<(), EngineError> {
-        let message_payload = self.payloads.seal(
-            session_id,
-            PayloadPurpose::Message,
-            "text/plain; charset=utf-8",
-            content.as_bytes(),
-        )?;
+        let content_hash = Sha256Digest::hash_bytes(content.as_bytes());
+        let content_code_point_length = content.chars().count() as u64;
         let message_id = MessageId::generate();
         let artifact_ref = ArtifactRef::generate();
         let generated_node_id = LineageNodeId::generate();
@@ -1230,8 +1305,8 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             node_id: generated_node_id.clone(),
             kind: LineageNodeKind::ModelGeneration,
             subject_ref: TraceRef::parse(message_id.as_str()).map_err(EngineError::identifier)?,
-            content_hash: message_payload.content_hash.clone(),
-            content_code_point_length: Some(content.chars().count() as u64),
+            content_hash: content_hash.clone(),
+            content_code_point_length: Some(content_code_point_length),
             schema_ref: None,
             producer_trace_event_id: Some(generated_trace_id.clone()),
             created_by_event_id: generated_event_id.clone(),
@@ -1241,8 +1316,8 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             node_id: deliverable_node_id.clone(),
             kind: LineageNodeKind::DeliverableArtifact,
             subject_ref: TraceRef::parse(artifact_ref.as_str()).map_err(EngineError::identifier)?,
-            content_hash: message_payload.content_hash.clone(),
-            content_code_point_length: Some(content.chars().count() as u64),
+            content_hash: content_hash.clone(),
+            content_code_point_length: Some(content_code_point_length),
             schema_ref: None,
             producer_trace_event_id: Some(publication_trace_id.clone()),
             created_by_event_id: deliverable_event_id.clone(),
@@ -1274,13 +1349,22 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             producer_trace_event_id: publication_trace_id,
             created_by_event_id: deliverable_edge_event_id.clone(),
         };
-        let mut graph = LineageGraph::default();
         lineage_nodes.push(generated_node.clone());
         lineage_nodes.push(deliverable_node.clone());
         lineage_edges.push(generated_edge.clone());
         lineage_edges.push(deliverable_edge.clone());
-        graph.apply_batch(lineage_nodes, lineage_edges)?;
-        graph.validate_publication(&deliverable_node_id)?;
+        self.publication_validator.validate(
+            &lineage_nodes,
+            &lineage_edges,
+            &deliverable_node_id,
+        )?;
+
+        let message_payload = self.payloads.seal(
+            session_id,
+            PayloadPurpose::Message,
+            "text/plain; charset=utf-8",
+            content.as_bytes(),
+        )?;
 
         let sealed_event_id = EventId::generate();
         let validated_event_id = EventId::generate();
@@ -1336,7 +1420,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                     message_id,
                     payload_ref: message_payload.payload_ref,
                     content_hash: message_payload.content_hash.clone(),
-                    content_code_point_length: content.chars().count() as u64,
+                    content_code_point_length,
                     delta_count: 0,
                 },
             ),
@@ -1425,6 +1509,92 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         let worker_command = self.worker_command(scope, run_id, "model_final");
         self.ledger.commit_command(
             "worker.model_final",
+            RUNTIME_PRINCIPAL,
+            &worker_command,
+            events,
+        )?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn commit_provenance_failure(
+        &self,
+        scope: &EventScope,
+        run_id: &RunId,
+        turn_id: &TurnId,
+        model_call_ref: &CallRef,
+        provider_request_id: &str,
+        lineage_error: crate::LineageError,
+        external_side_effect_status: ExternalSideEffectStatus,
+    ) -> Result<(), EngineError> {
+        let failure_event_id = EventId::generate();
+        let error = SerializedError {
+            code: lineage_error_code(&lineage_error),
+            safe_summary: lineage_error.to_string(),
+            context: DiagnosticContext {
+                thread_id: match scope {
+                    EventScope::Thread(id) => Some(id.clone()),
+                    EventScope::Profile(_) | EventScope::Workspace(_) | EventScope::Session(_) => {
+                        None
+                    }
+                },
+                run_id: Some(run_id.clone()),
+                turn_id: Some(turn_id.clone()),
+                call_ref: Some(model_call_ref.clone()),
+                ..DiagnosticContext::default()
+            },
+        };
+        let termination = RunTermination {
+            kind: RunTerminationKind::ProvenanceRejected,
+            terminal_status: RunStatus::Failed,
+            initiator: ActorRef::Runtime,
+            requested_at: None,
+            effective_at: self.now(),
+            last_committed_event_id: failure_event_id.clone(),
+            last_checkpoint_ref: None,
+            error_ref: Some(ErrorRef::generate()),
+            affected_call_refs: vec![model_call_ref.clone()],
+            partial_artifact_refs: Vec::new(),
+            external_side_effect_status,
+        };
+        let events = vec![
+            self.proposal(
+                scope,
+                run_id,
+                turn_id,
+                DomainEvent::ModelCallCompleted {
+                    call_ref: model_call_ref.clone(),
+                    provider_request_id: provider_request_id.to_owned(),
+                },
+            ),
+            self.proposal(
+                scope,
+                run_id,
+                turn_id,
+                DomainEvent::RunStageChanged {
+                    status: RunStatus::CompilingProvenance,
+                },
+            ),
+            self.proposal_with_id(
+                failure_event_id,
+                scope,
+                run_id,
+                turn_id,
+                Vec::new(),
+                DomainEvent::ProvenanceRejected {
+                    error: error.clone(),
+                },
+            ),
+            self.proposal(
+                scope,
+                run_id,
+                turn_id,
+                DomainEvent::RunTerminated(termination),
+            ),
+        ];
+        let worker_command = self.worker_command(scope, run_id, "PROVENANCE_REJECTED");
+        self.ledger.commit_command(
+            "worker.provenance_failure",
             RUNTIME_PRINCIPAL,
             &worker_command,
             events,
@@ -1843,7 +2013,8 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         };
         let error = run_events.iter().find_map(|event| match &event.event {
             DomainEvent::ModelCallFailed { error, .. }
-            | DomainEvent::ToolCallFailed { error, .. } => Some(error.clone()),
+            | DomainEvent::ToolCallFailed { error, .. }
+            | DomainEvent::ProvenanceRejected { error } => Some(error.clone()),
             _ => None,
         });
         Ok(RunOutcome {
@@ -1939,6 +2110,23 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
 
     fn now(&self) -> Timestamp {
         Timestamp::from_unix_millis(self.logical_clock.fetch_add(1, Ordering::SeqCst))
+    }
+}
+
+const fn lineage_error_code(error: &crate::LineageError) -> ErrorCode {
+    match error {
+        crate::LineageError::UnknownNode(_) => ErrorCode::LineageUnknownNode,
+        crate::LineageError::UnknownParent(_) => ErrorCode::LineageUnknownParent,
+        crate::LineageError::SelfEdge(_) => ErrorCode::LineageSelfEdge,
+        crate::LineageError::Cycle(_) => ErrorCode::LineageCycle,
+        crate::LineageError::InvalidRoot(_) => ErrorCode::LineageInvalidRoot,
+        crate::LineageError::CoverageGap { .. } => ErrorCode::ProvenanceCoverageGap,
+        crate::LineageError::MissingContentLength(_)
+        | crate::LineageError::EmptyPublishedContent(_) => ErrorCode::LineageClosureIncomplete,
+        crate::LineageError::NodeConflict(_)
+        | crate::LineageError::EdgeConflict(_)
+        | crate::LineageError::MissingMapping(_)
+        | crate::LineageError::InvalidSelector(_) => ErrorCode::PublicationRejected,
     }
 }
 

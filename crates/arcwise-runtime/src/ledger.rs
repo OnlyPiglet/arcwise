@@ -1,4 +1,7 @@
-use std::{collections::BTreeMap, sync::Mutex};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
 
 use arcwise_contracts::{
     CommandEnvelope, CommandId, CommitPosition, DomainEvent, EventEnvelope, EventId, EventScope,
@@ -36,20 +39,32 @@ pub struct CommitReceipt {
 #[derive(Debug)]
 pub struct SqliteLedger {
     connection: Mutex<Connection>,
+    commit_boundary: Arc<dyn LedgerCommitBoundary>,
+    health: Mutex<StoreHealth>,
 }
 
 impl SqliteLedger {
     pub fn open_in_memory() -> Result<Self, LedgerError> {
         let connection = Connection::open_in_memory().map_err(LedgerError::sqlite)?;
-        Self::initialize(connection)
+        Self::initialize(connection, Arc::new(AllowLedgerCommits))
+    }
+
+    pub fn open_in_memory_with_commit_boundary(
+        commit_boundary: Arc<dyn LedgerCommitBoundary>,
+    ) -> Result<Self, LedgerError> {
+        let connection = Connection::open_in_memory().map_err(LedgerError::sqlite)?;
+        Self::initialize(connection, commit_boundary)
     }
 
     pub fn open(path: impl AsRef<std::path::Path>) -> Result<Self, LedgerError> {
         let connection = Connection::open(path).map_err(LedgerError::sqlite)?;
-        Self::initialize(connection)
+        Self::initialize(connection, Arc::new(AllowLedgerCommits))
     }
 
-    fn initialize(connection: Connection) -> Result<Self, LedgerError> {
+    fn initialize(
+        connection: Connection,
+        commit_boundary: Arc<dyn LedgerCommitBoundary>,
+    ) -> Result<Self, LedgerError> {
         connection
             .execute_batch(
                 "PRAGMA foreign_keys = ON;
@@ -111,9 +126,16 @@ impl SqliteLedger {
         if stored_version != SCHEMA_VERSION as i64 {
             return Err(LedgerError::UnsupportedSchemaVersion(stored_version));
         }
-        Ok(Self {
+        let ledger = Self {
             connection: Mutex::new(connection),
-        })
+            commit_boundary,
+            health: Mutex::new(StoreHealth::Writable),
+        };
+        match ledger.load_projection() {
+            Ok(_) => Ok(ledger),
+            Err(error) if projection_block_reason(&error).is_some() => Ok(ledger),
+            Err(error) => Err(error),
+        }
     }
 
     pub fn commit_command<T: Serialize>(
@@ -123,6 +145,7 @@ impl SqliteLedger {
         command: &CommandEnvelope<T>,
         proposals: Vec<EventProposal>,
     ) -> Result<CommitReceipt, LedgerError> {
+        self.ensure_writable()?;
         if method.is_empty() || principal.is_empty() {
             return Err(LedgerError::InvalidAdmissionIdentity);
         }
@@ -136,6 +159,7 @@ impl SqliteLedger {
             return Err(LedgerError::ScopeMismatch);
         }
         let command_hash = hash_command(command)?;
+        let event_count = proposals.len();
         let mut connection = self
             .connection
             .lock()
@@ -242,6 +266,13 @@ impl SqliteLedger {
                     LedgerError::CommandIdempotencyConflict
                 }
                 other => LedgerError::sqlite(other),
+            })?;
+        self.commit_boundary
+            .before_transaction_commit(&LedgerCommitContext {
+                method,
+                principal,
+                command_id: &command.command_id,
+                event_count,
             })?;
         transaction.commit().map_err(LedgerError::sqlite)?;
         Ok(receipt)
@@ -361,10 +392,24 @@ impl SqliteLedger {
                 ],
             )
             .map_err(LedgerError::sqlite)?;
+        self.set_health(StoreHealth::Writable)?;
         Ok(snapshot)
     }
 
     pub fn load_projection(&self) -> Result<Option<ProjectionSnapshot>, LedgerError> {
+        let result = self.read_projection();
+        if let Err(error) = &result
+            && let Some((stable_code, safe_summary)) = projection_block_reason(error)
+        {
+            self.set_health(StoreHealth::Blocked {
+                stable_code: stable_code.to_owned(),
+                safe_summary,
+            })?;
+        }
+        result
+    }
+
+    fn read_projection(&self) -> Result<Option<ProjectionSnapshot>, LedgerError> {
         let connection = self
             .connection
             .lock()
@@ -407,6 +452,13 @@ impl SqliteLedger {
         Ok(Some(snapshot))
     }
 
+    pub fn health(&self) -> Result<StoreHealth, LedgerError> {
+        self.health
+            .lock()
+            .map_err(|_| LedgerError::LockPoisoned)
+            .map(|health| health.clone())
+    }
+
     pub fn clear_rebuildable_projection(&self) -> Result<(), LedgerError> {
         let connection = self
             .connection
@@ -438,6 +490,7 @@ impl SqliteLedger {
     }
 
     pub fn register_payload(&self, descriptor: &PayloadDescriptor) -> Result<(), LedgerError> {
+        self.ensure_writable()?;
         let descriptor_json =
             serde_json::to_string(descriptor).map_err(LedgerError::serialization)?;
         let mut connection = self
@@ -489,6 +542,61 @@ impl SqliteLedger {
         value
             .map(|json| serde_json::from_str(&json).map_err(LedgerError::serialization))
             .transpose()
+    }
+
+    fn ensure_writable(&self) -> Result<(), LedgerError> {
+        match self.health()? {
+            StoreHealth::Writable => Ok(()),
+            StoreHealth::Blocked {
+                stable_code,
+                safe_summary,
+            } => Err(LedgerError::StoreBlocked {
+                stable_code,
+                safe_summary,
+            }),
+        }
+    }
+
+    fn set_health(&self, next: StoreHealth) -> Result<(), LedgerError> {
+        let mut health = self.health.lock().map_err(|_| LedgerError::LockPoisoned)?;
+        *health = next;
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StoreHealth {
+    Writable,
+    Blocked {
+        stable_code: String,
+        safe_summary: String,
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct LedgerCommitContext<'a> {
+    pub method: &'a str,
+    pub principal: &'a str,
+    pub command_id: &'a CommandId,
+    pub event_count: usize,
+}
+
+pub trait LedgerCommitBoundary: std::fmt::Debug + Send + Sync {
+    fn before_transaction_commit(
+        &self,
+        context: &LedgerCommitContext<'_>,
+    ) -> Result<(), LedgerError>;
+}
+
+#[derive(Debug)]
+struct AllowLedgerCommits;
+
+impl LedgerCommitBoundary for AllowLedgerCommits {
+    fn before_transaction_commit(
+        &self,
+        _context: &LedgerCommitContext<'_>,
+    ) -> Result<(), LedgerError> {
+        Ok(())
     }
 }
 
@@ -769,6 +877,32 @@ fn invalid_data(error: impl std::fmt::Display) -> LedgerError {
     LedgerError::InvalidPersistedData(error.to_string())
 }
 
+fn projection_block_reason(error: &LedgerError) -> Option<(&'static str, String)> {
+    match error {
+        LedgerError::ProjectionVersionMismatch { .. } => Some((
+            "PROJECTION_VERSION_MISMATCH",
+            "stored projection version is incompatible".to_owned(),
+        )),
+        LedgerError::ProjectionMetadataMismatch => Some((
+            "PROJECTION_METADATA_MISMATCH",
+            "stored projection metadata is inconsistent".to_owned(),
+        )),
+        LedgerError::Projection(summary) if summary.contains("state hash") => Some((
+            "PROJECTION_STATE_HASH_MISMATCH",
+            "stored projection state hash is invalid".to_owned(),
+        )),
+        LedgerError::Projection(_) => Some((
+            "PROJECTION_REDUCER_INVALID",
+            "stored projection could not be validated".to_owned(),
+        )),
+        LedgerError::Serialization(_) | LedgerError::InvalidPersistedData(_) => Some((
+            "PROJECTION_SNAPSHOT_INVALID",
+            "stored projection snapshot is invalid".to_owned(),
+        )),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum LedgerError {
     #[error("SQLite operation failed: {0}")]
@@ -809,6 +943,16 @@ pub enum LedgerError {
     ProjectionVersionMismatch { expected: u64, actual: i64 },
     #[error("projection metadata does not match its stored snapshot")]
     ProjectionMetadataMismatch,
+    #[error("ledger commit rejected with {stable_code}: {safe_summary}")]
+    CommitBoundaryRejected {
+        stable_code: String,
+        safe_summary: String,
+    },
+    #[error("canonical store is blocked with {stable_code}: {safe_summary}")]
+    StoreBlocked {
+        stable_code: String,
+        safe_summary: String,
+    },
 }
 
 impl LedgerError {
