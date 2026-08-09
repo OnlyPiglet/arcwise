@@ -10,6 +10,8 @@ Arcwise 的公共执行底座使用 Rust 2024 从头实现，包括 Agent Loop�
 
 Runtime 明确分离事件历史、每次模型调用的 Model Context、Thread 持久 `ctx`、Sandbox Workspace 与不可变 Artifact Store。流式消息、暂停授权、外部执行和团队协作都先写入可重放事件账本，再投影给 TUI 或 Desktop；上下文压缩不能切断原始来源链。
 
+每份可寻址数据还进入 Canonical Data Lineage Graph：不可变 node 通过带类型的 derivation edge 和范围映射连接到实际采用的上游数据，并可递归查询到合法源头。SQLite 保存权威 Ledger 和默认查询投影；DuckDB 只在真实 benchmark 证明必要后作为可删除、可重建的跨 Run 分析投影，不能参与业务双写或发布校验。
+
 Agent 支持可显式开启的实时语音会话：麦克风输入进行 streaming STT，final transcript 进入正常 Thread；每完成一个已确认的执行阶段，Agent 额外生成一段“已完成内容、关键结果、下一步”短总结，经来源校验后交给 TTS 播放。语音文字、milestone、TTS call 和音频时间范围保持关联，用户打断会立即停播，但不会伪造正在执行的 Tool 已取消。
 
 **Expert work, evidence attached. / 专业结论，证据随附。**
@@ -38,6 +40,7 @@ macOS 26+ SwiftUI Desktop 仍是当前商业产品方向，但建立在已验证
 
 - 架构单一事实源：[docs/architecture.md](docs/architecture.md)
 - 完整产品能力目录：[docs/product-capabilities.md](docs/product-capabilities.md)
+- 分能力功能规格：[docs/specs/README.md](docs/specs/README.md)
 - 产品功能实施清单：[docs/feature-checklist.md](docs/feature-checklist.md)
 - 会话投递与摘要同步：[docs/session-delivery-reliability.md](docs/session-delivery-reliability.md)
 - 端到端自动化测试策略：[docs/e2e-testing.md](docs/e2e-testing.md)

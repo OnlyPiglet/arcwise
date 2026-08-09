@@ -1,7 +1,7 @@
 # Arcwise 会话投递、确定性与摘要同步
 
-状态：Draft v1.0  
-日期：2026-07-28  
+状态：Draft v1.5
+日期：2026-08-09
 上位架构：[architecture.md](architecture.md)  
 产品能力：[product-capabilities.md](product-capabilities.md)  
 功能清单：[feature-checklist.md](feature-checklist.md)
@@ -52,7 +52,7 @@ at-least-once durable event delivery
 
 ### 3.1 `commit_position`
 
-`commit_position` 是本地 Canonical Event Ledger 中跨 Session、Thread 和 Run 全局单调递增、不可复用的持久事件位置。它用于：
+`commit_position` 是本地 Canonical Event Ledger 中跨 Profile、Workspace、Session 和 Thread scope 全局单调递增、不可复用的持久事件位置。它用于：
 
 - 客户端 durable event subscription；
 - `event.replay`；
@@ -63,17 +63,20 @@ at-least-once durable event delivery
 
 SQLite 第一版使用单 writer transaction 分配位置。同一事务提交多个事件时，每个事件仍获得唯一且连续的 `commit_position`。事务回滚后未发布这些位置；实现可以留下数值空洞，但 replay API 返回的 `next_expected_position` 必须明确，使客户端不从纯数值连续性猜测是否丢事件。第一版建议不复用回滚位置，并通过服务端 replay metadata 判断连续性。
 
-### 3.2 `thread_sequence`
+### 3.2 `scope_sequence`
 
-现有 `EventEnvelope.sequence` 在协议中明确命名为 `thread_sequence`，表示单个 Thread 内的领域顺序。它和 `previous_hash`/`event_hash` 一起验证：
+`scope_sequence` 表示单个 Profile、Workspace、Session 或 Thread scope 内的领域顺序。Thread scope 的该字段在代码中可以使用 `thread_sequence` 类型别名。它和 `previous_hash`/`event_hash` 一起验证：
 
+- Profile 机器通用设置版本；
+- Workspace 设置、能力安装和授权状态；
+- Session 生命周期、永久删除和 client control lease；
 - Message `start -> delta* -> end`；
 - Run、Tool、Artifact 和 PendingInteraction 状态迁移；
 - Thread Context revision；
 - Thread fork ancestry；
-- 同一 Thread 是否出现事件缺失、重复或重排。
+- 同一 scope 是否出现事件缺失、重复或重排。
 
-持久 schema 可以在 v1 中保留 JSON 字段名 `sequence`，但代码类型和文档必须称为 `thread_sequence`，避免与全局提交位置混淆。
+协议字段名固定为 `scopeSequence`；typed scope 同时携带合法的 Profile/Workspace/Session/Thread ID 组合。Thread command 可以在 SDK 中暴露 `expected_thread_sequence` 便利类型，但 wire command 使用统一的 `expectedScopeSequence`，Ledger 不再假装所有事件都属于 Thread。
 
 ### 3.3 `stream_sequence`
 
@@ -93,11 +96,12 @@ SQLite 第一版使用单 writer transaction 分配位置。同一事务提交�
 pub struct EventEnvelope {
     pub event_id: EventId,
     pub commit_position: CommitPosition,
-    pub thread_id: ThreadId,
+    pub scope: EventScope,
     pub run_id: Option<RunId>,
     pub turn_id: Option<TurnId>,
-    pub sequence: u64, // thread_sequence on wire v1
+    pub scope_sequence: u64,
     pub causation_command_id: Option<CommandId>,
+    pub payload_refs: Vec<PayloadRef>,
     pub event: DomainEvent,
     pub occurred_at: Timestamp,
     pub previous_hash: Option<Sha256Digest>,
@@ -109,8 +113,8 @@ pub struct EventEnvelope {
 
 - `event_id` 全局唯一；
 - `commit_position` 只由 Ledger append transaction 分配；
-- `sequence` 只在当前 `thread_id` 内递增；
-- `previous_hash` 指向同一 Thread 的前一个持久事件；
+- `scope_sequence` 只在当前 typed scope 内递增；
+- `previous_hash` 指向同一 scope 的前一个持久事件；
 - `event_hash` 覆盖除自身外的 canonical envelope，包括 `commit_position`；
 - 命令产生的所有事件记录同一个 `causation_command_id`；
 - 服务端只能在事务 commit 后向客户端发布事件；
@@ -130,8 +134,9 @@ pub struct CommandEnvelope<T> {
     pub command_id: CommandId,
     pub idempotency_key: IdempotencyKey,
     pub client_instance_id: ClientInstanceId,
-    pub thread_id: Option<ThreadId>,
-    pub expected_thread_sequence: Option<u64>,
+    pub scope: EventScope,
+    pub expected_scope_sequence: Option<u64>,
+    pub session_control_lease: Option<SessionControlLeaseRef>,
     pub payload: T,
 }
 ```
@@ -139,7 +144,8 @@ pub struct CommandEnvelope<T> {
 - `request_id` 只关联一次 transport request/response，可以在重试时变化；
 - `command_id` 表示同一个领域命令，重试时必须保持不变；
 - `idempotency_key` 至少在 principal + method scope 内唯一；
-- `expected_thread_sequence` 用于需要 optimistic concurrency 的命令；
+- `expected_scope_sequence` 用于需要 optimistic concurrency 的命令；
+- 用户 mutation 必须携带当前 Session control lease ID/generation；query 和 Runtime 内部 worker result 不需要冒充 client lease；
 - query method 不要求幂等记录，因为它们不改变领域状态。
 
 ### 5.2 Admission transaction
@@ -206,12 +212,21 @@ event.ack(clientInstanceId, lastAppliedCommitPosition)
 | Artifact lifecycle | 是 | 是 | 是 |
 | final STT transcript | 是 | 是 | 是 |
 | TTS result/playback ack | 是 | 是 | 按摘要字段决定 |
-| token provisional delta | 设计上可 durable；若 transient 则不能成为唯一 Message 内容 | 取决于标记 | 只能显示运行中 |
+| provider token/chunk | 否 | 否 | 否 |
+| Runtime 合并后的 `message.delta` | 是 | 是 | 只能显示运行中 |
 | STT partial | 否 | 否 | 否 |
 | audio-available notification | 否 | 否 | 否 |
 | 动画、spinner、瞬时音量 | 否 | 否 | 否 |
 
-如果 Message delta 采用 transient 优化，Runtime 必须另外持久化能够重建完整 Message 的 canonical `message.ended` payload/blob ref。不能出现 delta 丢失后最终 Message 无法恢复的设计。
+provider 原始 token/chunk 只用于低延迟显示，通过 transient `message.preview.delta` 和独立 `stream_sequence` 发送。Runtime 的唯一 stream assembler 按版本化的字节数或时间上限合并 token，确保不拆坏 Unicode，再写入 durable `message.delta` 和加密 payload。客户端不能把 transient preview 缓存补写成领域事实。
+
+`message.started -> message.delta* -> message.ended` 必须能重建完整 Message。每个 durable delta 都带 generation、连续 index、累计 Unicode range、payload hash 和前一 delta hash；`message.ended` 再保存完整正文引用、hash、delta 数量和 Unicode 长度。进程在 end 前失败时，恢复扫描追加 `message.aborted`，保留醒目标记的未完成文字供查看，但它不能成为正常答案、Thread Context 摘要或可发布 Artifact。
+
+### 7.1 排队任务
+
+同一 Thread 只能有一个 active Run。active Run 执行时，新任务先提交 `QueuedRunPlan`，固定输入 revision、用户选定的设置、Expert/Team、能力版本、权限上限、预算和前置 Run；此时不能调用 Model、Tool、Sandbox 或其他外部服务。
+
+排队任务只有在前置 Run 已有确定终态、外部结果没有 `outcome_unknown`、最终 Context 水位已经确定且不可变 `RunSnapshot` 已原子提交后才能激活。修改排队任务会新增 plan revision，取消只终止该 queued Run。Runtime 重启后从 Ledger 重建这些 plan，不得丢队、自动换版本或把后来无关的输入加入它的 Context。
 
 ## 8. 中间态闭合
 
@@ -229,18 +244,26 @@ completed | published | rejected | failed | cancelled | aborted | outcome_unknow
 
 ### 8.2 启动恢复扫描
 
+恢复只读取 Canonical Event Ledger、Events checkpoint 和可重建 projection，不建立独立 recovery database、恢复状态表或客户端 shadow truth。组件顺序固定为：Events replay 已提交事实并识别未闭合对象，Session 校验 checkpoint/Thread 水位和继续资格，Runtime 为旧 Run 生成真实终态，并仅在用户明确继续后创建新的 continuation Run。
+
 Runtime 启动时：
 
 1. 校验 Ledger、checkpoint 和 reducer version；
 2. 从 Ledger 重建所有非终态对象；
-3. 对可确定未开始的本地任务追加 `aborted`；
-4. 对有持久 checkpoint 的 Run 提供显式 resume；
-5. 恢复 PendingInteraction；
-6. 对未知外部副作用追加 `outcome_unknown`；
-7. 清理未导入 staging，但保留审计记录；
-8. 在恢复完成前，会话摘要显示 `recovering`，不能显示 `running` 或 `completed`。
+3. 重建 queued plan；未激活的 queued Run 保持排队或明确 blocked，不标成 active；
+4. 对 `message.started` 后没有合法 end 的 Message 追加 `message.aborted`；
+5. Runtime 根据 replay 得到的最后已知事实，对 active execution 中断的旧 Run 追加恰好一个 typed termination，不能把它改回 running，也不能把 helper/进程退出猜成用户停止、正常完成或 Tool 失败；
+6. 仅对已经完整提交 checkpoint 的 waiting `PendingInteraction` 恢复同一个 Run，响应仍只能消费一次；
+7. Session 仅在旧 Run checkpoint 完整、Thread 水位和输入 hash 可验证且外部副作用明确为 none/known 时返回 eligible；用户明确继续后，Runtime 创建带 predecessor、checkpoint 和新 `RunSnapshot` 的 recovery continuation Run，不自动执行，也不复用旧 `run_id`；
+8. 对无法从 provider receipt、operation-status contract 或用户补录的可验证结果确定的外部副作用记录 `outcome_unknown`，禁止自动重试、续跑或激活依赖它的 queued Run；缺少成功回执不等于失败，进程退出也不等于未执行；
+9. 清理未导入 staging，但保留审计记录；
+10. 在恢复完成前，会话摘要显示 `recovering`，不能显示 `running` 或 `completed`。
 
 客户端超时或 helper 断开不能自行将操作标为失败。领域终态只能来自 Runtime 持久事件。
+
+同一个 Run 只在 `paused_waiting_user_approval` 或 `paused_waiting_external_result` 且对应 `PendingInteraction` 仍有效时使用 `run.resume`。active execution 崩溃、用户停止、预算或期限耗尽、增加预算、重试以及设置/资源变化，都先终止旧 Run，再通过 `run.continue` 创建新 Run。新 Run 记录 predecessor、原因、采用的 checkpoint 和输入/Artifact/Source 引用，并重新生成不可变 Snapshot；旧 Run 的事件、用量和终态永远不改写。
+
+checkpoint 可以删除并从 Ledger 重建，不是另一份 Run 真相。恢复扫描本身的进度通过结构化诊断和可重建 projection 展示；若 Ledger、checkpoint、版本或 hash 无法校验，store 保持 blocked 并返回 typed failure，不能切换到 recovery database、旧缓存或客户端副本继续写。
 
 ## 9. 外部副作用
 
@@ -255,6 +278,25 @@ Tool 的网络请求、付款、消息发送、远端写入或宿主文件修改
 - 连接中断且无法查询 provider 状态时进入 `outcome_unknown`；
 - `outcome_unknown` 禁止自动重试，必须由用户查询、确认或补录结果；
 - 不能把“没有收到响应”解释为“没有执行”。
+
+用户处理 `outcome_unknown` 时可以：
+
+1. 通过 Tool/provider 支持的查询能力核对外部实际状态；
+2. 补录实际结果及其 Source，并重新经过 output schema、permission 和 provenance 校验；
+3. 确认放弃当前 Run，再创建新 Run。
+
+结果未解决前不得自动恢复依赖步骤或重新执行同一外部动作。客户端默认显示易懂摘要，并允许展开每个 Model/Tool attempt；完整事件、稳定错误码和关联 ID 进入诊断视图与授权导出。
+
+有限重试必须在 Run 开始前由 Expert/Run Snapshot 固定次数、间隔、适用错误、deadline、预算计算和幂等要求。一个逻辑 ModelCall/ToolCall 保持稳定 call ID，每个实际请求使用新的 attempt ID，并独立记录开始、终态、用量、provider operation ID 和错误原因；所有失败尝试也计入预算。
+
+只有错误明确允许、预算和期限未超、上一尝试没有产生已采用的 Tool intent，并且 Runtime 能证明外部系统未接受请求或能查询到安全状态时，才可自动重试。改变外部状态的 Tool 若没有稳定幂等键，或断线后结果不可查询，直接进入 `outcome_unknown`。达到上限后停止并等待用户决定，不能无限后台重试、静默换 provider 或换一个 call ID 绕过限制。
+
+### 9.1 归档与删除
+
+- 归档只改变客户端展示，不改变 Run、PendingInteraction、recovery 或 retention 状态；
+- 清理或永久删除处于 running、waiting 或 `outcome_unknown` 的 Session 前，用户必须先提交 stop，并等待确定终态或明确承认外部结果仍未知；
+- 删除本地 Session 不代表撤销已经可能发生的外部副作用，UI 必须在最终确认前明确提示；
+- 具体 payload、Ledger 和跨 Session 引用删除语义由 Artifact/Session retention contract 共同决定。
 
 ## 10. 会话摘要投影
 
@@ -284,6 +326,8 @@ pub struct SessionSummaryProjection {
 ```
 
 摘要只由 committed durable events 通过确定性 reducer 生成。未读、置顶、选中和折叠属于 namespaced client presentation metadata，不能覆盖领域摘要字段。
+
+上面的结构是鉴权后的协议视图：Runtime 读取加密 `PayloadRef` 后才填充 `title` 和 `preview`。SQLite 中的持久摘要投影只保存受保护引用、hash 和非正文状态字段，不能把会话标题或预览明文落库；Session 永久删除时这些引用和缓存一并清除。
 
 ### 10.2 快照加水位
 
@@ -346,20 +390,24 @@ corrupt / projection_failed
 - diagnostic telemetry exporter failure 可以不改变领域结果，但必须进入本地 health/metric；
 - `latest_error` 是摘要投影，不替代完整 error event；
 - 客户端不得过滤未知 error code 并继续；协议 major/minor compatibility 决定能否安全展示；
-- error event 必须包含 thread/run/turn 和相关 resource IDs、stage、cause、retry classification；
+- error event 必须包含 typed scope，以及适用的 thread/run/turn 和相关 resource IDs、stage、cause、retry classification；
 - ACK 仅确认错误事件已应用，不表示错误已解决；
 - “已读/已处理”是单独 presentation 或 resolution event，不能删除错误历史。
 
 ## 13. 并发与多客户端
 
-- 同一 Thread 只有一个写 lease；
-- command 使用 `expected_thread_sequence` 拒绝陈旧写入；
+- 同一 canonical store 只有一个 Runtime process 和 SQLite writer queue；
+- 同一 Session 只有一个 client control lease 可以提交用户 mutation，TUI 与 Desktop 的其他连接只读；
+- command 使用 `expected_scope_sequence` 和 lease generation 拒绝陈旧写入；
+- 同一 Thread 只有一个 active Run；Runtime 内部的 Run/Team worker event 不依赖 client control lease，不同 Thread 可以并行；
 - Thread Context 额外使用 `expectedRevision`；
-- TUI 与 Desktop 可以同时只读；
-- 不允许两个客户端同时写同一 leaf Thread；
+- acquire/transfer/release/expiry 是持久事件，heartbeat 是 transient；Runtime 验证断线与 deadline 后才提交 expiry；
+- transfer 在一个 transaction 中递增 generation 并撤销旧 owner；旧 generation 尚未 commit、迟到或重试的 mutation 全部返回 `SESSION_CONTROL_LEASE_STALE`，已经 commit 的命令不回滚；
 - client ACK 独立保存，不能让一个客户端替另一个客户端确认；
 - Session Summary 的领域内容相同，未读/选中等 presentation metadata 可以按客户端不同；
-- fork 创建新 Thread 后可以独立获得写 lease。
+- client control 移交不改变 active Run owner、Run Snapshot 或历史事件，也不复制、发送或合并客户端本地草稿；
+- Runtime 断开或 client projection 不再 current 时停止新 mutation。客户端可以继续编辑独立加密的本地草稿，但同步完成并重新取得 lease 前不能离线排队发送；
+- 客户端投影 checkpoint、草稿、窗口选择和滚动位置都不是 Ledger 事实；event gap/hash/version 错误必须 replay 或明确失败，不能拿旧缓存冒充 current。
 
 ## 14. 协议错误
 
@@ -373,6 +421,11 @@ EVENT_ACK_INVALID
 EVENT_REPLAY_GAP
 EVENT_ID_CONFLICT
 CLIENT_CURSOR_AHEAD_OF_LEDGER
+CLIENT_PROJECTION_STALE
+CLIENT_PROJECTION_INVALID
+CLIENT_DRAFT_STORE_FAILED
+SESSION_CONTROL_LEASE_REQUIRED
+SESSION_CONTROL_LEASE_STALE
 SESSION_SUMMARY_SNAPSHOT_INVALID
 SESSION_SUMMARY_PROJECTION_LAGGED
 SESSION_SUMMARY_PROJECTION_FAILED
@@ -391,6 +444,8 @@ EXTERNAL_OPERATION_OUTCOME_UNKNOWN
 - 相同 key 不同 payload 硬失败；
 - 并发重复命令只有一个事务获胜；
 - expected sequence 冲突不产生领域事件。
+- queued plan 的 create/update/cancel 各自幂等，旧 plan revision 永远不能激活；
+- `run.resume` 不能用于已终止 Run，`run.continue` 永远创建新的 run ID。
 
 ### 15.2 Delivery tests
 
@@ -400,6 +455,11 @@ EXTERNAL_OPERATION_OUTCOME_UNKNOWN
 - event gap、duplicate、reorder 和 hash mutation 被检测；
 - replay batch boundary 不改变最终 projection；
 - transient event 丢失不影响最终 durable state。
+- projection gap/hash/version 不符时 mutation 立即禁用；只有 replay/rebuild 后 state hash 一致才恢复 current；
+- 显式开启草稿恢复后，未发送草稿跨客户端重启可从加密本地 store 恢复，但 Ledger、搜索、诊断、模型请求和 Provenance 中都不存在正文；默认关闭时不留下草稿；
+- provider token 任意丢失、重复或重排不改变 durable Message；
+- Unicode 跨 chunk 拆分后仍产生连续 range，durable delta gap 或 hash 错误阻止 `message.ended`；
+- `message.started` 后崩溃产生 `message.aborted`，未完成文字不会进入正常答案或发布流程。
 
 ### 15.3 Summary tests
 
@@ -413,10 +473,18 @@ EXTERNAL_OPERATION_OUTCOME_UNKNOWN
 ### 15.4 Recovery tests
 
 - 在每个领域状态迁移前后注入进程崩溃；
-- started without terminal 能恢复、aborted 或 outcome_unknown；
-- PendingInteraction 重启后仍可 exactly-once 消费；
+- queued plan 重启后保持相同 revision、资源锁和前置关系；
+- active Run 崩溃后旧 Run 取得唯一终态，恢复操作创建带 predecessor 的新 Run；
+- 删除全部 checkpoint/projection 后只用 Ledger 重建，结果与原 projection state hash 相同；代码与持久 schema 中不存在独立 recovery database 或可写恢复真相；
+- PendingInteraction 重启后可恢复同一 Run，响应仍可 exactly-once 消费；
+- 增加预算、停止后继续和修改设置都创建新 Snapshot，不改写旧 Run；
+- started without terminal 能明确成为 aborted、failed 或 outcome_unknown；
 - Tool 外部副作用响应丢失时不自动重试；
+- 缺少 receipt、helper 退出或超时都不会被猜成 Tool 成功/失败/未执行，而是保持 `outcome_unknown` 直到得到可验证结果；
+- Model/Tool 每个 attempt 恰有一个终态，最终成功不覆盖前序失败；
 - Ledger corruption 阻止展示伪造的正常摘要。
+- helper 断开立即停止 mutation、capture 和 playback；有界重启不会自动 resume/continue active Run，重连先 replay 再恢复操作；
+- 两个客户端并发 transfer/submit 时只有当前 generation 的命令可提交，旧 owner 草稿保留在本地且不会自动发送。
 
 ### 15.5 验收标准
 

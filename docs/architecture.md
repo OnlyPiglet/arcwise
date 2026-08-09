@@ -1,8 +1,10 @@
 # Arcwise 双版本模块架构
 
-状态：Draft v3.0
-日期：2026-07-28
+状态：Draft v3.20（架构层、组件分工与交付门禁已确认）
+日期：2026-08-09
 架构单一事实源：本文档
+已确认组件分工：`CO1-CO48`
+已确认交付门禁：`QA1-QA6`
 
 ## 1. 产品目标
 
@@ -23,7 +25,7 @@ Arcwise 是一个 provenance-first 专家工作框架。它用 Expert 组合 LLM
 
 “开源版只有 TUI”不意味着核心 Runtime 闭源。为了让 TUI 可审计、可扩展并形成 Tool/Skill/LLM 生态，Runtime、SDK、扩展协议、Provenance、Session 和 wire protocol 必须公开。商业差异来自桌面体验、原生系统集成、商业服务和可选私有能力包，而不是私有分叉的 Agent Loop。
 
-当前研发重点是先验证公共 Runtime 的最小文本闭环，再接入闭源 macOS UI。只固定该闭环实际需要的公共协议和开闭源边界，不提前冻结 Voice、Team 或 Windows 的细节协议。
+当前实现重点仍是先验证公共 Runtime 的最小文本闭环，再按纵向切片启用 Provenance、Context、Sandbox、Voice、Team 和闭源 macOS UI。后续切片已经确认的公共合同用于约束将来实现和 E2E，不授权提前创建空 crate、占位协议或未验证界面；Windows 的细节协议仍留到对应切片再确认。
 
 实时语音是公共 Runtime 能力、不是 Desktop 私有 Agent Loop。公共核心定义 Voice Session、STT/TTS Provider、阶段播报、打断和语音 Provenance；闭源 macOS 客户端只实现原生麦克风、扬声器、权限与交互界面。开启语音后，Runtime 在每个已确认的执行阶段生成一段额外的可追溯短总结，校验后交给 TTS 播放；不会逐 token 朗读未验证内容。
 
@@ -162,7 +164,7 @@ UserInput
 
 禁止仅因为路线图中存在 Voice、Team、Expert、Skill、Artifact 等名词就预建空 crate、空 trait 或通用框架。新能力先作为 Runtime 内部 module 完成一条真实用例；稳定后再抽取公共契约。抽取不得改变既有事件和持久化语义。
 
-首版明确不做 Context compression、Thread Context、ExpertTeam、Voice、WASI 插件、通用 interceptor、商业 registry 或多客户端协议完备化。它们必须建立在已验证的单 Agent 文本闭环上，而不是与闭环并行铺开。
+Phase 0 明确不做 Context compression、Thread Context、ExpertTeam、Voice、WASI 插件、通用 interceptor、商业 registry、helper transport 或多客户端协议完备化。它们必须建立在已验证的单 Agent 文本闭环上，而不是与闭环并行铺开。
 
 ## 4. 仓库与所有权
 
@@ -202,7 +204,7 @@ arcwise/
   docs/                          architecture, ADRs and extension documentation
 ```
 
-首版 TUI 进程内调用 `arcwise-runtime`。开始 Desktop 集成时才增加同名 Runtime binary，作为薄协议适配器且不包含业务决策；开始隔离工具阶段时才增加 `arcwise-sandboxd`。Apple Containerization bridge 同样延后到 Sandbox 纵向切片，并保持只翻译已解析 VM 操作和事件的窄边界。届时 conformance tests 必须证明进程内与 helper 路径事件顺序和输出结果一致。
+Phase 0 TUI 进程内调用 `arcwise-runtime`，只实现公开 Rust command/event interface，不构建空的 helper binary，也不把 helper E2E 当作 Phase 0 门禁。开始 Desktop 集成时才增加同名 Runtime binary，作为薄协议适配器且不包含业务决策；从该切片起，真实子进程、协议兼容、崩溃恢复和进程内/helper 结果一致性成为 required E2E。开始隔离工具阶段时才增加 `arcwise-sandboxd`。Apple Containerization bridge 同样延后到 Sandbox 纵向切片，并保持只翻译已解析 VM 操作和事件的窄边界。
 
 ### 4.2 私有仓库：`arcwise-desktop`
 
@@ -353,26 +355,33 @@ Runtime 是唯一执行权威。客户端负责交互和展示，不在本地复
 | --- | --- | --- |
 | `contracts` | ID、schema、事件、错误、版本 | provider、存储、UI 逻辑 |
 | `kernel` | 时钟、UUID、生命周期、事件流 | 产品策略 |
-| `events` | 追加写 Event Ledger、序列校验、fold、checkpoint、投影重建 | 直接执行 Tool、修改历史事件 |
-| `llm` | provider 适配、模型目录、流式响应、usage | 专家路由、来源校验 |
-| `voice` | Voice Session、VAD/STT/TTS 协调、milestone brief、barge-in、audio lineage | 直接控制私有 UI、绕过 publication/provenance、后台偷录 |
-| `tools` | schema、注册、权限预检、执行、Observation | 绕过 Sandbox Provider、生成最终回答 |
-| `sandbox` | 隔离 profile、工作区、挂载、资源限制、网络代理、输出候选捕获 | 决定产物是否最终、静默转到宿主执行 |
-| `artifacts` | candidate 导入、hash/封存、role/status/audience、revision、retention | 绕过来源校验发布 |
-| `skills` | 发现、解析、hash、版本锁定、prompt 编译 | 执行副作用 |
-| `experts` | manifest、registry、路由、依赖解析 | 新建另一套 Agent Loop |
-| `teams` | Team manifest、成员图、handoff、共享上下文、合成和失败策略 | 私有团队内容、第二套 Runtime |
-| `runtime` | Run/Turn 状态机、上下文快照、队列、调度 | UI、license、自动更新 |
-| `context` | 每次 model call 的 prompt 装配、token 预算、压缩和 offload lineage | Thread 持久数据、Sandbox 文件、偷偷删除历史 |
-| `interceptors` | 类型化生命周期 Observer、受权 Mutator、顺序与审计 | 绕过 policy、扩大 Run 能力、静默替换模型或结果 |
-| `provenance` | Source、Evidence、Trace DAG、range annotation、校验 | 用户界面和商业权限 |
-| `session` | Session/Thread 投影、Thread Context、分支与恢复 | 丢弃原始 lineage、无审计地原地覆盖 ctx |
-| `policy` | Tool/Source/Model 权限和项目信任 | 静默降级 |
-| `storage` | 事务、SQLite、本地 blob、迁移 | 领域决策 |
-| `observability` | 统一诊断记录、结构化日志、metrics、trace export 与跨层查询 | 改变运行结果、替代 Ledger 或 Provenance |
-| `tui` | 终端布局、输入、来源导航、快捷操作 | Runtime 业务逻辑 |
-| `sdk` | 公共 embedding API | 私有桌面特例 |
-| `arcwise-runtime` binary | 协议握手、消息转发、进程退出语义 | Agent 业务逻辑 |
+| `events` | command admission、原子追加 Event Ledger、序列校验、fold、checkpoint、投影重建 | 制定领域迁移规则、直接执行 Tool、修改历史事件 |
+| `capabilities` | 通用 package manifest、registry、安装、版本锁定、信任、更新、撤销 | 编译 Expert/Skill 业务声明、Agent Loop、市场登录与支付 |
+| `llm` | provider 适配、模型目录、流式响应、usage/error 规范化 | 专家路由、模型选择、计划外重试或 provider 切换、来源校验 |
+| `voice` | Voice Session、VAD/STT/TTS 协调、final transcript、milestone brief、barge-in、audio lineage | 原生设备 I/O、未记录 spoken summary、直接控制私有 UI、后台偷录 |
+| `tools` | 已解析调用的 schema 校验、权限预检、执行请求、Observation | 自行运行需隔离代码、直接发布 Artifact、生成最终回答 |
+| `sandbox` | 隔离执行、profile、工作区、挂载、资源限制、网络代理、输出候选捕获 | 决定产物是否最终、发布 Artifact、静默转到宿主执行 |
+| `artifacts` | candidate 导入、hash/封存、role/status/audience、revision、retention 和发布状态迁移 | 自行签发 Provenance approval、修改已发布 revision |
+| `skills` | 已锁定 Skill 声明校验和 prompt 编译 | package 解析、执行副作用、Agent Loop |
+| `experts` | 已锁定 Expert 声明编译和意图匹配 | package 解析、新建另一套 Agent Loop |
+| `teams` | 已锁定 Team 声明、成员图、handoff、team memory、合成条件和失败策略 | 执行成员 Agent Loop、私有团队内容、第二套 Runtime |
+| `runtime` | 唯一 Agent Loop、Run/Turn 状态机、队列、调度、停止、终止、恢复后的旧 Run 终态与 continuation proposal | 直接 SQL/文件布局、recovery database、把旧 Run 改回 running、猜测外部副作用、替 Provenance/Artifacts 做决定、绕过 events commit、UI、license、自动更新 |
+| `context` | 每次 model call 的不可变 Model Context 装配、token 预算、压缩和 offload lineage | Thread 持久数据、Sandbox 文件、把摘要写成事实、偷偷删除历史 |
+| `interceptors` | 只读 Observer、受权 Mutator proposal、固定顺序与审计 | 直接改状态、绕过重校验、扩大 Run 能力、静默替换模型或结果 |
+| `provenance` | Source Capture、Evidence、Trace DAG、Data Lineage DAG、range mapping、递归查询、严格 publication approval、Provenance Export 与独立验证 | 让采集 adapter/客户端建立可信来源事实或拼导出包、推进 Artifact 生命周期、用户界面和商业权限 |
+| `session` | Session/Thread 投影、持久 Thread Context、分支、checkpoint/恢复资格与永久删除计划 | Agent Loop、物理清理、recovery database、可写摘要真相、丢弃原始 lineage、无审计地原地覆盖 ctx |
+| `settings` | Profile/Workspace revisions、确定性 Run 设置解析与 hash | 客户端自行合并、active Run 热改、保存 secret |
+| `search` | committed facts 的授权可重建索引、水位、完整状态和查询 | publication/Evidence/Model Context 决策、第二事实源 |
+| `notifications` | committed events 派生的 outbox intent、去重和投递 checkpoint | 由 transient 状态触发、用投递结果推进领域状态 |
+| `credentials` | provider/Tool credential opaque handle 与单次受控 secret 解析 | 在环境、Ledger、Trace、日志或普通协议中传 secret，管理正文加密密钥 |
+| `key-store` | 正文加密密钥的生成、包装、解包、销毁与平台 secure-store adapter | 决定权限/删除范围、保存 provider/Tool credential、把密钥写入数据库或备份 |
+| `policy` | Base Policy 与 Tool/Source/Model 的 `allow/deny/ask` 决定 | 执行模型、Tool、Sandbox 或其他副作用、静默降级 |
+| `storage` | 物理事务、SQLite、本地 blob、锁、迁移前加密备份、完整性检查、失败回滚、可选可重建 DuckDB 分析投影 | 解析内容后做领域决策、决定删除范围、迁移失败后继续写、业务双写和第二事实源 |
+| `observability` | 统一诊断链、结构化日志、metrics、trace export、跨层查询和诊断 preview/execute bundle | 改变运行结果、替代 Event Ledger/Provenance、自动上传诊断包 |
+| `tui` | 终端布局、输入、当前 Session/Workspace 浏览、命令搜索、只读 client projection、本地加密草稿、block/range 来源导航 | Runtime 数据库、离线 mutation、领域判断和发布逻辑 |
+| `sdk` | 进程内/helper 共用的 command/query/event subscription 公共 facade | 保存 shadow state、重定义 event cursor/order/replay、私有桌面特例和绕过 Runtime gate 的捷径 |
+| `arcwise-runtime` binary | 私有本地 endpoint、peer/协议握手、frame/消息转发、进程退出语义 | 保存 event 真相、数据库查询、Agent 业务逻辑和 Desktop 特例 |
+| `e2e-harness` | 黑盒场景、覆盖映射、故障注入、机器可读证据与发布门禁 | 私有 reducer/数据库写入、placeholder、自动接受 golden |
 
 ### 6.1 Rust 内核约束
 
@@ -383,6 +392,69 @@ Runtime 是唯一执行权威。客户端负责交互和展示，不在本地复
 - canonical wire/storage hash 使用 SHA-256；ID 使用强类型 UUID，时间统一 RFC 3339 UTC；不得因 crate 默认值改变公共格式；
 - Expert 与 Skill 是声明式、带 hash 的数据包。内置 Tool/LLM provider 实现 Rust trait；第三方或闭源可执行扩展优先使用 WASI Component Model + versioned WIT，必须访问宿主能力时使用显式 out-of-process protocol；
 - 禁止把不稳定 Rust dylib ABI 当插件协议，禁止第三方代码直接加载进 Runtime 进程。WASM/out-of-process 扩展仍经过 Policy、Sandbox、Trace 与 Artifact gate。
+
+### 6.2 领域状态的唯一负责人
+
+“单 owner”是逻辑状态所有权，不要求每个对象一个操作系统线程，也不等于把所有任务串行到一个队列：
+
+- Workspace admission owner 负责 Workspace scope command、store generation 和全局资源目录；
+- Session reducer 负责 Session tree、client control lease、Session 生命周期、永久删除资格/计划/组件回执和恢复资格；
+- Thread reducer 负责 User Message、排队 Run、一个 active Run、Thread Context snapshot 和 Thread scope sequence；
+- TeamRun reducer 负责团队拓扑、成员状态、handoff、team memory 和 synthesis eligibility；每个 Member Run 仍有独立 Run state；
+- VoiceSession reducer 负责输入/输出两个状态机、milestone、播放确认和 audio failure；它不能替 Thread reducer 终止 Run；
+- Artifact、Provenance 等跨领域结果由其验证器返回 typed proposal，再由拥有相关状态的 reducer 以一个 canonical transaction 接受或拒绝。
+
+Model、Tool、Sandbox、STT/TTS、Artifact importer 和其他异步 worker 只返回带 `scope`、`run_id`、`call_id`、`attempt_id`、snapshot hash 与 expected generation 的 typed result。owner reducer 验证结果仍属于当前状态后才提交事件；迟到、重复、来自旧 generation 或错误 snapshot 的结果不能修改状态，必须形成可诊断的 stale/duplicate result。worker 不持有 SQLite writer、领域对象可变引用或绕过 reducer 的 command sender。
+
+不同 Thread、Team member 和 Voice I/O 可以并行工作；最终领域迁移仍由各自 owner 排序，并通过全局 SQLite writer queue 原子落账。需要同时改变多个 owner 的操作先由协调者收集 typed decisions，再以一个事件批提交；禁止多个 owner 分别提交一半后靠补偿猜测一致性。
+
+### 6.3 执行、内容与诊断边界
+
+Runtime 是唯一 Agent Loop 总控，只拥有 Run/Turn 的执行决定。Model Context 由 `context` 为单次模型调用从 exact refs 确定性装配；持久 Thread Context、Session/Thread 分支和恢复属于 `session`。前者不能回写后者，压缩摘要也不能成为新的 Session 事实。
+
+Provenance 与 Artifact 使用两步边界：`provenance` 对 exact sealed Artifact revision/hash 和同一 validation snapshot 返回严格 approval 或 rejection；`artifacts` 验证该决定仍适用后，才推进自己的 `role/status/audience` 与 publication 状态。Provenance 不能直接发布，Artifacts 不能自行签发或放宽 approval，Runtime 和客户端都不能代替任一 owner。
+
+`observability` 保存可关联的诊断链、日志和指标，但这些记录只用于排障与审阅，不是 Event Ledger、Session、Artifact 或 Provenance 的影子真相。诊断组件及其 exporter 不能借失败、重试或回调改变领域结果；需要 fail closed 的关键审计要求必须由调用组件依据已解析 policy 显式决定并留下事件。
+
+### 6.4 团队、语音、扩展与公共接入
+
+Teams 只负责编译已锁定 Team 声明、连接独立成员 Run、记录 handoff/team memory，并判断是否可以开始 synthesis；成员的模型/Tool 执行仍由唯一 Runtime Agent Loop 完成。Voice 拥有公共 Voice Session、STT/TTS、milestone brief、barge-in 和 audio lineage，原生客户端只提供麦克风/扬声器 I/O、权限、设备状态与实际播放确认，不能自行生成 spoken summary。
+
+Lifecycle Observer 只接收不可变 view，不持有 reducer command sender。Mutator 只能在 Run Snapshot 固定的阶段和顺序返回 proposal；Runtime 记录变更前后 hash，并重新执行 schema、permission、provenance 和 publication validation 后才能接受。核心安全与发布 gate 不是 interceptor，不能被替换、卸载或重排。
+
+状态变更推送的唯一可靠链路是 `domain owner -> Events commit -> SDK subscription -> optional Helper transport -> client projection`。Events 独占持久 `commit_position`、scope sequence、ACK 和 replay 语义；SDK 只公开这些能力，Helper 只在私有本地 endpoint 上做 peer/handshake/frame 转发，客户端只在连续验证并 fold 后更新只读投影。SDK、Helper 和客户端都不能缓存成第二事实源、补造缺失事件或把 transient preview 当 committed state。
+
+`arcwise-contracts` Rust 类型是公共领域模型的唯一来源。JSON Schema 与 Swift/TypeScript/C# bindings 是可重建消费者；WIT 只定义第三方 Tool/LLM/STT/TTS 扩展的隔离 ABI 和 capability boundary，不能重新定义 Run、Tool、Voice、Artifact、Provenance 或错误语义。Conformance fixtures 必须覆盖进程内/helper、生成 bindings 和扩展 ABI 的顺序、状态、错误与兼容性一致性。
+
+### 6.5 隔离资源、商业源码与发布物
+
+`sandboxd` 是独立执行 supervisor，只接收 Runtime 已完成 schema/permission/Snapshot 校验的 request，负责物理隔离、资源限制、网络 broker、清理和 candidate capture；它不依赖 Policy、Artifacts 或 reducer internals，也不决定权限和发布。窄 Swift Apple bridge 只翻译 `sandboxd` 已解析的 VM operation 并返回平台 handle/event/error，不读取 Run Snapshot，也不能自行重试、放宽限制或切换宿主执行。
+
+Base Agent Policy 与 Sandbox Image Lock 都是公开、版本化且带精确 hash/digest 的 Runtime 资源。前者是所有 Agent Run 的最高优先级行为合同，但不能替代 Rust enforcement；后者只锁定允许的 image/kernel/rootfs 构建身份和兼容信息，不承载权限。Expert/Skill/Tool、私有 package、客户端设置、image tag 或运行时下载都不能覆盖它们。
+
+私有 Commercial Capabilities 仓库只拥有私有 Expert/Team/Skill/Tool 源码、evals、catalog 和签名流程，并且只能依赖已发布公共 contracts。公共 release pipeline 拥有不可变 release manifest、checksum/signature、SBOM 和 compatibility matrix；Desktop `vendor/runtime` 只能固定并逐项验证 exact public release，私有 CI 不得 patch、重编译、混用版本后继续声称是原发布物。
+
+### 6.6 辅助服务与交付证明
+
+Credential Broker 只把已授权 opaque handle 在 exact principal/call/resource 范围内解析成短生命周期 secret；secret 不得进入 helper 环境、Ledger、Trace、日志、诊断包、普通 RPC 或任何 Context。Settings 拥有 Profile/Workspace append-only revisions 和确定性 precedence/conflict/hash；客户端只能提交 intent，Run reducer 在激活 transaction 固定最终 `ResolvedRunSettings`。
+
+Search 是从 committed events 重建的权限感知 projection，必须报告 indexed watermark、readiness、`complete` 和 state hash，并在返回 snippet 前重新授权和核对原 revision。Notifications 只从 committed events 幂等派生最小 outbox intent；系统 adapter 只投递并返回 accepted/failed/outcome-unknown checkpoint。搜索结果、索引失败和通知投递结果都不能影响 publication、Evidence、Run、Team、Artifact、Voice 或 Session 状态。
+
+Diagnostics Export 属于公共 Observability：preview 固定选择、水位、权限、脱敏策略和 plan hash；execute 只能按该计划生成本地 bundle/manifest/receipt，任何变化都要求重新预览。客户端只负责用户选择、调用和本地保存，生成 bundle 不等于同意上传。E2E Harness 只走公开 SDK/protocol/client 入口和只读 inspector，拥有场景/功能双向映射、确定性 fixture、真实边界 fault injection、机器可读证据与 release gate；不得直写数据库、自动接受 golden 或用重跑掩盖失败。
+
+### 6.7 数据生命周期、来源导出与恢复
+
+正文密钥与调用凭据是两套边界。`key-store` 只生成、包装、解包和销毁 Message、Source、Context、Artifact、Voice 等正文密钥；Session/Policy 决定主体是否可执行某项 key operation。Storage、Ledger、Arcwise 管理的 migration/rollback backup 和普通 client protocol 只保存 opaque key reference，不保存可独立恢复的密钥。`credentials` 仍只处理 provider/Tool credential，二者不得互相代替。
+
+Session 是永久删除的协调 owner：它先判断是否允许删除，再固定 payload、key、Search、Artifact/candidate、projection/checkpoint/cache 和已启用客户端草稿等完整目标计划。各组件只清理自己拥有的数据并返回 typed receipt；全部 Arcwise 管理目标确认完成后，Events 才提交不含正文的最小删除回执。Ledger 历史不改写，Storage 不决定删除范围，客户端也不能因本地文件消失就声称 Session 已永久删除。
+
+Storage 只负责迁移的物理安全：锁住写入、生成只含 Ledger/密文/opaque refs 的加密备份、执行版本迁移、调用领域 owner 提供的版本化解码/重建规则、完成完整性检查，并在失败时回滚。迁移或检查未成功结束时 store 保持 blocked，任何 Runtime、SDK 或客户端都不能继续写。已销毁的 Session key 不得从 migration/rollback backup 恢复。
+
+Source Capture 属于 Provenance。文件、网页/API、UserInput 和 Tool adapter 只获取原始内容与采集 metadata；Provenance 在复制成功、hash 固定、内容封存和权限校验全部完成后，才提出 immutable Source revision 事件。adapter 的路径、URL、provider ID 或“成功”返回值本身都不是可信 Source 事实。
+
+Provenance Export 也由 Provenance 独占：它把用户选择与权限固定成不可变 export plan，生成同范围的可读报告、可验证 manifest/package 和完成/失败 receipt，并提供不信任生成端的独立验证器。客户端只选择导出对象与保存位置，不能自行拼 report、manifest、digest、closure 或 signature status。Diagnostics Export 仍由 Observability 独立拥有，两种导出不能共用一个含糊的 bundle owner。
+
+恢复不使用独立数据库或可写 shadow state。Events 从 Canonical Event Ledger replay；Session 校验 checkpoint、Thread 水位和可恢复资格；Runtime 为中断的旧 Run 生成恰好一个真实终态。只有用户明确继续且 checkpoint/输入 hash/外部副作用状态都满足条件时，Runtime 才创建带 predecessor 和新 Snapshot 的 continuation Run。外部结果无法证明时记录 `outcome_unknown` 并阻止自动续跑，任何组件都不得猜测成功或失败。
 
 ## 7. Expert 与 ExpertTeam 能力系统
 
@@ -433,6 +505,10 @@ spec:
     timeoutMs: 120000
 ```
 
+Expert 是不可变、带版本和内容指纹的声明式资源。安装更新会创建新的资源版本；已经排队、正在运行和已经结束的任务继续引用原版本，不能被 Registry 中的“最新版本”重定向。`ExpertExecutionSnapshot` 固定本次实际采用的 instructions、Model、Tool、Skill、权限、预算、输出和 Evidence 要求。
+
+Expert 只配置公共 Agent Loop，不提供自定义 loop、私有 reducer 或绕过 Runtime gate 的执行入口。单 Expert 运行和 Team member 运行都把同一份 `ExpertExecutionSnapshot` 交给同一套 Run 状态机；两者的区别只在上层是否存在 TeamRun 编排。
+
 ### 7.2 ExpertTeam
 
 ExpertTeam manifest 固定团队成员、协调方式、handoff、共享记忆、失败策略和最终合成契约：
@@ -482,20 +558,212 @@ spec:
 Team Orchestrator 必须遵守：
 
 - 每个成员执行都有独立 `member_run_id`，同时属于同一个 `team_run_id`；
-- handoff 是显式事件，记录发送者、接收者、输入 Artifact/Source refs 和原因；
-- shared memory 只追加结构化 entry，每条 entry 保留写入成员与来源；
+- handoff 是显式生命周期，记录发送者、接收者、原因、不可变输入、接收、处理和确认结果；
+- team memory 只追加结构化 entry，每条 entry 保留写入成员、schema、revision、内容 hash 与 lineage；它只属于当前 `team_run_id`，不是 Thread Context，也不会自动进入下一次 Team Run；
 - 成员不能读取未在 manifest/policy 中授权的其他成员私有上下文；
 - 最终 synthesis 指向所有被采用的成员 Artifact 和 Evidence；
 - 默认 `failurePolicy: fail-team`，不静默跳过失败成员；
-- 允许部分结果时必须在 manifest/output contract 中显式声明，并在最终 Artifact 标记缺失成员和 coverage。
+- 允许部分结果时必须在 manifest/output contract 中显式声明，并在最终 Artifact 标记缺失成员、未完成任务和 coverage；
 - 每个成员拥有独立 Run 状态、事件序列、Model Context 和 Sandbox lease；共享只通过带类型的 handoff、授权的 team memory entry 或 Artifact reference 发生；
 - 第一版团队拓扑和成员类型由已签名 manifest 固定。模型不能临时发明新 Expert、递归创建团队或扩大成员权限；团队变更需要新的 Run Snapshot；
 - 成员通信是结构化 inbox event，不使用伪装成用户消息的 prompt 标签；消息接收、唤醒、处理和确认都可重放；
-- 团队默认不共享可变 Execution Workspace。确需共享输入时挂载不可变 Source/Artifact；共享写目录必须由单独 ADR 和冲突模型定义。
+- 团队默认不共享可变 Execution Workspace。确需共享输入时挂载不可变 Source/Artifact；共享写目录必须由单独 ADR 和冲突模型定义；
+- 团队总预算是所有成员 Run、全部 attempt、handoff 和 synthesis 的硬上限。并行调度前先原子预留预算，完成后按真实 usage 结算；成员预算、重复 handoff 或并行执行都不能绕过团队总上限；
+- 普通成员产物默认固定为 `intermediate`。只有 manifest 指定的 synthesizer 可以请求 Team `deliverable`，且仍须通过统一 publication gate。
+
+#### 7.2.1 Team Run 公共状态合同
+
+以下类型是公共 schema 的 Rust 类型源。`TeamRunView`、`MemberRunState`、`HandoffView` 和 `SynthesisEligibility` 都由 Canonical Event Ledger 确定性投影，不是第二份可写事实：
+
+```rust
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolvedTeamSnapshot {
+    pub team_run_id: TeamRunId,
+    pub team: ResourceRef,
+    pub topology: ResolvedTeamTopology,
+    pub members: BTreeMap<MemberId, ResolvedTeamMember>,
+    pub allowed_handoffs: Vec<ResolvedAllowedHandoff>,
+    pub team_memory: ResolvedTeamMemoryPolicy,
+    pub failure_policy: TeamFailurePolicy,
+    pub synthesizer_member_id: MemberId,
+    pub output_contract: OutputContract,
+    pub budgets: ResolvedTeamBudgets,
+    pub permission_ceiling: ResolvedPermissionSet,
+    pub snapshot_hash: Sha256Digest,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolvedTeamMember {
+    pub member_id: MemberId,
+    pub requirement: TeamMemberRequirement,
+    pub activation: TeamMemberActivation,
+    pub expert_snapshot_hash: Sha256Digest,
+    pub budgets: ResolvedRunBudgets,
+    pub permission_ceiling: ResolvedPermissionSet,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TeamMemberActivation { Active, DisabledBeforeRun }
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TeamRunState {
+    Resolving,
+    Running,
+    StopRequested,
+    Stopping,
+    SynthesisReady,
+    Synthesizing,
+    Completed,
+    Failed,
+    Cancelled,
+    Aborted,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TeamMemberRequirement { Required, Optional }
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", rename_all_fields = "camelCase")]
+pub enum TeamFailurePolicy {
+    FailTeam,
+    AllowPredeclaredIncomplete { output_contract_ref: ResourceRef },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemberRunState {
+    pub member_id: MemberId,
+    pub member_run_id: MemberRunId,
+    pub requirement: TeamMemberRequirement,
+    pub run_state: RunState,
+    pub termination_ref: Option<RunTerminationRef>,
+    pub model_context_snapshot_ref: Option<ModelContextSnapshotRef>,
+    pub sandbox_lease_ref: Option<SandboxLeaseId>,
+    pub usage: RunUsage,
+    pub unresolved_external_effect_refs: Vec<ToolCallRef>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamRunView {
+    pub team_run_id: TeamRunId,
+    pub parent_run_id: RunId,
+    pub team_snapshot_hash: Sha256Digest,
+    pub state: TeamRunState,
+    pub members: BTreeMap<MemberId, MemberRunState>,
+    pub aggregate_usage: RunUsage,
+    pub synthesis: SynthesisEligibility,
+    pub as_of_commit_position: CommitPosition,
+}
+```
+
+Team snapshot 在激活前固定 topology、required/optional members、成员是否启用、成员 Expert snapshot、成员/团队预算、权限、handoff graph、Team Memory schema、failure policy、synthesizer 和 output contract。只有 optional member 可以在激活前设为 `DisabledBeforeRun`；required member 未启用直接阻止激活。任何一项缺失、冲突或运行中扩大都会被拒绝；变更只能创建新的 Team Run Snapshot。
+
+#### 7.2.2 Handoff 与 Team Memory
+
+```rust
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "type", content = "ref", rename_all = "snake_case")]
+pub enum ImmutableTeamInputRef {
+    Source(SourceRevisionRef),
+    Evidence(EvidenceRef),
+    Artifact(ArtifactRef),
+    TeamMemory(TeamMemoryEntryRef),
+    Handoff(HandoffId),
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HandoffRecord {
+    pub handoff_id: HandoffId,
+    pub team_run_id: TeamRunId,
+    pub sender_member_id: MemberId,
+    pub receiver_member_id: MemberId,
+    pub reason_ref: PayloadRef,
+    pub input_refs: Vec<ImmutableTeamInputRef>,
+    pub contract_ref: ResourceRef,
+    pub created_event_id: EventId,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HandoffStatus {
+    Offered,
+    Accepted,
+    Processing,
+    Acknowledged,
+    Rejected,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HandoffView {
+    pub handoff: HandoffRecord,
+    pub status: HandoffStatus,
+    pub output_refs: Vec<ImmutableTeamInputRef>,
+    pub terminal_event_id: Option<EventId>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamMemoryEntry {
+    pub team_run_id: TeamRunId,
+    pub entry_id: TeamMemoryEntryId,
+    pub key: String,
+    pub revision: u64,
+    pub previous_revision_ref: Option<TeamMemoryEntryRef>,
+    pub writer_member_id: MemberId,
+    pub schema_ref: ResourceRef,
+    pub value_ref: PayloadRef,
+    pub value_hash: Sha256Digest,
+    pub lineage_node_ref: LineageNodeRef,
+    pub written_event_id: EventId,
+}
+```
+
+创建 handoff 前验证发送者、接收者、allowed graph、schema、权限和全部不可变输入引用；任何未知或未授权引用都会让整个事件批失败。`offered -> accepted -> processing -> acknowledged` 和拒绝、失败、取消分支都由事件推进并可重放；收到不等于处理完成，处理完成也必须由接收方确认。Team Memory 写入由 TeamRun reducer 校验 writer ACL、schema、previous revision 和 lineage 后按 Ledger commit order 排序；并发写入相同 key 且 previous revision 不匹配时返回明确冲突，不采用最后写入覆盖。
+
+#### 7.2.3 停止与最终汇总
+
+```rust
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SynthesisMode { Complete, PredeclaredIncomplete }
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SynthesisEligibility {
+    pub eligible: bool,
+    pub mode: Option<SynthesisMode>,
+    pub checked_at_commit_position: CommitPosition,
+    pub adopted_member_artifact_refs: Vec<ArtifactRef>,
+    pub adopted_handoff_refs: Vec<HandoffId>,
+    pub adopted_memory_entry_refs: Vec<TeamMemoryEntryRef>,
+    pub missing_required_members: Vec<MemberId>,
+    pub failed_required_members: Vec<MemberId>,
+    pub omitted_optional_members: Vec<MemberId>,
+    pub unresolved_external_effect_refs: Vec<ToolCallRef>,
+    pub incomplete_output_contract_ref: Option<ResourceRef>,
+    pub coverage_annotation_required: bool,
+}
+```
+
+`SynthesisEligibility` 每次只针对一个 Ledger commit position 计算。完整汇总要求所有 required member 成功且不存在未解决的外部影响；否则默认 `eligible: false`。只有 snapshot 预先固定 `AllowPredeclaredIncomplete` 时，required member 失败或被停止才可以进入 `PredeclaredIncomplete`，并强制记录缺失成员、未完成任务和受影响结论。任何未解决的 `outcome_unknown` 都继续阻止汇总，不能靠“不完整结果”绕过。
+
+停止团队时，TeamRun reducer 先提交 `team.stop_requested`，再向所有非终态成员提交 stop request。团队保持 `stopping`，直到每个受影响成员都有真实 `RunTermination`；成员可能分别是 cancelled、failed 或 aborted，并保留各自的 `outcome_unknown`，不能批量改写成“已取消”。停止 optional member 不伪装为成功；停止 required member 按预先固定的 failure policy 失败或进入不完整结果检查。
+
+synthesizer 开始前固定被采用的成员 Artifact、handoff、Team Memory 和缺失/失败成员清单。最终合成创建新的 Artifact revision；publication validation 必须证明产物覆盖所有实际采用的输入，并把失败或省略的 required member 保留在 Trace、Provenance 和用户可见的 coverage 说明中。成员 intermediate Artifact 不得原地改成 published deliverable。要求交付物的 Team 只有在 `team.synthesis.completed -> artifact.validated -> artifact.published` 成功后才能提交 `team.completed`；任一步拒绝或失败都保留已完成的成员事实并以明确 Team 失败结束。
 
 ### 7.3 Run Snapshot
 
-每次 Run 开始时解析出不可变快照：
+每次 Run 激活前解析出不可变执行快照：
 
 ```rust
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -503,17 +771,29 @@ Team Orchestrator 必须遵守：
 pub struct RunSnapshot {
     pub run_id: RunId,
     pub thread_id: ThreadId,
+    pub plan_ref: RunPlanRef,
+    pub input_message_revision: MessageRevisionRef,
+    pub predecessor_run_id: Option<RunId>,
+    pub context_anchor_commit_position: CommitPosition,
     pub base_agent_policy: ResolvedPolicyResource,
-    pub prompt_assembly_hash: Sha256Digest,
+    pub resolved_instruction_hash: Sha256Digest,
     pub entrypoint: Entrypoint,
     pub primary: ExpertExecutionSnapshot,
     pub team: Option<ResolvedTeamSnapshot>,
     pub member_snapshots: BTreeMap<MemberId, ExpertExecutionSnapshot>,
     pub thread_context: ThreadContextSnapshot,
     pub voice: Option<ResolvedVoiceSnapshot>,
+    pub settings: ResolvedRunSettings,
+    pub budgets: ResolvedRunBudgets,
+    pub retry_policy: ResolvedRetryPolicy,
+    pub evidence_policy: ResolvedEvidencePolicy,
+    pub permission_ceiling: ResolvedPermissionSet,
+    pub commercial_authorizations: Vec<ResolvedCommercialAuthorization>,
     pub capability_groups: Vec<ResolvedCapabilityGroup>,
     pub interceptors: Vec<ResolvedInterceptor>,
     pub resource_lock: BTreeMap<ResourceRef, Sha256Digest>,
+    pub created_at: Timestamp,
+    pub snapshot_hash: Sha256Digest,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -541,14 +821,266 @@ pub struct ExpertExecutionSnapshot {
 }
 ```
 
-`resourceLock` 固定所有能力的精确版本与内容 hash。Registry 在 Run 中途更新只影响下一次 Run。`voice` 固定本次 Run 可使用的 STT、TTS、voice、brief policy 与 retention contract；UI 开关只激活或停用已经解析的 `voice-interaction` Capability Group。`capabilityGroups` 只是快照内已授权能力的命名子集；运行时可以激活或停用子集，但不能借此解析新 Tool、Skill、Model、Expert、Voice Provider 或网络/文件权限。任何能力扩张都必须结束当前 Run，重新解析并生成新的 `RunSnapshot`。
+设置不是一组会被客户端随时覆盖的全局变量，而是有来源、有版本的输入。机器上的通用设置使用 `Profile` scope，工作区设置使用 `Workspace` scope，单次任务设置只属于对应 `QueuedRunPlan`；三者不得互相冒充。公共合同至少包含：
+
+```rust
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingRevision {
+    pub setting_key: SettingKey,
+    pub scope: SettingScope,
+    pub revision: u64,
+    pub value_ref: PayloadRef,
+    pub previous_revision_ref: Option<SettingRevisionRef>,
+    pub created_by_event_id: EventId,
+    pub revision_hash: Sha256Digest,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SettingScope {
+    Profile(ProfileId),
+    Workspace(WorkspaceId),
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SettingSource {
+    RuntimeRequirement,
+    ExpertRequirement,
+    RunRequest,
+    Workspace,
+    Profile,
+    ExpertRecommendation,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolvedSettingValue {
+    pub setting_key: SettingKey,
+    pub value_ref: PayloadRef,
+    pub source: SettingSource,
+    pub source_revision_ref: Option<SettingRevisionRef>,
+    pub value_hash: Sha256Digest,
+    pub overridden_revision_refs: Vec<SettingRevisionRef>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolvedSettingConflict {
+    pub setting_key: SettingKey,
+    pub rejected_source: SettingSource,
+    pub rejected_revision_ref: Option<SettingRevisionRef>,
+    pub requirement_ref: ResourceRef,
+    pub stable_reason_code: ErrorCode,
+    pub blocking: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolvedRunSettings {
+    pub values: BTreeMap<SettingKey, ResolvedSettingValue>,
+    pub conflicts: Vec<ResolvedSettingConflict>,
+    pub profile_head_sequence: u64,
+    pub workspace_head_sequence: u64,
+    pub resolution_policy_ref: ResolvedPolicyResource,
+    pub settings_hash: Sha256Digest,
+}
+```
+
+`SettingRevision` 写入时必须检查 expected revision；并发写冲突返回当前 revision，不覆盖已提交值。设置解析严格按 Runtime/Expert 必要条件、单次任务、Workspace、Profile 通用设置、Expert 建议的顺序执行。解析结果列出最终值、来源、被覆盖版本和冲突；任何 `blocking: true` 都阻止 `run.snapshot.resolved`。成功激活的 Run 把完整 `ResolvedRunSettings` 和 `settings_hash` 写入不可变快照，之后的 Profile/Workspace revision 只影响新 Run，不改写 active、queued 已固定部分或历史 Run。
+
+`RunSnapshot` 由 Capability Resolver、设置解析器、Policy、Context 和商业授权边界分别返回 typed resolution，再由 Thread reducer 在同一 transaction 写入 snapshot payload、hash 和 `run.snapshot.resolved`。任何版本、签名、依赖、设置、权限、预算、Evidence、Voice、Context lineage 或授权冲突都阻止激活，不能先启动再补快照。
+
+`resourceLock` 固定所有能力的精确版本与内容 hash。Registry 在 Run 中途更新只影响下一次 Run。`voice` 固定本次 Run 可使用的 STT、TTS、voice、brief policy 与 retention contract；UI 开关只激活或停用已经解析的 `voice-interaction` Capability Group。`capabilityGroups` 只是快照内已授权能力的命名子集；运行时可以激活或停用子集，但不能借此解析新 Tool、Skill、Model、Expert、Voice Provider 或网络/文件权限。商业授权在 queued plan 创建时预检，并在激活 transaction 前重新验证有效期；过期时保持 blocked/failed，不静默换公共能力。
+
+`settings` 按 Base/Expert 必要条件不可覆盖、单次任务、Workspace、通用设置、Expert 建议的已确认优先级解析；`permission_ceiling` 是本 Run 可批准动作的最大集合，HITL 只能在其中批准具体 call，不能扩大它。`budgets` 与 `retry_policy` 在 Run 中不可修改。任何能力扩张、加预算、换 provider 或采用新权限都必须终止/保留当前 Run，再创建带新 snapshot 的 Run。
+
+#### 7.3.1 Queued Run Plan
+
+同一 Thread 有 active Run 时，默认排队会立即创建带稳定 `run_id` 的 `QueuedRunPlan`，但不调用 Model、Tool、Sandbox 或外部服务：
+
+```rust
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueuedRunPlan {
+    pub run_id: RunId,
+    pub thread_id: ThreadId,
+    pub plan_revision: u64,
+    pub input_message_revision: MessageRevisionRef,
+    pub predecessor_run_id: RunId,
+    pub requested_settings: RequestedRunSettings,
+    pub requested_entrypoint: Entrypoint,
+    pub planned_resource_lock: BTreeMap<ResourceRef, Sha256Digest>,
+    pub requested_permission_ceiling: RequestedPermissionSet,
+    pub budgets: RequestedRunBudgets,
+    pub context_anchor: QueuedContextAnchor,
+    pub plan_hash: Sha256Digest,
+}
+```
+
+plan 在入队时固定输入 revision、Expert/Team、Model/Tool/Skill/Voice 版本、权限上限、预算和前置 Run。`context_anchor` 固定为“前置 Run 达到确定终态后的 commit position”；轮到执行时才把该水位可见的 Message 与 Thread Context revision 锁进最终 `RunSnapshot`，因此 queued Run 能看到前置任务的已提交结果，但看不到之后无因果关系的输入。
+
+`RunPlanRef` 是所有 Run 的通用创建依据：立即启动、排队和 continuation 分别引用自己的不可变 plan revision；`QueuedRunPlan` 是其中带前置 Run 和延后 Context 水位的一种。这样立即启动或崩溃后新建的 continuation Run 不需要伪造“曾经排队”。
+
+修改 queued message、设置、预算或权限会创建新 `plan_revision` 和 hash；旧 revision 留在事件历史但不能激活。取消只终止 queued Run，不影响 active Run。前置 Run 处于 `outcome_unknown`、snapshot 依赖失效、授权过期或最终 Context lineage 不完整时 queued Run 保持明确 blocked/failed；用户必须修复或创建新 plan，Runtime 禁止替换版本或扩大权限。
 
 ### 7.4 公共与私有能力包
 
-- 公共包与私有包使用相同 manifest、schema、签名和执行接口。
-- `source` metadata 记录包来源、版本、publisher 和内容 hash。
-- 私有 registry 认证由 Desktop 或独立 package client 处理，Runtime 只接收已解析、已授权的 package reference。
-- 缺失 package、版本冲突、签名失败或权限不足必须阻止 Run 创建。
+公共与私有包使用相同 manifest、schema、签名、解析和执行接口。商店、价格和下载权限不同，不会创造第二种能力身份或执行通道。
+
+`capabilities` 是所有能力种类共用的唯一 package/registry 逻辑 owner，负责通用 manifest、hash、安装、确定性依赖解析、版本锁定、publisher trust、更新和撤销。Expert、ExpertTeam、Skill、Tool 和 provider 组件只能消费它返回的 exact package graph，再检查并编译本类型专属声明；它们不能各自建立 registry、版本解析、信任或更新实现。`capabilities` 不解释各类型的业务声明、不执行 Agent Loop/Tool，也不直接写数据库：它返回 typed proposal，由 Workspace/Runtime 领域 owner 通过 Events/Storage 边界提交。这个逻辑 owner 在 Phase 0 仍位于现有四个 crate 的内部边界，不授权创建空 crate。
+
+#### 7.4.1 不可变包身份与内容清单
+
+```rust
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "camelCase")]
+pub struct PackageId {
+    pub kind: CapabilityPackageKind,
+    pub publisher_id: PublisherId,
+    pub name: PackageName,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExactPackageRef {
+    pub package_id: PackageId,
+    pub version: Version,
+    pub manifest_digest: Sha256Digest,
+    pub content_digest: Sha256Digest,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackageManifest {
+    pub api_version: String,
+    pub package_id: PackageId,
+    pub version: Version,
+    pub compatibility: RuntimeCompatibility,
+    pub dependencies: Vec<PackageDependency>,
+    pub entries: Vec<PackageEntry>,
+    pub declared_permissions: DeclaredPermissionSet,
+    pub public_contract_digest: Sha256Digest,
+    pub content_digest: Sha256Digest,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackageEntry {
+    pub path: PackagePath,
+    pub media_type: String,
+    pub byte_length: u64,
+    pub digest: Sha256Digest,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SignedPackageEnvelope {
+    pub manifest: PackageManifest,
+    pub manifest_digest: Sha256Digest,
+    pub publisher_signature: Option<PublisherSignature>,
+}
+```
+
+manifest 使用 RFC 8785 canonical JSON 计算 SHA-256，entry 按规范化相对路径排序；`content_digest` 覆盖完整 entry path、长度、media type 和 digest。拒绝重复路径、绝对路径、`..`、大小写/Unicode 规范化后冲突、symlink、hard link、特殊文件、未列出内容、解包超限和校验中变化的内容。相同 `PackageId + version` 只能对应一个 manifest/content digest；任何来源出现不同内容都视为冲突或篡改并硬失败，不能按 registry 优先级选择一个继续。
+
+#### 7.4.2 确定性依赖解析与锁定
+
+```rust
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolvedPackageGraph {
+    pub root_refs: Vec<ExactPackageRef>,
+    pub packages: BTreeMap<PackageId, LockedPackage>,
+    pub resolution_policy_hash: Sha256Digest,
+    pub graph_hash: Sha256Digest,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LockedPackage {
+    pub exact_ref: ExactPackageRef,
+    pub source_ref: PackageSourceRef,
+    pub dependency_refs: Vec<ExactPackageRef>,
+    pub trust_state: PackageTrustState,
+    pub revocation_ref: Option<PackageRevocationRef>,
+}
+```
+
+resolver 输入必须写明 `PackageId` 和版本范围，不能只凭显示名称猜发布者。它先过滤签名/信任、撤销、Runtime/API、平台和权限不兼容候选，再为每个 `PackageId` 选择满足全部约束的最高稳定 SemVer；预发布版本只有在根请求或依赖范围明确允许时参与。同一个 graph 中每个 `PackageId` 恰好一个 exact version，不允许同一任务加载两份版本；不同 Run 可以通过各自 lock 并存不同版本。
+
+完整依赖图在 Run Snapshot 激活前解析。缺失、循环、约束冲突、同版本异内容、hash 不符或来源无权时返回带依赖路径的 typed failure，不使用较近版本、不删除可选步骤，也不在 Run 中下载、安装或重新解析。lock 按 canonical `PackageId` 排序并进入 `RunSnapshot.resourceLock`；相同 registry snapshot、roots 和 resolution policy 必须产生相同 graph hash。
+
+#### 7.4.3 签名与信任状态
+
+```rust
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PackageTrustState {
+    TrustedSigned,
+    ValidUntrustedPublisher,
+    UnsignedDevelopment,
+    Invalid,
+}
+```
+
+publisher 使用 Ed25519 对 `manifest_digest` 签名；发布者 key ID 和证书/委托链不进入 manifest identity，但进入签名 envelope 和安装记录。有效签名只证明内容由对应私钥签出，不自动证明发布者可信。正常模式只激活已由官方 registry 委托或用户/组织 trust store 明确信任的签名；`ValidUntrustedPublisher` 必须先完成独立的信任操作，不能把一次安装确认偷换成永久信任。签名、canonical JSON 和 digest 验证使用经过审查并固定版本的 Rust 实现，不自行编写密码算法、TUF 状态机或 JSON canonicalizer。
+
+开发模式只允许用户逐次确认真正没有签名的本地包，并持续记录 `UnsignedDevelopment`。签名存在但格式错误、key 不匹配、digest 不符、算法不允许或签名无效时始终是 `Invalid`，即使开发模式开启也拒绝；不能删除坏签名后按未签名包处理。信任记录按 publisher key、允许的 package namespace、来源和有效期限定，变更生成 Workspace 事件，不改写旧 Run 的 trust snapshot。
+
+#### 7.4.4 Registry、更新与原子安装
+
+Registry 更新元数据采用 TUF：客户端 pin root trust，验证 root、timestamp、snapshot、targets/delegation 的 threshold signature、版本、hash、长度和 expiry，拒绝 rollback、freeze、mix-and-match 和未知 delegation。TUF 证明 registry 提供的目标与元数据一致；package publisher signature 与本地 publisher trust 仍单独验证，不能互相代替。其他 Registry 使用自己的已配置 root，不得冒充官方审核来源。
+
+下载内容先进入不可执行 staging，完成 TUF target、canonical manifest、publisher signature/trust、entry、dependency、compatibility、permission 和 malware/policy checks 后，才在一个 Workspace transaction 写入 content-addressed payload refs、registry index 和 `package.install.completed`/`package.update.activated`。检查或 commit 前后失败只产生 typed failure 并清理 staging；旧安装和当前 selection 指针保持不变，不留下半安装版本。
+
+默认只检查并提醒更新。自动更新必须同时满足：用户为该能力开启、候选是兼容 patch、publisher/package identity 不变、有效权限不扩大、依赖边界不改变、Tool effect class/Sandbox/network/credential 要求不增强、output/Evidence/Provenance contract 不降低或改变。SemVer 标签本身不构成安全证明；比较任一项不确定或不同都转为用户确认。新版本只供之后创建的新 Run 使用，active/queued/finalized Run 的 exact ref 和 lock 不变。
+
+#### 7.4.5 撤销与历史
+
+`PackageRevocationRecord` 是只追加的 exact package 记录，包含 reason code、安全公告引用、registry metadata version、签发时间、签发者和签名 digest。只有 package publisher key，或安装时已获信任且对该 package namespace 拥有 TUF delegation 的 Registry，才能签发可接受的撤销；其他 Registry 的同名记录无权造成撤销。本机接受有效撤销后永久保留其最高 metadata version 和 exact ref；离线、系统时间回拨、切换 Registry 或用户确认不能删除已知撤销，也不能再次激活该版本。新 metadata 只能追加替代说明，不能让同一 exact package 恢复为从未撤销。
+
+Run Snapshot 激活 transaction 必须重新检查本机已知撤销水位。撤销在 active Run 中到达时记录状态和通知，但不远程改写、替换或伪造该 Run 的能力版本与终止；所有后续 Run 立即阻止。历史 Run 保留 exact ref、原 trust/auth snapshot、撤销何时被本机获知及原因；撤销不删除或改写旧结果。
+
+#### 7.4.6 商业授权证明
+
+```rust
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommercialAuthorizationProof {
+    pub authorization_id: AuthorizationId,
+    pub issuer_id: AuthorizationIssuerId,
+    pub subject_ref: OpaqueCommercialSubjectRef,
+    pub package_refs: Vec<ExactPackageRef>,
+    pub online_checked_at: Timestamp,
+    pub valid_from: Timestamp,
+    pub offline_until: Timestamp,
+    pub issuer_key_id: KeyId,
+    pub signature: AuthorizationSignature,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolvedCommercialAuthorization {
+    pub authorization_id: AuthorizationId,
+    pub issuer_id: AuthorizationIssuerId,
+    pub subject_hash: Sha256Digest,
+    pub package_refs: Vec<ExactPackageRef>,
+    pub online_checked_at: Timestamp,
+    pub valid_from: Timestamp,
+    pub offline_until: Timestamp,
+    pub proof_digest: Sha256Digest,
+}
+```
+
+Desktop entitlement client 或独立 package client 负责登录、购买、在线 entitlement 查询和 private registry credential；这些内容不进入公共 Runtime。客户端把最小、签名的 authorization proof 交给 Capability Resolver。公共 Runtime 只在解析边界验证 issuer trust、签名、exact package refs、时间范围和 canonical proof digest，随后丢弃完整 proof，把不含签名和可用 bearer 内容的 `ResolvedCommercialAuthorization` 固定进 Run Snapshot；这属于能力准入证明校验，不调用账户/支付/商店服务，也不让 authorization 改变 Agent Loop、Tool result、Provenance 或 Base Policy。离线 proof 原文由私有客户端保存在平台安全存储中，每次新 Run 需要时重新提供。
+
+商业 proof 成功在线检查后 `offline_until` 固定为最多 30 天。激活时过期、package hash 不匹配、签名无效或 issuer 未信任会阻止使用对应商业能力的新 Run；active Run 中到期不终止、不换包，其 snapshot 保持有效到该 Run 真实结束。跨设备只导出 exact refs 和 proof 状态，不导出 proof、credential、license token 或无权再分发内容，目标设备重新授权。
+
+- `source` metadata 记录包来源、版本、publisher、manifest/content hash、trust 和 revocation state。
+- 私有 registry 认证由 Desktop 或独立 package client 处理，Runtime 只接收已解析的 package 与最小授权证明。
+- 缺失 package、版本冲突、签名/信任失败、撤销或权限不足必须阻止 Run 创建。
 - 不允许把私有工具伪装成同名公共工具覆盖执行。
 
 闭源 ExpertTeam 的“闭源”表示源码、manifest source、成员指令、私有依赖和 evals 不进入公共仓库，并按商业许可分发。团队包一旦完整下发到用户本机，就不能承诺对本机管理员实现绝对机密；代码混淆或加密只能提高提取成本。若某个团队的核心知识产权必须对终端用户保密，应通过单独 ADR 设计远程 team execution service，而不是假装本地包不可读取。该远程方案不属于当前 local-first 第一版。
@@ -608,10 +1140,17 @@ pub struct Observation {
     pub evidence: Vec<EvidenceFragment>,
     pub captured_at: Timestamp,
     pub content_hash: Sha256Digest,
+    pub content_code_point_length: Option<u64>,
 }
 ```
 
 Tool 内部接口返回 `Result<ToolResult<TDetails>, ToolFailure>`；失败分支不能携带可被误当成成功的 content。wire protocol 将 `ToolFailure` 编码为显式 tagged failure。禁止返回伪造空结果、过期缓存或正常文案掩盖失败。
+
+内置 Tool、LLM 和其他 provider 可以作为经过审查的公开 Rust 实现编译进 Arcwise。第三方或商业包中的可执行代码只能通过版本化 WIT/WASI 组件或显式独立进程协议运行，不能以 Rust/C/C++ 动态库加载进 Runtime，也不能取得 reducer、SQLite writer、credential store 或任意宿主文件句柄。WIT/WASI component host 和独立扩展进程都运行在 Runtime 权威进程之外，并由 `SandboxProvider` 创建受限 worker；component import/linker 只提供 Snapshot 已解析并在当前调用获准的 typed handles。独立进程协议只是通信边界，不自动授予宿主权限；无法落实声明的文件、网络和资源限制时不得启动。
+
+Skill 是带版本和 hash 的说明/资源包，本身没有代码执行权。Runtime 只把经过 hash 校验的 instructions/resources 编译为 Model Context segment；包内脚本、安装命令、hook、宏或“初始化步骤”都不能在 Skill 加载时执行。需要动作时 Skill 只能请求 Run Snapshot 中已经解析的 Tool，Tool 仍独立经过参数、权限、Sandbox、Trace 和结果校验。
+
+扩展运行位置不能改变 Tool 合同：参数、权限、Sandbox、结果 schema、Trace、Source/Evidence 和失败规则都由 Runtime 在边界外再次检查。扩展崩溃、超时、协议错误或返回未知引用时明确失败，不能切换到进程内实现或用缓存结果冒充成功。
 
 ### 8.2 Skill
 
@@ -642,7 +1181,7 @@ Provider adapter 统一产出：
 - 原始响应的受控 hash 或加密 blob reference；
 - `model_call_id`，作为生成内容的 origin。
 
-重试是显式 policy。每个 attempt 都必须进入 Trace Ledger，不能用最终成功覆盖前序失败。
+重试是 `RunSnapshot.retry_policy` 中的显式有限规则。每个 attempt 都必须进入 Trace/Ledger，不能用最终成功覆盖前序失败；具体安全条件见 9.2.2。
 
 ### 8.4 Sandbox 与工作区
 
@@ -676,32 +1215,46 @@ pub enum IsolationKind { StrongVm }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SandboxExecutionRecord {
-    pub sandbox_id: SandboxId,
+    pub sandbox_lease_id: SandboxLeaseId,
+    pub parent_sandbox_lease_id: Option<SandboxLeaseId>,
     pub run_id: RunId,
+    pub member_run_id: Option<MemberRunId>,
     pub tool_call_id: ToolCallId,
+    pub tool_attempt_id: ToolAttemptId,
     pub provider_ref: ResourceRef,
     pub profile_hash: Sha256Digest,
     pub image_digest: Sha256Digest,
     pub input_mount_hashes: Vec<Sha256Digest>,
+    pub workspace_before_hash: Sha256Digest,
+    pub workspace_after_hash: Sha256Digest,
     pub exit_code: Option<i32>,
     pub violation_refs: Vec<ViolationId>,
     pub output_candidate_refs: Vec<ArtifactCandidateId>,
 }
 ```
 
-当前 Apple Silicon / macOS 26+ 的首个 `strong-vm` provider 使用 Apple Containerization。Rust `arcwise-sandboxd` 负责 profile 校验、生命周期、资源审计、网络 broker 和 Artifact importer；窄 Swift `apple-container-bridge` 只调用官方 API 创建 VM、执行进程和回传原始事件。依赖与桥协议 pin 精确版本，避免上游 API 变化渗入 Runtime contract。`trusted_host` 是独立执行目标而不是 Sandbox Profile，只用于用户明确授权、必须调用 macOS 原生能力的 Tool；UI 必须标明权限范围并逐次或按项目授权。
+当前 Apple Silicon / macOS 26+ 的首个 `strong-vm` provider 使用 Apple Containerization。Rust `arcwise-sandboxd` 负责已验证 profile 的物理实施、生命周期、资源审计、网络 broker、workspace 清理和 Artifact candidate capture；公共 Artifacts 组件负责之后的导入、封存和生命周期。窄 Swift `apple-container-bridge` 只调用官方 API 创建 VM、执行进程和回传原始事件。依赖与桥协议 pin 精确版本，避免上游 API 变化渗入 Runtime contract。
+
+`TrustedHost` 只是在公开协议中为未来保留的独立执行类型，不是 Sandbox Profile。第一版所有客户端、Capability Resolver 和 Base Policy 都拒绝创建、解析或批准它，并返回稳定的 capability-not-activated 错误；产品不显示隐藏或高风险开关。任何命令或任意程序只能使用满足要求的 `Sandbox`，provider 不可用或限制无法完整落实时硬失败。受控文件读写、网页/API 请求等内置 Tool 可以由 Runtime 执行精确操作，但这不授予任意程序宿主执行权。未来启用 `TrustedHost` 必须另写 ADR、威胁模型和 required E2E，不能只打开 enum 分支。
+
+每个普通 Run 最多有一个独立主 `SandboxLease`，在第一次需要隔离的 Tool call 时延迟创建；ExpertTeam 中每个 Member Run 同样各自延迟创建自己的 lease，不共享可变工作目录。相同 Run 的多次 Tool call 可以按事件顺序复用 `/arcwise/work`，以支持编译、测试和逐步生成文件。会修改共享工作目录的调用必须由 lease supervisor 串行执行；需要并行时从同一只读输入水位创建显式 child lease。child 不能把可变目录合回主 lease，只能提交已导入、hash 可验证的 Source/Artifact candidate，由后续明确 ToolCall 采用；禁止无锁并发写同一目录或按文件时间猜测合并结果。
 
 Sandbox workspace 固定为：
 
 - `/arcwise/in`：按 Source/Artifact hash 挂载的只读输入，不直接挂载用户主目录；
-- `/arcwise/work`：本次 Tool call 的临时 copy-on-write 工作区，结束后不可作为持久数据引用；
-- `/arcwise/out`：唯一允许导入产物的 staging 目录；Sandbox 不能直接写 Artifact Store 或用户选定的导出目录；
-- network 默认 deny；allowlist 流量经过 host broker，记录目标、结果和流量摘要，credential 由 broker 注入单次请求，不进入 guest 文件系统；
+- `/arcwise/work`：当前 Sandbox lease 的临时 copy-on-write 工作区，可被同一 Run 的后续 Tool call 复用，但本身不是 Source、Artifact 或恢复依据；
+- `/arcwise/out/<tool-call-id>`：当前 Tool call 唯一允许导入产物的 staging 目录；Sandbox 不能直接写 Artifact Store、用户项目或用户选定的导出目录；
+- network 默认 deny；允许时只开放 Snapshot 和本次确认中列出的 scheme、host、port 与操作类别，全部流量经过 host broker；
+- credential 由 broker 按单次请求注入网络请求或专用 provider call，不进入 guest 文件、环境变量、命令行、stdout/stderr 或网络诊断；无法由 broker 安全表达的认证方式在第一版明确不支持；
 - CPU、内存、运行时间、进程数、输出字节数必须有硬限制；超限产生 typed failure 和 `sandbox.violation`；
-- output importer 拒绝越界路径、symlink、hard link、device、socket、未声明文件、hash 变化和超限内容；接受的普通文件按实际字节计算 hash、识别媒体类型并生成 `ArtifactCandidate`；
+- output importer 拒绝越界路径、symlink、hard link、device、socket、未声明文件、hash 变化和超限内容；接受的普通文件以 no-follow 方式读取并复制进加密 content-addressed payload store，复制后重新核对字节数与 hash，再生成不可变 `ArtifactCandidate`；staged path 只用于诊断，不是候选内容身份；
 - Sandbox 销毁前必须完成 execution record、stdout/stderr hash、候选清单和退出状态提交；销毁失败可记录清理告警，但不能把执行结果伪装成未发生。
 
 Sandbox 内程序只能建议 candidate 的名称、媒体类型和 intended role。`role: deliverable` 只能由 Runtime Orchestrator 根据 Expert/Team output contract 授予，Tool 或 guest 进程无权自行宣布“最终产物”。
+
+隔离程序要修改用户项目时，只能输出带 base file hash、目标相对路径和修改内容的候选变更。Runtime 先拒绝越界路径和链接攻击，再检查工作区授权、目标当前 hash、用户确认范围和 provenance；随后由内置文件操作原子写回，并记录每个实际写入、失败及外部副作用状态。目标自输入快照后已变化时产生冲突，不覆盖用户新内容。写回结果是新的 Source/File snapshot 和事件，不把 `/arcwise/work` 直接暴露给宿主目录。
+
+Run 正常结束、失败、取消或 Runtime 崩溃后，旧 lease 都不能被 continuation Run 重新附着。supervisor 完成或在恢复扫描中补写销毁结果；新 continuation Run 创建新 lease，只能重新挂载旧 Run 已经封存、hash 可验证且明确列入 `ContinuationRef` 的 Source、Artifact 或 workspace checkpoint。未封存的 `/arcwise/work` 状态丢失时必须明确显示，不能把残留 VM/目录当成可靠检查点。
 
 ### 8.5 Capability Group
 
@@ -771,7 +1324,7 @@ pub trait TextToSpeechProvider {
 
 ### 9.1 Canonical Event Ledger
 
-Runtime 的权威历史是一条按 Thread 分区、追加写且带 sequence/hash chain 的 `EventEnvelope` 序列。Message、Run 状态、Team 状态、Trace DAG、Artifact 状态和客户端视图都是由相应 reducer fold 得到的投影，不允许作为第二份权威状态独立写入。
+Runtime 的权威历史是一条按 Profile、Workspace、Session 或 Thread 范围分区、追加写且带 sequence/hash chain 的 `EventEnvelope` 序列。Message、Run 状态、Team 状态、Trace DAG、Artifact 状态和客户端视图都是由相应 reducer fold 得到的投影，不允许作为第二份权威状态独立写入。
 
 ```rust
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -779,29 +1332,76 @@ Runtime 的权威历史是一条按 Thread 分区、追加写且带 sequence/has
 pub struct EventEnvelope {
     pub event_id: EventId,
     pub commit_position: CommitPosition,
-    pub thread_id: ThreadId,
+    pub scope: EventScope,
     pub run_id: Option<RunId>,
     pub turn_id: Option<TurnId>,
-    pub sequence: u64,
+    pub scope_sequence: u64,
     pub causation_command_id: Option<CommandId>,
+    pub payload_refs: Vec<PayloadRef>,
     pub event: DomainEvent,
     pub occurred_at: Timestamp,
     pub previous_hash: Option<Sha256Digest>,
     pub event_hash: Sha256Digest,
 }
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EventScope {
+    Profile(ProfileId),
+    Workspace(WorkspaceId),
+    Session(SessionId),
+    Thread(ThreadId),
+}
 ```
 
-`commit_position` 是本地 Ledger 中跨 Thread 全局单调递增的持久位置，用于客户端 ACK/replay、工作区摘要水位和 projection lag；`sequence` 是当前 Thread 内顺序，代码和文档中称为 `thread_sequence`；transient 流通知使用独立 `stream_sequence`。三者不得混用。命令产生的事件记录 `causation_command_id`，`event_hash` 覆盖除自身以外的 canonical envelope，包括已提交的 `commit_position`。
+`EventScope` 是带类型的 `Profile | Workspace | Session | Thread` 引用。Profile 只保存这台机器上的版本化通用设置，不代表云账户，也不进入 Session 导出；Workspace 设置和能力安装进入 Workspace scope，Session 生命周期、永久删除和客户端操作权进入 Session scope，Message、Run、Tool、Artifact、Voice 和 Thread Context 进入 Thread scope。`scope_sequence` 只在相同 scope 内单调递增；Thread scope 的该字段在代码中可以使用 `thread_sequence` 类型别名。`commit_position` 是本地 Ledger 中跨所有 scope 全局单调递增的持久位置，用于客户端 ACK/replay、工作区摘要水位和 projection lag；transient 流通知使用独立 `stream_sequence`。四者不得混用。
 
-模型和 Tool 的流式内容统一使用 `start -> delta* -> end` 生命周期。`delta` 只用于 provisional projection；只有合法的 `end` 能关闭流。完整 Message 必须能够仅从事件 fold 重建，断线客户端用 sequence 续传，不要求 Runtime 重放模型请求。重复 ID、sequence gap、hash chain 断裂、`delta` 无 start、重复 end 或 end 后 delta 都是协议错误。
+命令产生的事件记录 `causation_command_id`，`event_hash` 覆盖除自身以外的 canonical envelope，包括已提交的 `commit_position`、scope 和 `payload_refs`；`previous_hash` 指向同一 scope 的前一持久事件。任何 scope/ID 组合不合法、scope sequence gap 或 hash chain 断裂都是硬错误。
+
+模型和 Tool 的流式内容统一使用 `start -> delta* -> end` 生命周期。`delta` 只用于 provisional projection；只有合法的 `end` 能关闭流。未删除的完整 Message 必须能够从合法事件 fold 和事件引用的已校验 payload 重建，断线客户端用 scope sequence 续传，不要求 Runtime 重放模型请求。已永久删除的 payload 只能重建为带删除记录的 tombstone，不能伪造原文。重复 ID、sequence gap、hash chain 断裂、`delta` 无 start、重复 end 或 end 后 delta 都是协议错误。
 
 用户在 Composer、消息、Source、Artifact、文件选择器和 Voice UI 中产生的领域行为也是 Ledger 事实。客户端提交版本化 `UserActionIntent`，Runtime 校验 actor、目标、revision、range、权限和内容 hash 后生成 `user.action.recorded`；客户端不得直接写事件。至少记录发送、编辑、更正、粘贴、拖放、选择文件、添加/移除引用、引用消息或 Source/Artifact 范围、切换输入方式、取消和确认。事件包含 `action_id`、actor、client instance、action kind、发生时间、目标 refs、前后 revision/hash、因果 command，以及适用的 `thread_id`、`run_id`、`turn_id` 和 `message_id`。
 
-这里的“记录用户行为”指会改变领域状态、输入含义、权限决策或可追溯结果的语义动作，不是无边界遥测。默认不保存逐键 keystroke、鼠标轨迹、未提交草稿正文或剪贴板中未被采用的内容；诊断 telemetry 与 Canonical Event Ledger 分域，不能成为 Session 真相。若产品未来需要草稿历史，必须另行定义显式启用、retention、加密和删除协议，不能偷偷复用行为事件。
+这里的“记录用户行为”指会改变领域状态、输入含义、权限决策或可追溯结果的语义动作，不是无边界遥测。默认不保存逐键 keystroke、鼠标轨迹、草稿修改历史或剪贴板中未被采用的内容；诊断 telemetry 与 Canonical Event Ledger 分域，不能成为 Session 真相。草稿恢复默认关闭；用户明确开启后，客户端可以为崩溃恢复加密保存当前未发送草稿，但它属于本地 presentation state，不进入 Ledger、搜索、诊断、Model Context、Thread Context 或 Provenance。草稿发送、明确丢弃或 Session 永久删除后必须清除；未来若需要跨设备草稿历史，必须另行确认同步、retention、加密和删除协议，不能偷偷复用行为事件。
 
-可持久化内容块只包含用户可见文本、简洁 rationale、Tool call/result、Source/Evidence/Artifact 引用、状态和结构化数据。Arcwise 不定义、不请求、不保存模型私有 chain-of-thought；provider 返回的隐藏 reasoning 不进入公开事件或 Source body。
+可持久化内容块只包含用户可见文本、简洁 rationale、Tool call/result、Source/Evidence/Artifact 引用、状态和结构化数据。用户正文不内嵌到不可修改的 event row；事件通过 `PayloadRef` 引用受保护内容。Arcwise 不定义、不请求、不保存模型私有 chain-of-thought；provider 返回的隐藏 reasoning 不进入公开事件或 Source body。
 
-投影 checkpoint 只用于加速启动，必须记录覆盖的最后 sequence、reducer version 和 state hash。checkpoint 校验失败时从 Event Ledger 重建；Event Ledger 损坏时明确失败，不能拿旧 projection 假装成功。
+投影 checkpoint 只用于加速启动，必须记录覆盖的最后 `commit_position`、各 scope sequence、reducer version 和 state hash。checkpoint 校验失败时从 Event Ledger 重建；Event Ledger 损坏时明确失败，不能拿旧 projection 假装成功。
+
+#### 9.1.1 Payload 与事件分离
+
+消息正文、Source body、Thread Context value、Tool 大结果、provider response、Artifact 文件、语音正文和媒体使用不可变 `PayloadRef`。Ledger 和普通诊断只保存 ID、owner Session、媒体类型、字节数、内容 hash、selector 和加密 payload reference；title、locator、摘要等可能泄露用户内容的字段同样进入受保护 payload，而不是以明文复制到 Ledger。
+
+- 每个 payload 有一个明确的 owner Session、独立数据密钥和内容 hash；数据密钥由该 Session 的 deletion key 包装；
+- content-addressed address 绑定 owner 与 hash，禁止跨 Session 的隐式明文去重；
+- 跨 Session 使用只创建授权引用，不取得第二份所有权。owner Session 被永久删除后，其他 Session 只能得到“来源已删除”的 opaque node；
+- 用户在删除前显式把内容导入另一个 Session 时，创建新的 payload、owner、密钥和 lineage edge，不靠共享可删除密钥冒充独立副本；
+- payload 解密失败、owner/hash 不匹配或 ref 未授权时，读取、模型调用和发布校验硬失败。
+
+#### 9.1.2 命令、事件与文件原子提交
+
+每条改变领域状态的命令使用以下顺序：
+
+1. 校验 command ID、idempotency key、actor、control lease、expected sequence/revision、schema、权限和 payload hash；
+2. 新 payload 在目标 store 中加密写入临时文件，完成 flush/fsync 后以原子 rename 放到最终 content-addressed 路径；
+3. 单个 SQLite transaction 提交 command admission/幂等结果、全部领域事件、canonical lineage node/edge、payload ownership/ref 和 command result digest；
+4. transaction commit 后才向客户端发布事件和返回 accepted。
+
+进程在步骤 2 后、步骤 3 前崩溃只会留下不可寻址的加密 orphan；恢复扫描按明确宽限期和 owner/hash 删除。步骤 3 失败不得发布事件或成功响应。投影可以在同一 transaction 更新或随后按 `commit_position` 追平，但投影失败不回滚已经提交的事实，必须显示 lag/failed 状态并可重建。
+
+#### 9.1.3 永久删除与追加历史并存
+
+永久删除 Session 是一条持久、可恢复的多阶段操作：
+
+1. Session owner 验证不再有 active/waiting Run；`outcome_unknown` 必须先解决或由用户明确承认外部风险；
+2. Session owner 固定完整 `DeletionPlan`，至少列出 key、ciphertext payload、Search、Artifact/candidate、projection/checkpoint/cache、Arcwise 管理的迁移备份引用和已启用客户端草稿，并提交 `session.deletion.requested` 冻结新命令；
+3. `key-store` 按计划销毁平台安全存储中的 Session deletion key 并返回 typed receipt，使该 Session 拥有的 payload 立即不可解密；
+4. Storage、Search、Artifacts、Session projection 和客户端草稿 owner 分别幂等清理自己的目标，并提交绑定同一 plan hash 的完成/失败 receipt；任何组件都不能替另一个组件确认；
+5. Session owner 聚合全部 receipt。只有所有 Arcwise 管理目标确认完成后，Events 才原子提交 `session.deletion.completed` 最小回执；任何缺失或失败都提交/保留 `session.deletion.failed` 并继续显示待清理范围。
+
+Ledger 不改写旧位置，只保留 opaque ID、删除发起者、plan hash、时间、结果、必要的组件 receipt hash 和跨 Session tombstone 所需的最少关系，不保留 title、locator、selector 摘要、正文或可用于恢复正文的 key material。密钥已经销毁但物理清理未完成时，正文仍不可恢复，但状态必须显示“已不可读取，清理未完成”，不能谎报全部清理成功。Storage 只执行物理清理，不能扩大/缩小计划；Search、Artifacts 或客户端也不能把自己的清理成功冒充整个 Session 删除完成。
+
+Arcwise 管理的 migration/rollback backup 只复制密文和 Ledger，不复制可独立解密的 Session key；恢复必须使用当前平台安全存储，已删除 key 不能从旧备份复活。用户主动导出的文件、原始工作区文件和操作系统/第三方备份不由 Arcwise 控制，永久删除确认必须明确列出这些外部副本不受影响。
 
 ### 9.2 Run 状态机
 
@@ -851,22 +1451,31 @@ ExpertTeam 的每个成员回合复用同一段 LLM/Tool/Provenance 流程。Tea
 状态机：
 
 ```text
-created
-  -> resolving_capabilities
+queued
+  -> resolving_snapshot
+  -> ready
   -> running
+resolving_snapshot
+  -> blocked_snapshot | failed
 running
   -> paused_waiting_user_approval | paused_waiting_external_result
 paused_waiting_*
-  -> running (resume from persisted checkpoint)
+  -> running (same Run; resume from persisted checkpoint)
+running
+  -> stop_requested
+  -> cancelling
+  -> cancelled
 running
   -> compiling_provenance
   -> validating
-  -> published
+  -> completed
 
-任何阶段 -> failed | cancelled | aborted
+非终态 -> failed | cancelled | aborted | budget_exhausted | deadline_exhausted
 ```
 
-每次状态迁移都写结构化事件和日志。每个 Run 必须且只能提交一个 terminal event，携带同一版本的 `RunTermination`；不能只从最后一条日志、断开的 stream 或缺失事件推测停止原因。
+queued Run 不占用 Thread active slot，也不能调用外部依赖。Thread reducer 只有在前置 Run 已有确定终态、没有 unresolved `outcome_unknown`、最终 `RunSnapshot` 已原子提交且当前没有 active Run 时，才在同一 transaction 写 `run.started` 并占用 active slot。任何自动调度条件不满足时保持可见 blocked 状态，不猜测继续。
+
+每次状态迁移都写结构化事件和日志。每个 Run 必须且只能提交一个 terminal event，携带同一版本的 `RunTermination`；不能只从最后一条日志、断开的 stream 或缺失事件推测停止原因。`artifact.published` 与 `run.completed` 是同一 transaction 中顺序明确但语义独立的事件：前者发布交付物，后者结束正常 Run；Run status 不使用 `published` 冒充 Artifact 状态。
 
 ```rust
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -894,7 +1503,7 @@ pub struct RunTermination {
     pub requested_at: Option<Timestamp>,
     pub effective_at: Timestamp,
     pub last_committed_event_id: EventId,
-    pub last_checkpoint_sequence: Option<u64>,
+    pub last_checkpoint_ref: Option<CheckpointRef>,
     pub error_ref: Option<ErrorRef>,
     pub affected_call_refs: Vec<CallRef>,
     pub partial_artifact_refs: Vec<ArtifactRef>,
@@ -902,9 +1511,99 @@ pub struct RunTermination {
 }
 ```
 
-映射必须确定：正常完成写 `run.completed + NormalCompletion`；用户点击停止或发出取消命令写 `user.action.recorded(stop_requested)`，Runtime 完成安全取消后写 `run.cancelled + UserRequestedStop`；LLM provider/schema/stream 失败写 `run.failed + ModelFailure` 并引用具体 model attempt/error；Runtime/helper 崩溃或依赖断开在恢复扫描后写 `run.aborted` 或可证明的 `run.failed`，不能伪装成用户取消或正常完成。若 Tool 外部副作用状态不确定，termination 必须保留 `outcome_unknown`，禁止自动重试。
+映射必须确定：正常完成写 `artifact.published`（存在交付物时）后写 `run.completed + NormalCompletion`；用户点击停止或发出取消命令在同一 transaction 写 `user.action.recorded(stop_requested) + run.stop_requested`，owner 转入 `cancelling` 并向当前 worker 发 cancellation token，只有安全取消确认后才写 `run.cancelled + UserRequestedStop`；LLM provider/schema/stream 失败写 `run.failed + ModelFailure` 并引用具体 model attempt/error；Runtime/helper 崩溃或依赖断开在恢复扫描后写 `run.aborted` 或可证明的 `run.failed`，不能伪装成用户取消或正常完成。若 Tool 外部副作用状态不确定，termination 必须保留 `outcome_unknown`，禁止自动重试或启动依赖它的 queued Run。
 
 `run.completed` 只表示执行正常结束；只有 `artifact.published` 表示存在可作为正常答案展示的 Artifact。LLM 失败、用户停止或单个 Run 正常完成都不会自动关闭 Thread/Session，用户仍可继续输入或重试。Session/Thread 只有显式 `session.close`/`thread.close` 才写关闭事件及 `normal_close`、`user_requested_close`、`retention_expired` 或 `administrative_close` 原因；关闭不改写其历史。Voice Session 同样独立记录 `user_requested_stop`、`permission_lost`、`device_lost`、`adapter_disconnected`、`provider_failure` 或 `runtime_shutdown`，不能用 Voice 停止原因代替 Run termination。
+
+#### 9.2.1 流式文字的 transient 与 durable 双路径
+
+provider token/chunk 先通过有界 transient channel 驱动低延迟 UI；它不能进入 Model Context、来源覆盖或最终 Message。Runtime 内唯一 stream assembler 按版本化的 `max_delta_bytes` 或 `max_delta_latency` 边界合并 Unicode-safe chunk，再写 durable `message.delta` 事件和加密 payload ref。边界值属于 Runtime protocol resource，测试固定其最大值；provider 和客户端不能自行改变 durable 分块语义。
+
+- `message.started` 固定 message/model call、snapshot hash、stream generation 和预期内容类型；
+- 每个 durable `message.delta` 带 generation、delta index、payload hash、累计 Unicode range 和前一 delta hash；
+- `message.ended` 带完整 assembled payload ref/hash、delta count、Unicode length 和结束原因，只有它能形成 complete Message revision；
+- reducer 必须验证 durable delta 无 gap/overlap、hash 和 Unicode range 连续，再允许 message end；
+- 进程在 end 前失败时，恢复扫描追加 `message.aborted`，保留可查看但醒目标记为未完成的 provisional 内容；它不能成为 deliverable、Context summary 或正常答案；
+- transient token 丢失只影响动画流畅度。durable delta 或 final payload 缺失、hash 不符时 Message 不完整并硬失败，不能用客户端缓存补造 end。
+
+#### 9.2.2 安全且有限的重试
+
+`ResolvedRetryPolicy` 固定每类 operation 的 `max_attempts`、backoff schedule、eligible error codes、deadline、预算计费方式和幂等要求。一个逻辑 ModelCall/ToolCall 使用稳定 call ID，每次尝试使用新的 `attempt_id`；started、terminal、usage、provider operation ID 和 error/cause 分别持久化。所有尝试都计入 Run 的时间、费用、token 和 Tool 次数预算。
+
+```rust
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolEffectClass {
+    ReadOnly,
+    LocalMutation,
+    IdempotentExternalMutation,
+    NonIdempotentExternalMutation,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExternalEffectState {
+    NotApplicable,
+    NotDispatched,
+    KnownNotApplied,
+    Applied,
+    OutcomeUnknown,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalSideEffectStatus {
+    pub state: ExternalEffectState,
+    pub operation_ref: Option<ExternalOperationRef>,
+    pub idempotency_key_hash: Option<Sha256Digest>,
+    pub receipt_ref: Option<PayloadRef>,
+    pub reason_code: Option<String>,
+    pub checked_at: Timestamp,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolAttemptRecord {
+    pub tool_call_id: ToolCallId,
+    pub tool_call_revision: u64,
+    pub attempt_id: ToolAttemptId,
+    pub run_snapshot_hash: Sha256Digest,
+    pub resolved_effect_class: ToolEffectClass,
+    pub argument_hash: Sha256Digest,
+    pub side_effect_status: ExternalSideEffectStatus,
+    pub started_event_id: EventId,
+    pub terminal_event_id: EventId,
+}
+```
+
+`ToolEffectClass` 由 Tool manifest、参数和 Runtime policy 在 dispatch 前共同解析并写入 call revision，Tool 或模型不能自行把写操作声明为只读。稳定 idempotency key 从逻辑 ToolCall ID、call revision、operation scope 和 Run Snapshot 派生，同一逻辑操作的安全 retry 复用该 key；改变参数或范围必须创建新 call revision 和新 key。每个 attempt 仍使用不同 attempt ID。
+
+副作用状态按真实边界推进：只读操作为 `not_applicable`；尚未交给外部边界前为 `not_dispatched`；只有 provider 的可验证 receipt/status query 才能确认 `known_not_applied` 或 `applied`。请求已经 dispatch 后发生 timeout、断线、进程崩溃或响应无法验证时必须写 `outcome_unknown`。后续查询或带来源的人工结果通过新事件解决不确定状态，不能原地改写旧 attempt。Run 级状态按所有 attempt 合并，任一未解决的 `outcome_unknown` 优先级最高并保留相关 call refs。
+
+自动重试只在以下条件全部满足时允许：
+
+- error code 明确列入 snapshot policy，且没有 schema、permission、provenance、cancellation 或预算错误；
+- 下一 attempt 不超过次数、deadline 或任何预算；
+- Model 调用尚未产生被采用的 Tool intent/外部副作用；Tool 声明并通过审查为只读/幂等，或 provider 接受稳定 operation idempotency key；
+- Runtime 能证明上一 attempt 未被外部系统接受，或能用 provider operation ID 查询到可安全重试状态。
+
+状态改变型外部动作在 dispatch 后连接中断、provider 不支持幂等或实际结果无法查询时直接进入 `outcome_unknown`。不得自动 retry、换 provider/model、改参数、创建新 ToolCall revision 或用新 call ID 绕过阻塞。达到 retry 上限后当前 call/Run 按 typed policy 停止并等待用户创建新 Run 或放弃，不能无限后台重试。
+
+#### 9.2.3 恢复、继续与增加预算
+
+`run.resume` 只恢复仍处于持久 `paused_waiting_*` 的同一 Run，例如进程重启前已经完整提交的 PendingInteraction；它验证相同 snapshot、checkpoint、interaction consumption 和无外部结果不确定后继续，不创建第二次 call。
+
+以下情况原 Run 必须先写唯一 `RunTermination`，后续工作创建新 Run：
+
+- active execution 时 Runtime/helper 崩溃；
+- 用户停止后希望继续；
+- budget/deadline 已耗尽或用户希望增加预算；
+- 用户选择使用原设置重试或当前设置重新运行；
+- 需要更换 Model/Tool/Expert、版本、权限或其他 snapshot 内容。
+
+新 Run 使用 `ContinuationRef` 记录 `reason`、predecessor run、采用的 checkpoint、Message/Artifact/Source refs 和创建者；新的 `RunSnapshot` 重新校验版本、权限、Evidence、Context lineage 和商业授权。checkpoint 只是新 Run 的输入引用，不会把 terminated Run 改回 running。只有原 Run 结束前的 checkpoint 完整、输入 hash 可验证且 `external_side_effect_status` 明确为 none/known 时，UI 才提供 recovery continuation；`outcome_unknown` 不得继承为可执行 checkpoint。新预算只存在于新 snapshot，旧 termination 和 usage 永远不改写。
+
+恢复状态全部来自 Canonical Event Ledger、可校验 checkpoint 和确定性 projection，不建立独立 recovery database、恢复日志真相或客户端 shadow state。Events 负责 replay 事实并发现未闭合对象；Session 负责验证 checkpoint、Thread 水位与 continuation eligibility；Runtime 负责给中断的旧 Run 生成恰好一个符合已知事实的 `RunTermination`，以及在用户明确继续后创建新 Run。无法证明 Tool 或其他外部副作用成功、失败或未发生时，终态必须保留 `outcome_unknown`；恢复代码不得根据超时、进程退出或缺少 receipt 猜测结果。
 
 ### 9.3 HITL、暂停与恢复
 
@@ -940,6 +1639,13 @@ pub struct PendingInteraction {
 ### 10.1 Source 与 Evidence
 
 ```rust
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextRange {
+    pub start_code_point: u64,
+    pub end_code_point: u64,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SourceKind {
@@ -963,14 +1669,18 @@ pub enum SourceKind {
 #[serde(rename_all = "camelCase")]
 pub struct SourceRecord {
     pub source_id: SourceId,
+    pub revision_id: SourceRevisionId,
+    pub previous_revision_id: Option<SourceRevisionId>,
     pub kind: SourceKind,
-    pub title: String,
-    pub locator: Option<String>,
+    pub title_ref: PayloadRef,
+    pub locator_ref: Option<PayloadRef>,
+    pub content_ref: PayloadRef,
     pub captured_at: Timestamp,
     pub content_hash: Sha256Digest,
+    pub content_code_point_length: Option<u64>,
     pub artifact_ref: Option<ArtifactRef>,
     pub access_policy_ref: PolicyRef,
-    pub metadata: BTreeMap<String, JsonValue>,
+    pub metadata_ref: Option<PayloadRef>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -989,7 +1699,7 @@ pub enum InputContributionKind {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", content = "ref", rename_all = "snake_case")]
 pub enum InputOriginRef {
-    Source(SourceId),
+    Source(SourceRevisionRef),
     MessageRevision(MessageRevisionId),
     Artifact(ArtifactRef),
     FileSnapshot(ArtifactRef),
@@ -1006,7 +1716,9 @@ pub struct InputContribution {
     pub action_id: UserActionId,
     pub origin_ref: InputOriginRef,
     pub source_selector: Option<EvidenceSelector>,
-    pub content_hash: Sha256Digest,
+    pub contribution_content_hash: Sha256Digest,
+    pub message_content_hash: Sha256Digest,
+    pub message_content_code_point_length: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1044,13 +1756,22 @@ pub struct UserActionRecord {
 pub struct EvidenceFragment {
     pub evidence_id: EvidenceId,
     pub source_id: SourceId,
+    pub source_revision_id: SourceRevisionId,
     pub selector: EvidenceSelector,
-    pub quote: Option<String>,
+    pub quote_ref: Option<PayloadRef>,
     pub fragment_hash: Sha256Digest,
 }
 ```
 
-网页和外部 API 必须保留捕获快照或内容 hash，不能只保存可能变化的 URL。
+`title_ref`、`locator_ref`、`content_ref`、`metadata_ref` 和 `quote_ref` 都由 owner Session 的密钥保护。Ledger 只保存这些引用、内容 hash、类型、时间、selector 和访问策略，不保存可直接读出的标题、文件路径、网址、正文、引文或任意扩展字段。Source Preview 在再次鉴权后临时解密；Session 永久删除后只剩不可读的 tombstone 和最少审计关系。
+
+文件读取器、网页/API fetcher、UserInput 收集器和 Tool result adapter 只返回原始 bytes、采集 metadata、原目标引用与 typed failure；它们不能写 `source.captured`、分配可信 revision 或把路径/URL/Tool 成功结果当成已经封存的来源。Source Capture 是 Provenance 的唯一可信边界：先复制原始内容，在复制期间验证稳定性，计算内容 hash 与文字 code-point 长度，把正文加密写入不可变 payload，再创建绑定 capture time、访问策略、前一 revision 和 adapter trace 的 Source revision proposal。复制、hash、封存、权限或原子提交任一步失败都不产生 Source 事实。
+
+`source_id` 表示用户理解中的同一材料，`revision_id` 表示一次不可修改的捕获。每个 revision 固定加密内容、精确字节 hash、捕获时间和访问策略；文字内容还必须在捕获时计算并固定 Unicode code-point 总数，非文字内容将该字段记为 `None`。文件路径、网址和标题只是受保护说明，不是内容身份。原文件、网页或 API 响应发生变化时必须创建带 `previous_revision_id` 的新 revision，旧 Evidence、Message 和 Artifact 继续指向旧 revision。Source Preview 默认打开当时捕获的内容；“查看当前文件/网页”是另一个明确操作，若被任务采用则先创建新 Source revision，不能把实时内容替换进旧引用。
+
+网页和外部 API 必须保留捕获快照及内容 hash，不能只保存可能变化的 URL。本地文件同样按采用时字节生成不可变快照；读取失败、捕获后再变更或 hash 不符时拒绝采用，不能只凭路径继续。
+
+`TextRange` 统一使用半开区间 `[start_code_point, end_code_point)`，计数单位是已保存原文中的 Unicode scalar value，文档和协议简称 code point。正文按实际 UTF-8 字节保存并计算 hash，不为来源映射执行 NFC/NFD 或其他 Unicode 规范化。合法范围满足 `0 <= start < end <= content_code_point_length`；范围记录必须与 exact content hash 和总 code point 长度一起验证。Rust、SwiftUI/TextKit、TUI 和导出器只在边界转换 UTF-8 byte offset、UTF-16 `NSRange` 或终端位置，不能把本地索引直接写入公共协议。
 
 `SourceKind::UserInput` 表示内容 origin，`InputContributionKind` 表示该内容如何进入本次消息，两者不能合并。一次用户消息可以由手动输入、粘贴、语音转写和多个外部范围引用混合组成；每个最终文本范围及每个结构化附件都必须映射到一个 contribution。引用内容必须保存不可变 Source/Artifact/File snapshot ref、精确 selector、采用时 hash 和产生它的 `action_id`，不能只保存文件路径、当前消息文本或 UI 展示标签。粘贴内容创建独立 UserInput Source，记录 `Pasted` 采集方式，但不得读取或保存剪贴板来源应用等平台隐私信息。手动键入记录为 `Typed`，不由“没有来源信息”反推。
 
@@ -1084,7 +1805,137 @@ pub struct TraceEvent {
 pub enum TraceEventStatus { Started, Succeeded, Failed, Aborted }
 ```
 
-Session Tree 回答“对话按什么路径发生”，Trace DAG 回答“结果由哪些输入派生”。两者都是 Event Ledger 的投影，通过 `ledger_event_id`、`thread_id`、`run_id`、`turn_id`、`message_id` 和 `artifact_id` 关联。Trace 的 `node_hash` 保护 DAG 节点内容，但不建立第二条事件 hash chain。
+三类记录严格分工：Canonical Event Ledger 是唯一权威历史，回答“系统确认发生了什么”；Trace DAG 是执行投影，回答“哪个 actor 在什么时间调用了哪个模型、工具或校验步骤，结果如何”；Data Lineage Graph 是内容投影，回答“这份数据的哪些范围实际采用了哪些上游数据”。Session Tree 另行回答“对话沿哪条分支发生”。Trace 不代替内容 lineage，lineage 不代替运行状态，二者都不能反向成为第二条可写事实源。
+
+这些投影通过 `ledger_event_id`、`producer_trace_event_id`、`thread_id`、`run_id`、`turn_id`、`message_id`、`source_revision_id` 和 `artifact revision` 关联。Trace 的 `node_hash` 保护投影节点内容，但不建立第二条事件 hash chain；任一投影都必须能从 Ledger 和受保护 payload 重建。
+
+#### 10.2.1 Canonical Data Lineage Graph
+
+Trace Event 描述一次操作如何执行；Data Lineage Graph 描述一份数据由哪些上游数据内容派生。两者必须关联但不能合并：同一个 ModelCall、ToolCall 或 HumanEdit 可以产生多个可独立寻址的数据节点，一份数据也可以由多个上游节点共同产生。Lineage 不是日志文本、相似度搜索结果或 UI 临时连线，而是由 Runtime 校验后随领域事件原子提交的不可变事实。
+
+```rust
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LineageNodeKind {
+    CapturedSource,
+    InputContribution,
+    MessageRevision,
+    TranscriptRevision,
+    ModelGeneration,
+    ToolObservation,
+    ComputationResult,
+    ContextRevision,
+    IntermediateArtifact,
+    DeliverableArtifact,
+    HumanEdit,
+    ResolvedResource,
+    RuntimeFact,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LineageNode {
+    pub node_id: LineageNodeId,
+    pub kind: LineageNodeKind,
+    pub subject_ref: TraceRef,
+    pub content_hash: Sha256Digest,
+    pub content_code_point_length: Option<u64>,
+    pub schema_ref: Option<SchemaRef>,
+    pub producer_trace_event_id: Option<TraceEventId>,
+    pub created_by_event_id: EventId,
+    pub created_at: Timestamp,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DerivationRelation {
+    DerivedFrom,
+    ExtractedFrom,
+    TransformedFrom,
+    SummarizedFrom,
+    CombinedFrom,
+    QuotedFrom,
+    TranscribedFrom,
+    EditedFrom,
+    SynthesizedFrom,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "type", content = "value", rename_all = "snake_case")]
+pub enum LineageSelector {
+    Whole,
+    Text(TextRange),
+    Structured(StructuredPath),
+    Media(MediaRegion),
+    Temporal(TemporalRange),
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LineageMapping {
+    pub child_selector: LineageSelector,
+    pub parent_selector: LineageSelector,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DerivationEdge {
+    pub edge_id: DerivationEdgeId,
+    pub child_node_id: LineageNodeId,
+    pub parent_node_id: LineageNodeId,
+    pub relation: DerivationRelation,
+    pub mappings: Vec<LineageMapping>,
+    pub producer_trace_event_id: TraceEventId,
+    pub created_by_event_id: EventId,
+}
+```
+
+`LineageSelector` 是统一的带类型定位器，可表达 `Whole`、`TextRange`、`StructuredPath`、`MediaRegion` 和 `TemporalRange`。`LineageMapping` 映射 child 内容范围到实际采用的 parent 内容范围；只知道整体依赖时必须显式使用 `Whole`，不能伪造更精确的 range。一个 child 可以有多个 parent，一个 parent 也可以影响多个 child，因此 canonical 结构是 DAG，不是单一 `parent_id` 树。
+
+写入和闭包不变量如下：
+
+- `LineageNode` 与 `DerivationEdge` 由创建相关 Message revision、Observation、Context revision 或 Artifact 的 Runtime command 在同一 Ledger transaction 中提交；客户端、Tool、模型和 DuckDB projection 都不能直接写 canonical lineage；
+- node 以稳定 ID 指向不可变 subject revision，并固定内容 hash。内容变化必须创建新 node/revision，禁止原地改写；
+- edge 的 parent 必须已经提交，或在同一原子事件批中排在 child 之前；禁止 self-edge、未知/未授权 ref 和指向未来 commit position 的边。该因果顺序与显式 cycle validation 共同保证 DAG；
+- 除允许的 root 外，每个 node 必须至少有一个 derivation parent。合法 root 只包括带不可变 hash 的原始捕获 Source、Run Snapshot 中锁定的版本化资源，以及由 Runtime 明确分类和记录的 primitive fact；ModelGeneration、ToolObservation、summary、Artifact、HumanEdit 和 ContextRevision 不能自行成为 root；
+- HumanEdit 中新增的人工内容先创建新的 UserInput/CapturedSource root，再以 `EditedFrom` 连接新旧范围，不能用 HumanEdit 节点截断来源链；
+- payload retention 可以清除受策略约束的正文，但必须保留 node/edge ID、subject type、hash、selector、producer event 和 tombstone metadata，使既有链不产生悬空边；
+- 相似度、LLM 推断和启发式匹配只能提出待人工确认的候选，不能创建 `DerivationEdge` 或满足 publication coverage；
+- Origin closure 与 Evidence coverage 分开计算。链路经过 ModelCall 并最终回到 UserInput、CapturedSource 或其他合法 root 只能证明来源完整，不能证明事实获得外部 Evidence。
+
+#### 10.2.2 Lineage Query Contract
+
+公共 SDK、TUI、Desktop 和导出器通过同一 Runtime 查询契约读取 lineage，不能直接读取 SQLite/DuckDB 文件：
+
+```text
+lineage.ancestors(node_id, as_of_commit_position, max_depth, page)
+lineage.descendants(node_id, as_of_commit_position, max_depth, page)
+lineage.paths(from_node_id, to_node_id, as_of_commit_position, limits)
+lineage.explain(node_id, selector, as_of_commit_position, limits)
+```
+
+- `ancestors` 逐层返回直接 parent，直到合法 roots；`descendants` 用于 Source 影响分析；`paths` 返回两节点间的确定路径；`explain` 返回某一内容范围采用的 parent ranges、producer Trace 和 Evidence 状态；
+- 每次查询固定 `as_of_commit_position`、projection version 和 state hash，结果顺序按 `depth -> node_id -> edge_id` 确定，保证客户端和重放一致；
+- 所有外部查询都必须有 depth、row、byte 和 execution budget。达到上限时返回 `complete: false`、continuation token 与明确 truncation reason，不能把截断结果声明为完整来源；
+- 图遍历必须检测 cycle。canonical 数据出现 cycle、未知 parent、hash mismatch 或 root closure 失败属于投影/存储损坏，查询硬失败并触发重建或诊断，不能跳过坏边；
+- 权限检查作用于每个 Source/Artifact/Context node。调用方无权查看正文时返回稳定的 opaque/redacted node 和链路连续性，不泄露 locator、title、selector 或内容摘要，也不静默删除节点造成假路径；
+- publication validator 使用 Runtime 内部 canonical snapshot 校验完整 closure，不依赖可能滞后的外部查询 projection，也不受 UI 分页或 redaction 影响。
+
+#### 10.2.3 SQLite 与 DuckDB 查询分工
+
+Phase 0 使用 SQLite 同时保存 Canonical Event Ledger 和可重建 lineage/coverage projection。单个回答、Artifact selection 和一次 Run 范围内的 `ancestors`/`explain` 是高选择性、低延迟查询，默认继续由带索引的 SQLite projection 承担。
+
+DuckDB 是后续可选的本地分析 projection，不是第二事实源，也不是 Phase 0 依赖。只有真实 workload benchmark 证明 SQLite 无法满足已定义的查询 SLO，或产品激活跨大量 Run 的批量 lineage 审计时，才允许引入。候选职责限于：
+
+- 跨 Run/Thread 的大范围祖先与后代分析；
+- Source 到 Artifact 的反向影响面、lineage 深度和分支统计；
+- Origin/Evidence coverage、断链和异常结构批量审计；
+- Model/Tool/Expert 的成本、延迟、失败与来源质量联合分析；
+- 面向审计包的 Parquet/CSV 批量导出。
+
+DuckDB projection 由单一 projector 按 Ledger `commit_position` 消费已提交事实，在自己的 transaction 中提交数据和 `last_applied_commit_position`。禁止 Runtime 业务路径同时写 SQLite 与 DuckDB；两者不能组成分布式提交。projector crash 后从最后完整水位幂等 replay，checksum/schema/version 不匹配时删除并全量重建 projection。查询要求的水位高于 projection 时返回显式 `ANALYTICAL_PROJECTION_LAGGED` 或等待到 deadline，不能把旧结果标记为当前结果。
+
+DuckDB 文件是可删除缓存，不属于公共 Session 格式、备份真相或迁移输入；客户端不得直接打开，同一文件只由所属 Runtime/projector 写。DuckDB、Rust client 和任何 extension 必须精确 pin、进入 SBOM 并经过 dependency/architecture review；Runtime 不在运行时自动下载 extension。引入前必须用相同 fixture 比较 SQLite 与 DuckDB 的结果集合、顺序、closure、redaction 和 `as_of_commit_position`，并保留 SQLite 重建路径。
 
 ### 10.3 Output Artifact
 
@@ -1095,10 +1946,14 @@ pub struct ArtifactCandidate {
     pub candidate_id: ArtifactCandidateId,
     pub run_id: RunId,
     pub producer_event_id: TraceEventId,
-    pub sandbox_id: Option<SandboxId>,
+    pub sandbox_lease_id: Option<SandboxLeaseId>,
     pub staged_path: Option<SandboxPath>,
+    pub candidate_payload_ref: PayloadRef,
     pub intended_role: ArtifactRole,
     pub media_type: String,
+    pub byte_length: u64,
+    pub content_hash: Sha256Digest,
+    pub imported_by_event_id: EventId,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -1121,6 +1976,21 @@ pub enum ClaimType { Factual, Computed, Opinion, Instruction, Formatting }
 #[serde(rename_all = "snake_case")]
 pub enum SupportStatus { Supported, PartiallySupported, Unsupported, NotApplicable }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FactualEvidenceRequirement {
+    AllowUnsupportedWithDisclosure,
+    RequireSupported,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolvedEvidencePolicy {
+    pub factual_claims: FactualEvidenceRequirement,
+    pub unsupported_marker_schema_ref: SchemaRef,
+    pub policy_hash: Sha256Digest,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum PathSegment { Key(String), Index(u64) }
@@ -1130,6 +2000,7 @@ pub enum PathSegment { Key(String), Index(u64) }
 pub struct OutputArtifact {
     pub artifact_id: ArtifactId,
     pub revision_id: ArtifactRevisionId,
+    pub previous_revision_id: Option<ArtifactRevisionId>,
     pub run_id: RunId,
     pub producer_event_id: TraceEventId,
     pub role: ArtifactRole,
@@ -1176,8 +2047,8 @@ pub enum OutputTarget {
     TextRange {
         block_id: BlockId,
         node_path: Vec<PathSegment>,
-        start_code_point: u32,
-        end_code_point: u32,
+        range: TextRange,
+        content_code_point_length: u64,
         content_hash: Sha256Digest,
     },
     Node {
@@ -1204,6 +2075,8 @@ pub enum OutputTarget {
 }
 ```
 
+Output schema 必须让每个有语义的可见 target 得到 `claim_type`；纯布局可标为 `formatting`。模型或 Expert 无法可靠区分时按 `factual` 处理，不能用 `opinion` 或漏标逃避 Evidence gate。`unsupported_marker_schema_ref` 指向 Runtime 拥有的统一持久标记格式，客户端可以按平台展示，但不能隐藏或改成普通 supported 样式。
+
 Artifact 不用文件名、目录名、模型措辞或单一 `final` 布尔值表达状态。状态迁移由 `artifacts` 模块校验：
 
 `status` 是追加写 `ArtifactLifecycleEvent` 的物化投影，不是可随意更新的字段。内容、role、audience、producer 和历史状态均不可原地修改。合法主路径是 `sealed -> validating -> validated`；只有 validated deliverable 可以继续到 `published`，只有 published revision 可以在替代 revision 发布后到 `superseded`。校验失败从 `validating` 进入 `rejected`，其他迁移均为硬错误。
@@ -1216,6 +2089,8 @@ Artifact 不用文件名、目录名、模型措辞或单一 `final` 布尔值�
 - ExpertTeam member 输出默认是 `intermediate + validated + team`，Team synthesis 输出才可以成为 `deliverable + published + user`；
 - `rejected` 保留失败原因和候选 hash；`superseded` 仍可查询、不可覆盖或删除。
 
+`artifact_id` 表示逻辑产物家族，`revision_id` 表示不可修改的具体版本，`previous_revision_id` 形成普通版本链。封存 candidate 才创建首个 Artifact revision；流式草稿、Sandbox staging 文件和普通工作区文件没有 Artifact 身份。晋级 intermediate、修改内容、更正 published revision 或改变 role/audience 都创建新 revision；发布更正额外设置 `supersedes_revision_id`。新 revision 独立完成 schema、权限、origin/evidence 和 publication 校验，旧 revision 的内容、状态、来源和可查看性不被覆盖。
+
 已发布 deliverable 引用的 intermediate 必须保留。未被引用的 intermediate 按显式 retention policy 清理；清理只移除 payload，metadata、hash、producer event 和 rejection/expiration event 继续保留，以免 Trace 出现悬空边。
 
 客户端使用字段而不是猜测内容来显示标记：
@@ -1226,12 +2101,12 @@ Artifact 不用文件名、目录名、模型措辞或单一 `final` 布尔值�
 - intermediate 默认收纳在 Run 的可展开“工作产物”区域，用户可以预览、追踪、固定或导出；它不能伪装成主回答；
 - 只有 published deliverable 进入 Conversation 的主回答位置；rejected 使用系统错误语义，superseded 明示替代 revision 并保留查看入口。
 
-范围使用 Unicode code point。各客户端负责本地 selection index 到 `OutputTarget` 的精确映射，不能从渲染后的字符串或像素位置猜来源。
+文字范围使用前述半开 Unicode code point 规则，并携带 exact content hash 与总 code point 长度。各客户端负责本地 selection index 到 `OutputTarget` 的精确映射，不能从渲染后的字符串、规范化副本或像素位置猜来源。
 
 ### 10.4 发布校验
 
-1. 每个可见文本范围、结构节点和可选媒体区域都有 origin。
-2. `factual` claim 必须有 evidence；严格模式不允许 `unsupported`。
+1. 每个可见文本范围、结构节点和可选媒体区域都有 origin；Origin coverage 在所有 Expert 中永远严格。
+2. `factual` claim 的 Evidence 由不可变 `RunSnapshot.evidence_policy` 决定。普通模式允许 `unsupported` 或 `partially_supported`，但状态和缺口必须写入 Artifact annotation，并在正文标记、Inspector/TUI 和导出报告中醒目显示；证据型严格模式要求每条 factual claim 都是 `supported`，否则拒绝发布。
 3. `computed` claim 指向计算事件及其输入 evidence。
 4. `opinion`、`instruction`、`formatting` 可以是 `not_applicable`，但仍需 origin。
 5. 所有 Source、Evidence、Event 存在、hash 匹配且调用者有权访问。
@@ -1244,6 +2119,33 @@ Artifact 不用文件名、目录名、模型措辞或单一 `final` 布尔值�
 12. SpeechRecognition/SpeechSynthesis/model call 是 origin，不自动成为外部 Evidence；spoken factual claim 继承文字 Brief 的 Evidence 要求。
 
 不要用一个模糊置信度分数替代覆盖校验。
+
+发布采用固定的两阶段边界。第一阶段只对不可变 sealed revision 编译 blocks、claims、annotations、lineage proposal 和 `ProvenanceReport`，不产生 published 状态。第二阶段在同一 canonical commit snapshot 重新验证 schema、权限、Source/Evidence revision、hash、Unicode range、origin closure、Evidence policy、采用的 intermediate 和 Artifact lifecycle；验证器不能依赖可能滞后的外部查询 projection。
+
+验证成功后，单个 SQLite transaction 按确定顺序提交 canonical lineage node/edge、`provenance.validated`、`artifact.validated`、`artifact.published` 以及适用的 `run.completed`。验证失败则提交带稳定 reason code 和问题目标的 `provenance.rejected`、`artifact.rejected`，以及 output contract 要求的 Run failure/termination，绝不能同时出现 published。事务失败不发布事件、不返回成功，也不能把 sealed 内容降级成普通聊天答案。Unknown、unauthorized、future、hash mismatch 和非法 range 引用始终硬失败，不受普通 Expert 的 unsupported 许可影响。
+
+### 10.5 Provenance Export Package
+
+Provenance 组件先把选择对象、exact revisions、Ledger 水位、权限、脱敏与 payload inclusion 固定成不可变 export plan，再使用版本化 `.arcwise-provenance.zip` 包同时服务人工和机器审阅。客户端只提交对象选择和保存位置；它不能自行生成或修改 report、manifest、digest、引用闭包和 signature status。包生成后由同一公共合同提供可独立运行、默认不信任生成端的 verifier：
+
+```text
+report.md
+manifest.json
+manifest.sha256
+payloads/<sha256>.<ext>       optional, only when authorized and selected
+signature/manifest.ed25519   optional
+signature/public-key.json    optional
+```
+
+- `report.md` 用易读形式列出 Artifact revision、事实主张、unsupported 标记、Source/Evidence 摘要、来源路径、受限/已删除项和验证说明；它不能包含 manifest 未声明的正文副本；
+- `manifest.json` 使用版本化 public schema 和 RFC 8785 JSON Canonicalization Scheme，记录导出对象、exact Artifact/Source revisions、每个 `TextRange` 的 code-point 单位/半开边界/content hash/总长度、claims、Origin/Evidence、Trace/lineage refs、所有文件的相对路径/media type/字节数/SHA-256，以及未包含、已脱敏、无权访问或已删除内容的明确原因；
+- `manifest.sha256` 是 canonical `manifest.json` 字节的 SHA-256。归档 entry 使用稳定相对路径和确定排序，禁止绝对路径、`..`、symlink 或重复路径；验证器逐文件重算 hash、长度和引用闭包，任一不符使整个验证失败；
+- 默认导出不包含 Source 正文、raw audio 或诊断 payload，只有用户有权访问并在预览中明确选择时才进入 `payloads/`；credential、Session deletion key、license token 和 private chain-of-thought 永不导出；
+- 首版允许 unsigned package，但 manifest 必须写 `signatureStatus: unsigned`。未签名包只能证明“当前文件与当前 manifest 自洽”；如果攻击者替换整份 manifest 和文件，它不能证明原始性或作者身份。UI/CLI 必须显示 manifest digest 供用户另行保存或比较，不得把 self-consistent 显示成 authenticated；
+- 用户或组织配置 Ed25519 导出签名密钥后，可以对 manifest digest 签名并包含公钥说明。验证状态至少区分 `unsigned`、`invalid`、`valid_untrusted_key` 和 `valid_trusted_key`；包内自带公钥只能得到 `valid_untrusted_key`，只有调用方信任库中的 key ID/公钥匹配且未被标记吊销时才能显示 `valid_trusted_key`。签名只证明对应密钥签过该 manifest，不自动证明 Source 事实为真。
+- Ed25519 私钥只存在于平台安全存储或经明确配置的外部签名器，Runtime 使用 opaque key reference 请求签名；私钥、恢复材料和解锁凭据不得进入 export package、SQLite、环境变量、日志或诊断包。
+
+export plan 与 completed/failed receipt 必须记录 plan hash、目标 opaque ref、manifest digest、signature status 和验证器版本，但 Ledger 与日志不保存明文路径或导出正文。保存失败、范围或权限在执行前变化、report/manifest 不一致、closure 不全、digest/signature 校验失败都明确失败；不能留下一个被客户端当成成功包的半成品。独立 verifier 只按 public schema、canonical bytes、entry/hash/closure 与调用方 trust store 判断，不能因为包由本机 Arcwise 生成就跳过检查。
 
 ## 11. Session 与存储
 
@@ -1270,6 +2172,14 @@ Model Context compaction 不修改 Session/Event Ledger。其派生结果必须�
 pub enum ThreadContextValue {
     Inline(JsonValue),
     Blob { blob_ref: BlobRef },
+    SecureReference { secure_ref: SecureValueRef },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadContextModelUse {
+    Allowed,
+    UserExcluded,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1279,6 +2189,7 @@ pub struct ThreadContextEntry {
     pub namespace: String,
     pub key: String,
     pub revision: u64,
+    pub previous_revision_ref: Option<ThreadContextRevisionRef>,
     pub schema_ref: SchemaRef,
     pub value: ThreadContextValue,
     pub value_hash: Sha256Digest,
@@ -1287,6 +2198,7 @@ pub struct ThreadContextEntry {
     pub write_event_id: ThreadContextEventId,
     pub created_at: Timestamp,
     pub tombstone: bool,
+    pub model_use: ThreadContextModelUse,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1299,17 +2211,30 @@ pub struct ThreadContextSnapshot {
 }
 ```
 
+四类数据保持独立，彼此只能通过不可变引用发生联系：
+
+| 数据 | 用途 | 能否原地修改 | 恢复时的地位 |
+| --- | --- | --- | --- |
+| Thread Context | 当前 Thread 跨 Turn/Run 保留的结构化长期记忆 | 不能；写入新 revision | 从 Ledger 事件重建的持久领域状态 |
+| Model Context | 某一次 Model Call 实际收到的有界材料快照 | 不能；每次调用创建新 snapshot | 精确重放和解释该次调用的输入记录 |
+| Sandbox Workspace | 当前 Sandbox lease 中供 Tool 使用的临时可变文件 | 可以，但只在 lease 内 | 不是恢复依据；只能采用已封存的 Source/Artifact/checkpoint |
+| Artifact Store | 已封存的中间产物和最终交付物 | 不能；修改、晋级和更正均创建新 revision | 按 Artifact lifecycle 恢复和校验 |
+
+把 ctx 渲染进 Model Context 不会复制出新的长期记忆；把文件写进 Sandbox 不会创建 Source 或 Artifact；context summary 和 offloaded payload 也不会自动成为 Artifact。任何跨域采用都必须保存 exact revision/hash 和 lineage，并经过目标领域自己的校验事务。
+
 约束如下：
 
 - 逻辑 key 由 `namespace` 与 `key` 组成，显示为 `<owner namespace>/<name>`；Expert、Skill、Tool 和客户端只能写入 policy/manifest 授权的 namespace；
-- `put`、`delete` 都生成追加写 `ThreadContextEvent`；删除写 tombstone，不抹除历史 revision；
-- 写入必须携带 `expectedRevision`，冲突直接返回 typed conflict，不做 last-write-wins；同一 Turn 的消息、ctx 写入和 Trace refs 在一个事务提交；
+- `put`、`delete` 都生成追加写 `ThreadContextEvent`；删除写 tombstone，不抹除历史 revision。`previous_revision_ref` 必须指向实际基于的前一 revision，分支第一次改写继承项时指向父 Thread 的 revision；
+- 写入必须携带 `expectedRevision: Option<u64>`：`None` 只允许创建不存在的 key，`Some(n)` 只允许基于当前 revision `n` 写入。冲突直接返回带当前 revision ref 的 typed conflict，不做 last-write-wins，也不自动重试覆盖；同一 Turn 的消息、ctx 写入和 Trace refs 在一个事务提交；
 - Run 启动时固定不可变 `ThreadContextSnapshot`。运行中的 ctx 写入进入下一 snapshot，除非一次显式、被记录的 refresh；
 - ctx 不自动注入所有模型 prompt。Runtime 按 Expert/Team 声明解析所需 key，记录 read event，并把实际使用的 entry revision 放入 model call `inputRefs`；
 - 每次读取、写入、删除、分支继承和 snapshot refresh 都记录 `thread_id`、`run_id`/`turn_id`（如适用）、actor、key、revision 和 event ID；日志只记录引用与 hash，不泄露正文；
 - ctx value 是派生输入或用户声明，不能仅因持久化就成为外部 Evidence。可核验事实必须携带合法 `evidenceRefs`，否则发布时按 `unsupported` 处理；
-- ctx 不保存 secret。凭证只能保存平台安全存储中的 opaque reference，且读取仍受 Tool/Model policy 控制；
+- ctx 写入先验证 schema、namespace 权限和敏感数据规则；密码、token、私钥及其他 secret 正文始终以 typed error 拒绝，用户批准也不能绕过。`SecureReference` 只保存平台安全存储产生的不透明 ID，不包含秘密内容，不能被 Context Builder 渲染给模型；只有获准 Tool 的 credential broker 可以在单次调用边界解析它；
 - compaction 不删除 ctx 历史，导出必须包含当前 snapshot、事件链及其 Trace/Source references。
+
+`ThreadContextSnapshot` 的 entries 按 namespace、key 和 revision 确定排序并计算 canonical hash。显式 refresh 不修改不可变 `RunSnapshot`；它在原有 permission ceiling 内创建新的 ctx snapshot 和 refresh record，后续 `ModelContextSnapshot` 引用新 snapshot。新增 namespace 权限、恢复被用户标为不可交给模型的条目或扩大能力仍需创建新 Run Snapshot。
 
 ExpertTeam 的 shared memory 归属于一次 `team_run_id`，用于成员协作；Thread Context 归属于 `thread_id`，可跨多个 Team Run 持久存在。Team 只有在 manifest 明确声明 ctx namespace 读写权限时才能访问它，member 对 ctx 的读写仍逐条进入公共 Trace。
 
@@ -1317,31 +2242,166 @@ ExpertTeam 的 shared memory 归属于一次 `team_run_id`，用于成员协作�
 
 `arcwise-context` 为每一次 model call 构建不可变 `ModelContextSnapshot`。它与 Thread Context 不同：前者是按 token 预算选择和渲染的临时输入，后者是持久领域数据。
 
+```rust
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextRequirement {
+    RequiredExact,
+    RequiredCompressible,
+    Optional,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", rename_all_fields = "camelCase")]
+pub enum ContextDisposition {
+    IncludedExact,
+    IncludedSummary {
+        summary_ref: DerivedContextSegmentRef,
+        original_payload_refs: Vec<PayloadRef>,
+    },
+    OmittedOptional { reason_code: String },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelContextSegment {
+    pub segment_id: ContextSegmentId,
+    pub kind: ContextSegmentKind,
+    pub requirement: ContextRequirement,
+    pub input_refs: Vec<TraceRef>,
+    pub input_hashes: Vec<Sha256Digest>,
+    pub rendered_part_ref: Option<PayloadRef>,
+    pub rendered_part_hash: Option<Sha256Digest>,
+    pub estimated_tokens: u64,
+    pub disposition: ContextDisposition,
+    pub lineage_node_id: Option<LineageNodeId>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelContextSnapshot {
+    pub snapshot_id: ModelContextSnapshotId,
+    pub model_call_id: ModelCallId,
+    pub run_id: RunId,
+    pub run_snapshot_hash: Sha256Digest,
+    pub thread_context_snapshot_ref: ThreadContextSnapshotRef,
+    pub assembly_policy_ref: ResolvedPolicyResource,
+    pub token_estimator_ref: VersionedResourceRef,
+    pub token_budget: u64,
+    pub ordered_segments: Vec<ModelContextSegment>,
+    pub included_token_total: u64,
+    pub provider_request_hash: Sha256Digest,
+    pub snapshot_hash: Sha256Digest,
+    pub created_by_event_id: EventId,
+}
+```
+
 装配顺序为 Runtime policy、resolved execution contract、Expert/Skill 指令、授权的 ctx revisions、compaction summaries、最近 Message blocks 和当前 Tool observations。每个 segment 都携带原始 Event/Source/Artifact/Context revision refs 与 content hash，最终 snapshot hash 写入 model call event。
+
+`ContextRequirement` 在装配前由版本化 Runtime assembly policy、Run Snapshot 中的执行/输出合同和当前步骤的 typed input 一起确定，模型和客户端不能自行降级：`RequiredExact` 必须按 exact bytes 进入请求；`RequiredCompressible` 只有在合同允许且摘要 lineage 完整时才能替换；`Optional` 可以省略，但必须以稳定原因记录。Runtime Base Policy、resolved execution contract、当前用户输入以及当前步骤明确依赖的 Tool/interaction 结果不能标为 `Optional`。
+
+Context Builder 先产生完整 proposal，再统一做权限、hash、lineage、顺序和 token budget 校验；成功时在 `model.call.started` 之前原子提交 snapshot payload、`context.assembled` 和 hash。provider adapter 只能从已提交 snapshot 构建请求。相同 Run Snapshot、ctx snapshot、输入 revisions、assembly policy、token estimator 和预算必须产生相同的 segment 顺序、处置结果与 snapshot hash；时钟、并发完成顺序或客户端类型不能改变结果。
 
 压缩和卸载遵守：
 
-- 压缩只生成新的 summary Artifact/ContextSegment，不删除或改写原事件；summary 必须指向覆盖的精确 sequence range、原始 refs、生成模型和 prompt hash；
-- offload 目标是 content-addressed Blob/Artifact Store，不是 Sandbox workspace；Tool 大结果被截断时，模型看见摘要和可寻址引用；
+- 压缩只生成新的不可变 `DerivedContextSegment`，不删除或改写原事件，也不自动创建 Artifact；summary 必须指向覆盖的精确 sequence/range、原始 refs、生成模型、prompt hash 和自身内容 hash；
+- offload 只把 exact payload 移入加密、按内容 hash 寻址的 payload store，不是 Sandbox Workspace 或 Artifact Store。模型只有在 assembly contract 允许时才看见带 lineage 的摘要和可寻址引用；offload 不改变原内容身份；
 - 每次 context selection、drop、compression 和 offload 都产生事件，token estimator/version 与预算可重放；
 - summary 是派生 origin，不自动成为 Evidence。发布内容仍必须追溯到压缩前的 Evidence；
 - compactor 不能读取当前 Expert/actor 无权访问的 Source、ctx namespace 或成员私有输入；
-- 预算不足、压缩失败、offload 失败或 lineage 不完整使 model call 失败，不静默截断关键内容；
+- `Optional` 内容被省略时写明 revision、hash、estimated tokens 和 reason；不能用省略事件声称模型看过该内容。`RequiredExact` 裁剪任何字节都失败；`RequiredCompressible` 在摘要失败、hash 不符或 lineage 不完整时失败；
+- 必需内容在允许压缩后仍超预算、压缩失败、offload 失败或 lineage 不完整时提交 typed `context.assembly.failed`，且不得出现 `model.call.started` 或 provider request；不能静默截断、改成 Optional、扩大预算或换模型；
+- Context assembly/compression commit 前崩溃不会留下可调用的部分 snapshot；commit 后崩溃可由同一 snapshot hash 幂等恢复，不重新选择另一批内容；
 - Runtime 不把私有 chain-of-thought 注入、压缩、导出或持久化。
 
 ### 11.4 公共数据格式
 
-Session、Thread Context、Trace、Source metadata、Artifact、Voice Session、final transcript、TTS record 和 audio alignment schema 是公共格式。Desktop 产生的数据必须可以导出并由 TUI/SDK 读取，不得使用无法解释的私有来源字段锁定用户数据。
+Session、Thread Context、Trace、Source metadata/revision、Artifact、Provenance export manifest、Voice Session、final transcript、TTS record 和 audio alignment schema 是公共格式。Desktop 产生的数据必须可以导出并由 TUI/SDK 读取，不得使用无法解释的私有来源字段锁定用户数据。
 
 私有桌面 metadata 必须放在 namespaced extension entry 中；公共 Runtime 不认识时保留但不解释。
 
 ### 11.5 本地存储
 
-- SQLite：Canonical Event Ledger、projection checkpoint、Session/Thread、ThreadContextEvent、ContextSnapshot、Trace projection、Artifact metadata/lifecycle、PendingInteraction、VoiceSession/Transcript/TTS/Alignment metadata、SandboxExecutionRecord、Source metadata、Registry index；
-- content-addressed blob store：网页快照、文件片段、provider response 和媒体；
-- credential：客户端平台安全存储，数据库只保存 reference；
-- migration：显式版本、事务执行、失败前备份、失败后不继续启动写操作；
-- concurrent writer：同一 Thread 只允许一个写 lease，ctx 额外使用 `expectedRevision`；TUI 与 Desktop 不得同时写同一 leaf。
+- SQLite canonical store：不含用户正文的 Canonical Event Ledger、command/idempotency record、payload ownership/ref、projection checkpoint、Session/Thread、Trace/lineage/coverage projection、Artifact lifecycle、PendingInteraction、Voice/Sandbox metadata 和 Registry index；
+- encrypted content-addressed payload store：Message/Context/Source/Tool/provider/Artifact/Voice 正文与媒体；每个 payload 使用独立数据密钥并由 owner Session deletion key 包装；
+- SQLite search projection：公开能力 metadata 使用普通索引；受保护正文使用按 Session search key 生成的不可逆 token fingerprint，不把正文复制到 FTS row；
+- optional DuckDB：经过 benchmark 和单独架构评审后启用的可重建 lineage/observability 分析 projection；不得保存唯一事实、参与业务双写或成为 publication validator 的输入；
+- key store：版本化公共 adapter contract 连接平台安全存储，只负责正文密钥生成、包装、解包和销毁；Session/Policy 决定授权，数据库和 Arcwise 管理的 backup 只保存 opaque reference，不保存可独立恢复的 Session deletion/search/client-state key；provider/Tool credential 由独立 Credential Broker 边界处理；
+- migration：Storage 在独占 store lock 下先创建只含 Ledger、密文和 opaque key refs 的加密备份，再执行显式版本迁移、调用领域 owner 的版本化解码/重建规则并完成完整性检查；失败必须回滚并保持 store 不可写，不能从备份恢复已销毁 key；
+- store owner：同一 canonical store 同时只有一个 Runtime process 持有 OS file lock 和 SQLite writer queue；其他进程只能连接该 Runtime 或得到明确的 owner/incompatible/busy 错误，禁止直接打开 SQLite 写入；
+- client control：同一 Session 同时只有一个 client control lease 可以提交用户 mutation；其他客户端只读。每个 Thread 仍只允许一个 active Run，ctx 额外使用 `expectedRevision`；后台 Run/Team worker 由 Runtime 内部 reducer 写入，不消费 client control lease。
+
+搜索正文先用版本化 Unicode tokenizer 生成 term/位置，再以 Session search key 计算 keyed fingerprint 存入 SQLite；查询对调用者有权访问的 Session 计算相同 fingerprint，得到候选后临时解密原 payload 验证短语并生成 snippet。来源正文未按 Workspace 开启时不得生成词项。关闭索引或永久删除时删除对应词项；即使崩溃留下词项，Session key 销毁后也不能还原词或再次命中。tokenizer/version、最后应用的 `commit_position`、projection version 和 state hash 随索引保存；lag、损坏、重建和清理状态必须通过公共查询返回。
+
+搜索查询的公共返回合同为：
+
+```rust
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchProjectionReadiness {
+    Complete,
+    Lagging,
+    Rebuilding,
+    Cleaning,
+    Failed,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchResult {
+    pub object_ref: SearchObjectRef,
+    pub matched_field: SearchField,
+    pub verified_content_revision: Option<PayloadRef>,
+    pub snippet: Option<AuthorizedSnippet>,
+    pub stable_sort_key: SearchSortKey,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchResponse {
+    pub as_of_commit_position: CommitPosition,
+    pub indexed_through_commit_position: CommitPosition,
+    pub readiness: SearchProjectionReadiness,
+    pub complete: bool,
+    pub projection_version: ProjectionVersion,
+    pub tokenizer_version: TokenizerVersion,
+    pub state_hash: Sha256Digest,
+    pub results: Vec<SearchResult>,
+    pub continuation: Option<SearchContinuation>,
+    pub failure_ref: Option<ErrorRef>,
+}
+```
+
+`complete: true` 只允许表示索引已经覆盖本次查询声明的 `as_of_commit_position`、相应清理已完成且 projection 校验通过。`Lagging`、`Rebuilding`、`Cleaning` 或 `Failed` 时即使 `results` 为空也必须返回 `complete: false` 和准确状态，客户端不得显示成“没有内容”。候选命中在返回前必须重新检查当前 principal 对原对象和原 revision 的权限，并临时解密原内容确认真实匹配；fingerprint、过期 snippet、标题或 metadata 命中都不能绕过这次检查。权限变化后无法重新确认的候选必须删除或变成不泄露内容的 opaque 结果，而不是展示旧 snippet。
+
+Message 和 Artifact 正文默认进入这份可重建 projection。Source 名称和公开 metadata 默认可索引，Source 正文只有 Workspace 明确启用后才进入；开关关闭、权限撤销或永久删除会把 readiness 置为 `Cleaning`，直到相应词项和 snippet cache 已验证清除。受保护正文只保存 keyed fingerprint，不保存明文词项、可逆 token dictionary 或绕过 Session deletion key 的副本。
+
+通知同样不是第二份任务状态。Runtime 只根据已经提交的领域事件和当时有效的通知策略创建持久、可重建的 outbox intent：
+
+```rust
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationIntent {
+    pub notification_id: NotificationId,
+    pub source_event_id: EventId,
+    pub policy_ref: ResolvedPolicyResource,
+    pub channel: NotificationChannel,
+    pub recipient_scope: NotificationRecipientScope,
+    pub privacy_class: NotificationPrivacyClass,
+    pub title_key: NotificationTemplateKey,
+    pub redacted_arguments: BTreeMap<String, RedactedValue>,
+    pub deduplication_id: Sha256Digest,
+    pub created_at: Timestamp,
+}
+```
+
+`deduplication_id` 由 source event ID、通知策略 hash、channel 和 recipient scope 的 canonical bytes 稳定计算。创建 intent 与 outbox checkpoint 幂等提交；重放、进程重启或重复观察同一事件不能产生第二条 intent。Desktop、TUI 和系统通知 adapter 只负责投递，使用稳定 ID 作为平台通知标识，并把 accepted/failed checkpoint 幂等写回 outbox；不支持幂等投递的平台必须明确记录 `delivery_outcome_unknown`，不能声称 exactly-once。投递成功、失败或未知都不能推进 Run/Team/Artifact 状态。投递 attempt、失败和重试进入诊断流；默认内容只包含定位所需的最小状态和 opaque ID，锁屏通知不得带用户正文、Source 标题、Tool 参数、私有能力名称或 secret。
+
+DuckDB 默认不进入发行包。未来启用时只读取脱敏结构化 projection；不得保存可绕过 Session deletion key 的正文、token dictionary 或解密密钥。
+
+Runtime store owner 使用 lock 中的 process identity、启动时间、generation 和 endpoint metadata 检测冲突；不得仅凭 PID 或文件存在与否删除锁。Phase 0 的进程内 TUI 可以成为唯一 owner，第二进程得到明确 busy 错误；多客户端协议切片启用后，owner 暴露用户私有本地 endpoint，Desktop/TUI 都连接它。启动者退出时，存在 active Run 或其他 client 的 owner 不得被一并误杀。
+
+Session control lease 带 `lease_id`、generation、owner client、acquired/renewed deadline。acquire、transfer、release 和经过 Runtime 判定的 expiry 是持久事件；高频 heartbeat 是 transient，不进入 Ledger。每条用户 mutation command 携带当前 lease ID/generation；缺少租约返回 `SESSION_CONTROL_LEASE_REQUIRED`，旧 generation 返回 `SESSION_CONTROL_LEASE_STALE`。在线移交在一个 transaction 中递增 generation、授予新 owner 并使旧 generation 失效：移交前已经 commit 的命令保持真实，尚未 commit、延迟到达或重试的旧 generation 命令全部拒绝，不能在新 owner 后补写。失联只在 Runtime 验证 heartbeat deadline 和 client connection generation 后提交 expiry，不能由另一个客户端自行宣布过期。read/query/subscription 不需要 control lease；写入权移交不提交、复制或合并任一客户端的未发送草稿，旧客户端只在自己的加密本地状态中保留它。
 
 ## 12. 实时语音交互
 
@@ -1354,6 +2414,76 @@ Voice Session 只能由用户显式开启。开启后输入与输出是两个正
 Voice Session 归属于 Thread，可跨多个 Run 保持开启；每个 Run 仍引用不可变 `ResolvedVoiceSnapshot`。在活跃 Run 中开启语音，只有该 Run 已预解析相同 snapshot hash 时才能激活并从下一个 eligible milestone 开始播报；否则返回 `VOICE_SNAPSHOT_MISSING`，新配置只进入下一 Run，不能热插入 provider 扩权。
 
 ```rust
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VoiceSessionLifecycle {
+    Starting,
+    Active,
+    Stopping,
+    Stopped,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VoiceInputState {
+    Idle,
+    Listening,
+    Transcribing,
+    Finalizing,
+    AwaitingConfirmation,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VoiceOutputState {
+    Idle,
+    Composing,
+    Validating,
+    Synthesizing,
+    Playing,
+    Interrupted,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VoiceStopReason {
+    UserRequested,
+    PermissionLost,
+    DeviceLost,
+    AdapterDisconnected,
+    ProviderFailure,
+    RuntimeShutdown,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceSessionState {
+    pub voice_session_id: VoiceSessionId,
+    pub thread_id: ThreadId,
+    pub lifecycle: VoiceSessionLifecycle,
+    pub input_state: VoiceInputState,
+    pub output_state: VoiceOutputState,
+    pub active_snapshot_hash: Sha256Digest,
+    pub started_event_id: EventId,
+    pub last_event_id: EventId,
+    pub termination: Option<VoiceSessionTermination>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceSessionTermination {
+    pub reason: VoiceStopReason,
+    pub initiator: ActorRef,
+    pub requested_at: Option<Timestamp>,
+    pub effective_at: Timestamp,
+    pub last_audio_segment_id: Option<AudioSegmentId>,
+    pub last_playback_offset_ms: Option<u64>,
+    pub error_ref: Option<ErrorRef>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResolvedVoiceSnapshot {
@@ -1382,6 +2512,8 @@ pub struct VoiceBriefPolicy {
 }
 ```
 
+Input、Output、Voice Session lifecycle、Run 和 Thread 分别迁移。Voice Session reducer 可以要求 Native Audio adapter 停止 capture/playback，并记录 acknowledgement，但不能替 Thread reducer 终止 Run；Thread reducer 也不能用 Run termination 伪造 Voice Session stop。每个进入终态的 Voice Session 恰好有一个 `VoiceSessionTermination`，且停止 capture、停止 playback 与提交 termination 的失败都必须可见。
+
 STT、TTS、voice ID、codec、sample rate、locale、duplex/echo policy、brief composer model/skill、预算、重试策略和 provider content hash 都进入 Run/Voice snapshot。切换到未解析的 provider 或 voice 需要新快照；不能由 Desktop 私自 fallback 到系统声音。
 
 Effective Voice policy 是 `Runtime 安全上限 ∩ 用户显式设置 ∩ Expert/Team 声明`。Expert 可以建议 milestone 与最大时长，但不能强制开启麦克风、扩大 retention、选择用户未授权的云 provider 或阻止用户随时 stop。
@@ -1390,14 +2522,105 @@ Native Audio adapter 必须在 start 时报告 full-duplex、echo control、rout
 
 ### 12.2 输入语音与转写
 
+```rust
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioDirection { Capture, Playback }
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioRetentionState {
+    TransientStaging,
+    SessionEncrypted,
+    HashOnly,
+    DeletionFailed,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TranscriptDeliveryPolicy {
+    AwaitConfirmation,
+    AutoSubmit,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TranscriptSubmissionKind {
+    UserConfirmed,
+    AutoSubmitted,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioStreamDescriptor {
+    pub stream_id: AudioStreamId,
+    pub voice_session_id: VoiceSessionId,
+    pub generation: u64,
+    pub direction: AudioDirection,
+    pub protocol_version: ProtocolVersion,
+    pub format: AudioFormat,
+    pub max_frame_bytes: u32,
+    pub max_buffered_frames: u32,
+    pub descriptor_hash: Sha256Digest,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioSegmentRecord {
+    pub segment_id: AudioSegmentId,
+    pub stream_id: AudioStreamId,
+    pub generation: u64,
+    pub first_sequence: u64,
+    pub last_sequence: u64,
+    pub format: AudioFormat,
+    pub duration_ms: u64,
+    pub byte_length: u64,
+    pub audio_hash: Sha256Digest,
+    pub payload_ref: Option<PayloadRef>,
+    pub retention_state: AudioRetentionState,
+    pub ended_by_event_id: EventId,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FinalTranscriptRecord {
+    pub transcript_revision_id: TranscriptRevisionId,
+    pub voice_session_id: VoiceSessionId,
+    pub audio_segment_id: AudioSegmentId,
+    pub audio_hash: Sha256Digest,
+    pub stt_call_id: SttCallId,
+    pub stt_resource_ref: ResourceRef,
+    pub content_ref: PayloadRef,
+    pub content_hash: Sha256Digest,
+    pub content_code_point_length: u64,
+    pub locale: String,
+    pub delivery_policy: TranscriptDeliveryPolicy,
+    pub finalized_by_event_id: EventId,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptSubmissionRecord {
+    pub transcript_revision_id: TranscriptRevisionId,
+    pub kind: TranscriptSubmissionKind,
+    pub message_revision_id: MessageRevisionId,
+    pub submitted_by: ActorRef,
+    pub submitted_by_event_id: EventId,
+}
+```
+
 - 麦克风 PCM frame 是短生命周期 transport data，不逐帧写入 Event Ledger；ledger 记录 stream/segment ID、sequence range、时间、格式、字节数和 rolling hash；
 - VAD 只决定 segment 边界，不获得 Tool 权限，也不能把背景声音直接变成命令；
 - STT partial transcript 是 provisional UI event，不能进入 Model Context、Thread Context 或触发 Tool；
-- STT final transcript 封存为用户 Message 和 `UserAudio` Source，记录 audio segment hash、STT call、model、locale、置信元数据和 retention 状态；
+- STT final transcript 先封存为 `TranscriptRevision` 和 `UserAudio` Source，记录 audio segment hash、STT call、model、locale、置信元数据和 retention 状态；用户确认或 auto-submit 时才创建 Message/Turn；
 - 用户修改误识别文本时创建新的 `HumanEdit` origin/revision，保留原 transcript 和 audio lineage，不原地覆盖；
 - 语音用户输入与键盘输入具有相同权限。涉及副作用的 Tool 仍经过 `allow/deny/ask`，不能把说话人识别当授权凭证。
 
-Raw audio retention 是显式策略：`session_encrypted` 在本地加密 blob store 保留可回放 Source，`hash_only_after_transcription` 在 final transcript 提交后删除 payload 但保留 hash 和删除事件。UI 必须显示当前策略；日志和 crash report 不写 PCM、完整 transcript 或声纹数据。
+`AudioStreamDescriptor` 在第一帧前固定；sequence gap、generation/format 漂移、frame 超限、buffer overrun 或 channel disconnect 使相关输入/输出流明确失败，不能跳过坏帧继续。Event Ledger 不保存逐帧 payload，只保存 `AudioSegmentRecord`、hash、范围和终态；原生客户端缓存也不能在重启后补造缺失 segment。
+
+partial 不创建 `FinalTranscriptRecord`；final 先原子提交 transcript、UserAudio/STT lineage 和 retention 结果。`delivery_policy` 固定本段 final 是等待确认还是自动发送；真正发送时另建不可变 `TranscriptSubmissionRecord` 和恰好一个 Message/Turn，不修改 final transcript。重复 final、确认或自动发送命令按 transcript revision 幂等，不能生成两个 Turn。
+
+Raw audio retention 是显式策略：`session_encrypted` 在本地加密 blob store 保留可回放 Source；`hash_only_after_transcription` 在确认前只保留用独立 segment data key 加密的临时 staging。用户确认或 auto-submit 时，同一个 canonical transaction 创建 `TranscriptSubmissionRecord`、Message/Turn，销毁该 segment key 的唯一包装引用，并提交 `payload_ref: None`、audio hash 和 deletion receipt；事务失败则发送和密钥销毁都不成立。commit 后即使密文文件清理延迟也已不可解密，清理失败形成可见 maintenance error，但不会让 Ledger 虚假声称可回放。UI 必须显示当前策略；日志和 crash report 不写 PCM、完整 transcript 或声纹数据。
 
 ### 12.3 阶段总结与 TTS
 
@@ -1425,11 +2648,55 @@ eligible milestone events / validated artifacts
 
 `SpokenBriefText` 是 `role: intermediate`、`audience: user` 的不可变 Artifact，必须在播放前通过 origin/evidence/reference 校验。TTS 只能合成其精确文本 hash；TTS call 和 voice 是音频 origin，不是事实 Evidence。TTS 失败保留文字 Brief 并产生显式错误，不静默切换 provider；只有 `RunSnapshot` 内列出的 retry/fallback attempt 才能执行，且每次 attempt 都写 Trace。
 
+Milestone eligibility、coalescing、Brief Context、`SpokenBriefText` 和 TTS request 都由公共 Runtime 产生并提交。Desktop/native audio adapter 只负责权限、设备、capture、playback 和真实 acknowledgement，不能依据 UI 状态另写或播放一份未进入 Ledger/Artifact/Provenance 的摘要。
+
 最终 deliverable 的语音版本是 published Artifact 的派生 media representation，不能成为另一份内容不同的“口头最终答案”。进度 Brief 不进入 Conversation 的最终回答位置。
 
 ### 12.4 音频来源与时间轴
 
+```rust
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioAlignmentPrecision {
+    ProviderWordOrPhoneme,
+    WholeSegment,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioTextMapping {
+    pub audio_segment_id: AudioSegmentId,
+    pub audio_start_ms: u64,
+    pub audio_end_ms: u64,
+    pub spoken_text_artifact_ref: ArtifactRef,
+    pub text_range: TextRange,
+    pub text_content_hash: Sha256Digest,
+    pub text_content_code_point_length: u64,
+    pub precision: AudioAlignmentPrecision,
+    pub provider_alignment_hash: Option<Sha256Digest>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlaybackOutcome { Completed, Interrupted, Failed }
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaybackAcknowledgement {
+    pub playback_id: PlaybackId,
+    pub voice_session_id: VoiceSessionId,
+    pub audio_segment_id: AudioSegmentId,
+    pub client_instance_id: ClientInstanceId,
+    pub outcome: PlaybackOutcome,
+    pub played_until_ms: u64,
+    pub audio_hash: Sha256Digest,
+    pub acknowledged_by_event_id: EventId,
+}
+```
+
 TTS Provider 应返回 word/phoneme alignment；无法提供精细 alignment 时，Runtime 按独立合成 segment 建立保守的整段映射，不能猜测单词时间。每段可听输出都保存：spoken text Artifact ref、TTS call ID、voice/model ref、audio hash、segment/sequence、playback offset 和 alignment hash。
+
+provider alignment 的每个时间范围必须连续、在音频时长内且指向 exact spoken text hash/range；校验失败不能降级成伪造的词级位置。若该 TTS contract 允许无精细 alignment，Runtime 丢弃无效 mapping 并生成一个明确 `WholeSegment` mapping；若合同要求精细 alignment，则 TTS call 失败。客户端只提交真实设备播放的 acknowledgement，不能仅因收到完整音频就报告 `Completed`。
 
 用户点击 transcript 字词或拖动音频时间轴时，客户端先映射到 spoken text range，再沿现有 Origin/Evidence/Trace 查询来源。即使 retention policy 不保留音频 payload，文字、alignment metadata、audio hash 和 Trace 仍保留；UI 必须明确音频本体已不可回放。
 
@@ -1483,7 +2750,9 @@ TUI 的 provenance 数据不是简化版，只是交互形式不同。
 
 TUI 默认在同一进程内使用 Runtime SDK。所有事件先进入统一 event reducer，再驱动 UI，避免 UI callback 直接修改 Runtime 状态。
 
-用于测试或故障隔离时，TUI 可以切换到 public `arcwise-runtime` helper；两个模式共享协议 fixtures 与 golden artifacts。
+TUI 的 Run、Message、Artifact、错误、权限和 Provenance 视图只来自公共投影；滚动位置、焦点、选区、筛选和未发送草稿是本地 presentation state。需要跨重启恢复的草稿用平台 secure-store 管理的独立 client-state key 加密，不能写入 Ledger 或混入非交互命令输出。event gap、hash mismatch 或 projection version 不兼容时，TUI 停止 mutation、标记当前视图未同步并 replay；不能继续拿旧缓存显示为最新结果。
+
+Phase 0 不构建或测试空的 helper transport。Desktop 切片激活 public `arcwise-runtime` helper 后，TUI 才可以在测试或故障隔离模式连接 helper；两个模式必须共享 command/event schema、行为 fixtures 和 golden projection，并产生相同的领域结果。
 
 ## 14. Arcwise Desktop 公共边界
 
@@ -1513,11 +2782,22 @@ TUI 默认在同一进程内使用 Runtime SDK。所有事件先进入统一 eve
 
 ### 14.2 商业授权边界
 
-- 客户端启动或商业服务调用时验证 entitlement。
+- Desktop entitlement client 在登录、购买、下载和在线续期时调用商业服务，并把最小签名 authorization proof 交给公共 Capability Resolver；账号、支付、商店 token 和 private registry credential 不进入 Runtime。
+- Runtime 只验证 proof 对 exact package、issuer signature 和时间范围的覆盖，并把 proof digest 固定到 Run Snapshot；它不自行查询账户或商业服务。
 - Runtime 不接收“降低正确性”的 edition flag。
 - License 失败返回明确产品错误，不把 Runtime 结果改写成空内容。
-- 离线授权宽限期是显式策略，状态和到期时间可见，不用无限 fallback。
+- 离线授权宽限期最多 30 天，状态和到期时间可见，不用无限 fallback；Run 中到期不打断当前 Run，到期后阻止新 Run。
 - 私有 capability package 的下载权限由 registry 控制；本地执行仍走公共 Runtime。
+
+### 14.3 私有客户端内部所有权
+
+macOS App 只拥有 SwiftUI scenes/views、原生交互、Inspector、权限 sheet 和 Helper 监管，只消费 generated Swift protocol types 与 `desktop-domain` presentation model。`desktop-domain` 只拥有 selection、window/panel state、只读 client projection checkpoint、同步状态和 control-lease presentation；它不能复制 Run、Artifact、Trace 或权限状态机，也不能把 checkpoint 当当前事实。
+
+草稿恢复默认关闭。用户启用后，TUI/Desktop 各自在本机使用平台 secure store 包装的独立 key，只加密保存最新未发送草稿，不记录逐键历史，也不跨客户端自动同步。只有 Runtime 成功提交输入后草稿才变成领域事实；发送成功、明确丢弃、Session 删除回执或 retention 到期必须清除本地密文。断线时可以继续编辑草稿，但不能离线排队 mutation。
+
+`native-audio` 只负责 AVFoundation capture/playback、权限、设备变化、真实 sample level、PCM frame 和实际 playback acknowledgement。VAD、STT/TTS、milestone Brief、barge-in 决策和 audio provenance 全部属于公共 Voice；stop、disconnect 或 permission loss 后必须停止采集。
+
+`licensing-client` 只拥有商业账户/购买/续期服务、private registry credential、安全存储和最小签名 authorization proof 获取；它只控制商业 package availability。`update-client` 只拥有签名 Desktop 与随附 released Runtime bundle 的检查、下载、校验、原子安装和回滚；capability package 更新仍属于公共 Capability Resolver。两者不得 patch Runtime、改变公共协议/校验或用 edition flag 降低正确性。
 
 ## 15. 当前 macOS UI 架构
 
@@ -1598,12 +2878,14 @@ struct ArcwiseApp: App {
 ### 15.5 SwiftUI 状态所有权
 
 - `@State` 持有根 `@Observable AppModel`；
-- `@SceneStorage` 保存窗口级 Session/Artifact selection 和 Inspector 状态；
-- `@AppStorage` 保存普通偏好；
+- `@SceneStorage` 只保存窗口级 Session/Artifact selection、滚动位置和 Inspector 状态，不保存领域事实；
+- `@AppStorage` 只保存不属于公共 Profile 设置的客户端 presentation preference；产品通用设置通过 Runtime 的 Profile revision 写入；
+- 需要恢复的 Composer 草稿进入独立加密 client-state store，不进入 `@SceneStorage` 明文、Ledger、搜索、诊断或 Provenance；
 - Keychain 保存 credential；
 - `RuntimeClient`、`SourceClient`、`UpdateClient` 使用 actor；
 - `VoiceSessionController` 与 `NativeAudioController` 使用独立 actor；View 不持有 audio engine callback 状态；
-- View 不解析 NDJSON、不保存 helper process handle、不直接写 SQLite。
+- View 不解析 NDJSON、不保存 helper process handle、不直接写 SQLite；
+- `AppModel` 只有在 client projection 连续应用到声明水位且 state hash 校验通过时才进入 current；stale、replaying、invalid 或 incompatible 状态下禁止 mutation，并给所有可能过期的结果统一加状态说明。
 
 ### 15.6 Voice UI
 
@@ -1662,17 +2944,25 @@ Windows 是闭源 Desktop 的未来产品面，不属于当前实现阶段。
 
 ## 17. Runtime Protocol
 
+本节定义 Desktop 和后续多客户端切片启用时必须实现的公共协议；Phase 0 只实现同语义的 Rust command/event interface，不启动 listener，也不以 mock helper 声称协议已经交付。
+
 ### 17.1 Transport
 
-Desktop App 启动并监管随应用签名分发的 Runtime helper。控制面使用 JSON-RPC 风格 NDJSON 通过 stdin/stdout 通信，不监听 localhost 端口。实时 PCM/encoded audio 不做 base64 NDJSON；App 启动 helper 时额外传入继承的全双工 socketpair file descriptor，使用版本化 length-prefixed binary frame。
+Phase 0 TUI 在进程内成为 canonical store owner，不启动协议 listener；第二进程尝试打开同一 store 时得到明确 busy/owner 错误。多客户端协议切片启用后，store owner 使用用户私有本地 endpoint：macOS/Linux 使用权限为当前 OS 用户的 Unix domain socket，Windows 阶段使用 named pipe。控制面在每条连接上使用 JSON-RPC 风格 NDJSON，不监听 TCP/localhost 端口；Runtime 通过 peer credential、store generation、handshake version/build hash 校验客户端，不能只相信客户端声明的名称。
 
-- stdout 每行只能是一个完整协议 JSON；
-- stderr 只输出结构化诊断；
+Desktop App 优先连接兼容的现有 store owner；没有 owner 时启动并监管随应用签名分发的 Runtime helper。TUI 同样连接已有 owner，或在没有 owner 时以相同公开 Runtime 创建 owner。已有 owner 版本/hash 不兼容时明确失败，禁止另起第二个 writer。实时 PCM/encoded audio 不做 base64 NDJSON；原生音频客户端与 helper 协商独立全双工 socketpair/channel，使用版本化 length-prefixed binary frame。
+
+- 每个控制连接的一行只能是一个完整协议 JSON；
+- helper stdout/stderr 不承载领域成功响应，只输出受控生命周期/结构化诊断；
+- endpoint discovery record 只保存 socket/pipe、owner process identity、generation 和兼容信息，不保存 credential 或用户正文；stale owner 必须通过 OS lock 与 process identity 共同验证；
 - audio frame header 包含 protocol version、voice session/stream/segment ID、direction、sequence、monotonic timestamp、codec/format 和 payload length；控制事件只引用这些 ID/range/hash；
 - audio channel 使用有界 buffer 与显式 backpressure。sequence gap、frame 超限、format 漂移、buffer overrun 或 channel 断开使相关 Voice Session 失败，不能悄悄丢 frame 后继续转写；
 - App 对 helper binary、schema bundle、版本和 hash 做启动校验；
-- helper 异常退出立即失败当前 Run；
+- Desktop 只有在 OS 签名、固定 runtime build hash、schema bundle hash 和 protocol compatibility 全部通过后才能启动自带 helper；任一不符返回明确错误，不能改用未校验副本；
+- store owner 异常退出使其拥有的 active Run 进入恢复扫描，不能由任一客户端伪造成功；
 - 活跃 Run 不自动伪恢复，恢复必须基于持久化事件并由用户触发；
+- helper/control channel 断开时客户端立即进入 disconnected/stale，禁用新 mutation、停止原生 capture/playback，并保留最后可信水位；显示中的缓存必须标为未同步。supervisor 可以按版本化、有次数上限的策略重启进程，但不能自动 resume/continue Run，也不能无限重启掩盖根因；
+- 重连后必须先 handshake、从最后可信 ACK replay、校验 projection state hash，再重新启用 mutation。超过重启上限、签名/版本不兼容或 replay 仍失败时保持明确终态和诊断入口；
 - helper 是 public runtime release 的不可修改 artifact，私有仓库只 pin 版本和 checksum。
 
 ### 17.2 Handshake
@@ -1708,15 +2998,32 @@ pub struct ProtocolHandshakeResponse {
 ```text
 protocol.handshake
 run.start
-run.cancel
+run.queue.create
+run.queue.update
+run.queue.cancel
+run.stop
+run.continue
 run.resume
 run.get
 event.replay
 event.subscribe
 event.ack
+search.query
+search.status
+settings.list
+settings.get
+settings.put
+settings.delete
+settings.resolve_run
+notification.list
+notification.delivery.report
 session.list
 session.open
 session.close
+session.delete
+session.control.acquire
+session.control.transfer
+session.control.release
 thread.fork
 thread.close
 user.action.record
@@ -1728,54 +3035,152 @@ thread.context.refresh
 artifact.list
 artifact.get
 artifact.traceQuery
+provenance.export
+provenance.verifyExport
 sandbox.getCapabilities
 sandbox.getExecution
 source.get
+source.listRevisions
 evidence.get
 expert.list
 expert.resolve
 team.list
 team.resolve
 team.getStatus
+team.stop
+team.member.stop
+package.list
+package.get
+package.resolve
+package.install.local
+package.update.check
+package.update.install
+package.publisher.trust
+package.publisher.untrust
+package.lock.export
+package.lock.import
 capability.group.activate
 capability.group.deactivate
 interaction.respond
+tool.outcome.query
+tool.outcome.resolve
 voice.session.start
 voice.session.stop
 voice.session.get
+voice.input.start
+voice.input.stop
+voice.transcript.confirm
+voice.transcript.correct
+voice.playback.stop
 voice.playback.ack
 credential.provide
+diagnostics.query
+diagnostics.get_tree
+diagnostics.export.preview
+diagnostics.export.execute
+diagnostics.disclose
 ```
 
 最小 events：
 
 ```text
+run.queued
+run.queue.updated
+run.queue.cancelled
+run.snapshot.resolving
+run.snapshot.resolved
+run.snapshot.blocked
+profile.setting.written
+profile.setting.deleted
+workspace.setting.written
+workspace.setting.deleted
+run.settings.resolved
+run.settings.conflicted
 run.started
+run.stop_requested
+run.cancelling
 run.paused
 run.resumed
+run.continuation.created
 run.cancelled
 run.aborted
 session.closed
+session.control.acquired
+session.control.transferred
+session.control.released
+session.control.expired
+session.deletion.requested
+session.deletion.completed
+session.deletion.failed
 thread.closed
 team.started
+team.stop_requested
+team.stopping
+team.budget_exhausted
+team.deadline_exhausted
 team.member.started
-team.handoff
+team.member.stop_requested
 team.member.completed
+team.member.failed
+team.member.cancelled
+team.member.aborted
+team.handoff.offered
+team.handoff.accepted
+team.handoff.processing
+team.handoff.acknowledged
+team.handoff.rejected
+team.handoff.failed
+team.handoff.cancelled
+team.memory.written
+team.memory.read
+team.synthesis.eligibility.checked
+team.synthesis.started
+team.synthesis.rejected
+team.synthesis.completed
 team.completed
+team.failed
+team.cancelled
+team.aborted
+package.install.started
+package.install.completed
+package.install.failed
+package.update.checked
+package.update.staged
+package.update.activated
+package.update.failed
+package.publisher.trusted
+package.publisher.untrusted
+package.revocation.recorded
+package.lock.exported
+package.lock.imported
+package.lock.import_failed
+search.projection.lagging
+search.projection.rebuilding
+search.projection.cleaning
+search.projection.ready
+search.projection.failed
+notification.intent.created
 turn.started
 user.action.recorded
 input.contribution.recorded
 message.started
+message.preview.delta
 message.delta
 message.ended
+message.aborted
 thread.context.read
 thread.context.written
 thread.context.deleted
 thread.context.conflict
+thread.context.snapshot.refreshed
 context.assembled
+context.assembly.failed
+context.segment.omitted
 context.compression.started
 context.compression.completed
+context.compression.failed
 context.offloaded
+context.offload.failed
 capability.group.activated
 capability.group.deactivated
 interceptor.observed
@@ -1786,18 +3191,43 @@ interaction.requested
 interaction.resolved
 interaction.cancelled
 interaction.expired
-tool.started
+model.call.started
+model.attempt.started
+model.attempt.completed
+model.attempt.failed
+model.attempt.aborted
+model.call.completed
+model.call.failed
+model.call.aborted
+tool.call.started
+tool.attempt.started
+tool.attempt.completed
+tool.attempt.failed
+tool.attempt.aborted
+tool.attempt.outcome_unknown
+tool.attempt.effect.recorded
 tool.progress
-tool.completed
-tool.aborted
+tool.call.completed
+tool.call.failed
+tool.call.aborted
+tool.call.outcome_unknown
+tool.outcome.query.started
+tool.outcome.query.completed
+tool.outcome.query.failed
+tool.outcome.resolved
 sandbox.created
 sandbox.policy.applied
 sandbox.violation
 sandbox.output.discovered
+sandbox.output.imported
 sandbox.destroyed
 source.captured
 provenance.compiling
 provenance.validated
+provenance.rejected
+provenance.export.started
+provenance.export.completed
+provenance.export.failed
 artifact.sealed
 artifact.validating
 artifact.validated
@@ -1805,17 +3235,26 @@ artifact.published
 artifact.rejected
 artifact.superseded
 voice.session.started
+voice.session.stopping
 voice.session.stopped
 voice.session.failed
+voice.duplex.resolved
 voice.input.started
+voice.input.stopped
 voice.input.segment.started
 voice.input.segment.ended
+voice.audio.segment.finalized
+voice.audio.payload.deleted
 voice.transcript.partial
 voice.transcript.finalized
+voice.transcript.confirmed
+voice.transcript.auto_submitted
+voice.transcript.corrected
 voice.milestone.eligible
 voice.milestone.coalesced
 voice.brief.composing
 voice.brief.validated
+voice.brief.rejected
 voice.tts.started
 voice.tts.audio.available
 voice.tts.completed
@@ -1823,35 +3262,110 @@ voice.tts.failed
 voice.playback.started
 voice.playback.completed
 voice.playback.interrupted
+voice.playback.failed
 voice.barge_in.detected
 voice.audio.channel.failed
 credential.request
+run.budget_exhausted
+run.deadline_exhausted
 run.failed
 run.completed
 ```
 
-持久服务端事件包含 `protocolVersion`、`commitPosition`、`threadId`、`sequence`、`eventId` 和 `traceId`，Run 相关事件还包含 `runId`；它们是 Canonical Event Ledger 的协议投影。客户端在本地事务中连续验证、fold 并持久化事件后，使用 `event.ack(lastAppliedCommitPosition)` 发送应用层累计 ACK；断线后使用该位置调用 `event.replay` 或 `event.subscribe`。重复投递由 `eventId` 和 hash 幂等处理，位置或 Thread sequence gap、hash 不一致和非法生命周期使客户端停止 fold 并重放，不能跳过错误继续显示。
+`settings.put/delete` 的 scope 只能是 Profile 或 Workspace，并必须携带 expected revision；单次任务值通过 `run.start` 或 queued plan revision 提交，不写成共享设置。`settings.resolve_run` 是只读预检，实际激活仍由 Run reducer 在同一 transaction 固定设置结果与 snapshot。Profile/Workspace 设置事件用于重建版本历史；`run.settings.resolved/conflicted` 记录这次 Run 实际看到的输入水位、最终值来源、冲突和 settings hash。
 
-所有改变状态的 client command 携带稳定 `commandId`、`idempotencyKey`、`clientInstanceId` 和可选 `expectedThreadSequence`。Runtime 在同一事务中提交幂等记录、领域事件和 command result digest，commit 成功后才返回 accepted；响应丢失时，相同命令返回原 committed result，相同 key 不同 payload 返回硬错误。查询方法不需要幂等记录。
+`search.query/status` 始终返回索引水位、readiness、`complete` 和 state hash。`notification.intent.created` 只能由 Runtime 的 committed-event projector 幂等产生，外部客户端不能调用一个“创建通知”方法；`notification.delivery.report` 幂等更新 outbox delivery checkpoint 并生成关联诊断，不生成任务状态事件。诊断导出必须先 `diagnostics.export.preview` 得到固定 plan，再用该 plan hash 调用 `diagnostics.export.execute`；`diagnostics.disclose` 是本地 bundle 生成之后、针对 exact bundle digest 的另一项显式用户动作。
+
+`run.start` 只为当前没有 active Run 的 Thread 创建并激活新 Run；已有 active Run 时使用 `run.queue.create`。`run.queue.update` 创建新的 plan revision，`run.queue.cancel` 只终止尚未激活的 queued Run。`run.stop` 请求安全停止 active Run。`run.resume` 只恢复仍在等待持久 `PendingInteraction` 的同一 Run；`run.continue` 从已经终止的 Run 创建新的 continuation Run，适用于崩溃恢复、停止后继续、增加预算或采用新设置。客户端不得用这些方法互相代替。
+
+Team member 仍然提交完整的 `run.*`、`model.*`、`tool.*`、`sandbox.*` 和 Artifact/Provenance 事件，并在 scope 中携带 `teamRunId`、`memberId` 与 `memberRunId`；`team.member.*` 只记录 TeamRun 对成员生命周期的编排关系，不能替代成员自己的 Run 终止记录。`team.stop` 与 `team.member.stop` 是带 control lease 的用户 mutation；重复命令必须幂等，且只有 TeamRun reducer 可以据此推进 Team 状态。影响成员 Model Context 的 `team.memory.read` 必须在对应 `context.assembled` 前持久化 exact entry revision，未采用的浏览查询不伪造成模型读取。
+
+`package.install.local`、`package.update.install`、publisher trust 变化和 lock import/export 是 Workspace scope mutation，只能由 Workspace admission owner 接受，并携带当前 Workspace 管理授权和幂等 key。安装/更新只有在完整验证与 Workspace transaction 成功后才可被 `package.resolve` 看见；staging 或 `package.update.staged` 不是已安装能力。TUF freshness 用于 catalog/update 元数据和新增安装，不要求每个公开能力 Run 都联网；离线激活只使用已经验证的本地 exact package、持久 trust 和已知 revocation 水位，商业能力另受 proof 的 `offline_until` 限制。
+
+每个逻辑 ModelCall/ToolCall 有稳定 call ID；每次实际请求使用新的 attempt ID，并由 `attempt.started` 与恰好一个 attempt terminal event 闭合。call terminal event 只能在全部 attempt 已闭合后提交。最终成功不得删除、覆盖或折叠掉之前失败的 attempt。`tool.attempt.outcome_unknown` 和 `tool.call.outcome_unknown` 会阻止依赖它们的自动重试、Run continuation 与 queued Run 激活，直到外部结果得到明确处理。
+
+`tool.outcome.query` 只能使用原 Tool/provider 暴露的只读 operation-status contract 和已保存的 `operation_ref`，查询自身也有 call/attempt/timeout 记录。`tool.outcome.resolve` 只接受经过校验的 provider receipt/status，或带 actor、Source revision、内容 hash 和 schema 校验的人工外部结果；一句没有依据的“应该成功了”不能把状态改成 `applied` 或 `known_not_applied`。用户可以明确放弃继续处理，但放弃只结束阻塞，不会把未知外部结果改写成已失败、已撤销或未执行。
+
+`provenance.export` 是会写外部文件的用户 mutation，必须记录选择范围、授权/脱敏策略 hash、目标引用、manifest digest、signature status 和恰好一个 completed/failed 终态；日志和 Ledger 不保存明文导出路径或正文。`provenance.verifyExport` 是只读验证，可以针对任意本地包返回 schema、digest、entry、closure 和 signature 检查结果，不因“文件来自 Arcwise”而跳过验证。
+
+`source.get` 必须接收 exact `SourceRevisionRef`，不能仅凭 `source_id` 自动选择“最新内容”；`source.listRevisions` 只返回调用者有权查看的 revision 列表和关系。Evidence、Lineage、Artifact、Model Context 与 export manifest 中的 Source 引用一律包含 revision ID。
+
+持久服务端事件包含 `protocolVersion`、`commitPosition`、带 Profile/Workspace/Session/Thread ID 的 typed `scope`、`scopeSequence`、`eventId` 和 `traceId`，Run 相关事件还包含 `runId`；它们是 Canonical Event Ledger 的协议投影。客户端在本地事务中连续验证、fold 并持久化事件后，使用 `event.ack(lastAppliedCommitPosition)` 发送应用层累计 ACK；断线后使用该位置调用 `event.replay` 或 `event.subscribe`。重复投递由 `eventId` 和 hash 幂等处理，commit position/scope sequence gap、hash 不一致和非法生命周期使客户端停止 fold 并重放，不能跳过错误继续显示。
+
+所有改变状态的 client command 携带稳定 `commandId`、`idempotencyKey`、`clientInstanceId`、typed command scope 和可选 `expectedScopeSequence`。Session/Thread 用户 mutation 另带 `sessionControlLeaseId` 与 generation；Workspace scope 的 package/trust mutation 另带当前 Workspace 管理授权，不能借某个 Session lease 修改全局能力。Runtime 在同一事务中提交幂等记录、领域事件、canonical lineage/payload refs 和 command result digest，commit 成功后才返回 accepted；响应丢失时，相同命令返回原 committed result，相同 key 不同 payload 返回硬错误。查询方法不需要幂等或 control lease。
 
 `session.list` 返回一致性摘要快照及 `asOfCommitPosition`、projection version 和 state hash；客户端从该水位之后订阅事件，消除“拉取摘要后、建立订阅前”的漏窗。Session Summary 只由持久事件确定性 fold，包含其 `appliedCommitPosition`；投影落后或失败时必须显示同步/错误状态，不能以旧摘要声称最新。
 
-`voice.transcript.partial` 与 `voice.tts.audio.available` 是明确标记 `durability: transient` 的流通知，只含独立 `streamSequence`，不进入 Event Ledger、不能在 Model Context 中使用，也不由 `event.replay` 返回；final transcript、segment hash、Brief、TTS result 和 playback acknowledgement 都是持久事件。解析失败、schema 不匹配、未知 request ID、commit position/sequence 跳跃、hash 不一致或事件顺序非法时中止相关 Run/Voice Session。
+`message.preview.delta`、`voice.transcript.partial` 与 `voice.tts.audio.available` 是明确标记 `durability: transient` 的流通知，只含独立 `streamSequence`，不进入 Event Ledger、不能在 Model Context 中使用，也不由 `event.replay` 返回。`message.delta` 是 Runtime 合并后写入 Ledger 的持久事件；final transcript、segment hash、Brief、TTS result 和 playback acknowledgement 同样持久。解析失败、schema 不匹配、未知 request ID、commit position/sequence 跳跃、hash 不一致或事件顺序非法时中止相关 Run/Voice Session。
 
 ### 17.4 Credential Broker
 
-- TUI 使用用户配置的公共 credential provider；具体后端按平台适配。
-- macOS Desktop 从 Keychain 按 `credential.request` 读取并通过私有 pipe 返回单次 credential。
-- Windows Desktop 未来使用 Windows Credential Manager。
-- credential 不写 helper 环境变量、Session、Trace、stdout、stderr 或 crash report。
-- broker 拒绝或读取失败时 provider call 明确失败，不降级到匿名请求。
+- TUI 使用用户配置的公共 credential-store adapter；macOS Desktop 从 Keychain、未来 Windows 从 Credential Manager 按 `credential.request` 解析 provider/Tool credential 的 opaque handle。正文密钥使用 6.7 与 11.5 定义的独立 key-store contract。
+- request 必须绑定 exact principal、call、resource、scope、expiry 和 single-use 约束；授权由 Runtime/Policy 在调用 Broker 前完成，Broker 只强制验证绑定并通过受控 channel 短暂交付。
+- credential 不写 helper 环境变量、Session、Ledger、Trace、Context、Artifact、Source、普通 RPC、stdout/stderr、日志、诊断包或 crash report；Arcwise 持久层只保存 opaque ref 和不含 secret 的使用审计。
+- broker 拒绝、handle stale/mismatch、secure store 或 transport 失败时 provider/Tool call 明确失败，不降级匿名请求、不搜索环境变量，也不静默换凭据。
+
+### 17.5 客户端投影与本地状态
+
+Desktop、TUI 全屏模式和普通命令共享同一条原则：领域事实来自 Runtime，客户端只保存可丢弃的只读投影和明确分离的 presentation state。公共客户端同步状态至少表达：
+
+```rust
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientSynchronizationState {
+    Connecting,
+    Replaying,
+    Current,
+    Stale,
+    Invalid,
+    Incompatible,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClientProjectionCheckpoint {
+    pub client_instance_id: ClientInstanceId,
+    pub protocol_version: ProtocolVersion,
+    pub projection_version: ProjectionVersion,
+    pub last_applied_commit_position: CommitPosition,
+    pub scope_heads: Vec<ScopeHead>,
+    pub projection_state_hash: Sha256Digest,
+    pub synchronization_state: ClientSynchronizationState,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalDraftEnvelope {
+    pub client_instance_id: ClientInstanceId,
+    pub workspace_id: WorkspaceId,
+    pub session_id: SessionId,
+    pub thread_id: ThreadId,
+    pub local_revision: u64,
+    pub encrypted_content_ref: EncryptedClientBlobRef,
+    pub keyed_content_fingerprint: HmacSha256Digest,
+    pub observed_control_lease_generation: Option<u64>,
+    pub updated_at: Timestamp,
+}
+```
+
+客户端只有在事件从最后 checkpoint 连续 fold、scope sequence/hash chain、projection version 和最终 state hash 全部通过时才能标记 `Current`。gap、未知必需事件、hash mismatch、非法生命周期或 reducer version 不兼容会先禁止 mutation，再 replay/rebuild；重放仍失败则保持 `Invalid` 或 `Incompatible`，不能跳过坏事件、用缓存补事实或显示默认 idle/success。read-only 查看旧内容可以保留，但所有可能过期的状态和操作都必须明确标记未同步。
+
+窗口选择、滚动、焦点、Inspector 展开状态和筛选可以按 client/window 保存，不进入公共协议。只有用户明确开启 client-local 草稿恢复时才创建 `LocalDraftEnvelope`；它只保存当前未发送草稿，不保存逐键历史。正文使用与 Session payload key 不同、由平台 secure store 包装的 client-state key 加密，metadata 不含正文、裸内容 hash 或可搜索词项。草稿不会自动在窗口、TUI/Desktop 或设备间传输；发送成功、用户明确丢弃、Session 永久删除或对应 client-state retention 到期后清除。离线客户端下次看到 Session deletion receipt 时必须在展示或恢复草稿前先清除对应密文。发送时仍由客户端提交正常 input intent，只有 Runtime 成功提交 Message/UserInput 事件后它才成为领域事实和 Origin；本地 keyed fingerprint 不能作为已发送证明。
+
+### 17.6 Helper 监管、控制租约与语义一致性
+
+helper supervisor 状态至少区分 discovering、validating、starting、connecting、replaying、ready、disconnected、incompatible、restart-exhausted 和 failed。自动重启策略固定最大尝试次数、退避和总 deadline；每次 attempt 产生关联诊断。重启只恢复 Runtime 进程和事件投影，不恢复 microphone capture、speaker playback、active Run 或待发命令。客户端在 `ready + Current` 且持有当前 Session control lease 时才允许用户 mutation。
+
+control lease 是服务端 fencing token，不是界面里的布尔值。transfer transaction 固定旧/新 client、旧/新 generation 和 commit position；旧 owner 收到 transfer event 后立即只读，尚未提交的命令即使稍后到达也由 Runtime 按 generation 拒绝。客户端不得乐观假设自己已取得写入权，也不得把本地草稿自动作为 transfer payload。Runtime 断开期间不允许离线排队用户 mutation；用户可以继续编辑本地草稿，重连、同步完成并重新取得 lease 后再明确发送。
+
+跨客户端一致性比较的是语义，不要求复制布局。领域对象的可执行/不可执行动作及稳定禁用原因属于公共 Runtime projection；客户端只把它们映射成按钮、菜单、快捷键或命令，不能各自猜测权限和状态。公共 conformance oracle 在同一 `as_of_commit_position` 至少比较：对象 ID 与状态、动作及原因、typed error 与 cause、PendingInteraction、Artifact role/status/audience、Origin/Evidence/unsupported、Source/Trace refs、结果完整性和同步状态。Desktop 使用原生 accessibility role、label、value、focus、announcement 与系统 error/selection 语义；TUI 使用稳定文字、焦点标记、键盘操作、纯文本/JSON 和无颜色表达。颜色、动画、鼠标、触摸板、VoiceOver 或终端控制字符都不能承载另一端无法获得的唯一领域信息或唯一操作。
 
 ## 18. 安全与信任
 
 - Tool 返回的网页、文件和 API 数据是不可信输入，不能被当系统指令执行。
 - 需要隔离的 Tool 只能经声明的 Sandbox Provider 执行；强隔离不可用时失败，不得回退宿主执行。
 - Sandbox image 以 digest 锁定，输入只读、输出经 importer、网络默认拒绝；guest 不能读取 credential、Session 数据库、Artifact Store 或未授权宿主路径。
-- `trusted_host` 必须按其真实名称展示并获得显式授权，不能在事件、日志或 UI 中标记为 sandboxed。
+- 未来若经 ADR 启用 `trusted_host`，必须按其真实名称展示并获得显式授权，不能在事件、日志或 UI 中标记为 sandboxed；第一版一律拒绝且不展示入口。
 - Expert 声明能力不等于获得权限；Policy Engine 按用户、项目、Run 和 Tool call 判定。
 - Tool call policy 必须产生 `allow`、`deny` 或 `ask` 及命中的 rule ID；第一版不提供绕过安全检查的 `bypass` 模式。无人响应时按 resolved policy 拒绝或保持等待，不能自行放行。
 - Capability Group activation 只能收窄 `RunSnapshot` 中已解析的能力；interceptor 与 HITL 响应也不能扩权。
@@ -1928,7 +3442,52 @@ pub struct DiagnosticFailure {
 
 ### 19.3 用户和运维查询
 
-公共 SDK 提供只读 `diagnostics.query`、`diagnostics.get_tree` 与经授权的 `diagnostics.export_bundle`。TUI 至少能从 Run、ToolCall、ModelCall 和 typed error 打开诊断树；Desktop 的 Run/Trace Inspector 显示 stage、attempt、耗时、stable code、安全摘要、cause chain、关联 Ledger/Trace refs 和 payload 是否已被 retention 清除。诊断视图不得向无权主体透露 prompt、credential、私有 capability 内容或 Source 正文。
+公共 SDK 提供只读 `diagnostics.query`、`diagnostics.get_tree` 和两步诊断导出。TUI 至少能从 Run、ToolCall、ModelCall 和 typed error 打开诊断树；Desktop 的 Run/Trace Inspector 显示 stage、attempt、耗时、stable code、安全摘要、cause chain、关联 Ledger/Trace refs 和 payload 是否已被 retention 清除。诊断视图不得向无权主体透露 prompt、credential、私有 capability 内容或 Source 正文。
+
+导出预览不是一个大概估算，而是一份不可变执行计划：
+
+```rust
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagnosticExportCategoryPlan {
+    pub category: DiagnosticCategory,
+    pub required: bool,
+    pub record_count: u64,
+    pub estimated_bytes: u64,
+    pub omission_reason: Option<StableReasonCode>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagnosticExportPlan {
+    pub plan_id: DiagnosticExportPlanId,
+    pub selected_object_refs: Vec<DiagnosticResourceRef>,
+    pub time_range: ClosedOpenTimeRange,
+    pub categories: Vec<DiagnosticExportCategoryPlan>,
+    pub as_of_ledger_commit_position: CommitPosition,
+    pub as_of_diagnostic_position: DiagnosticPosition,
+    pub estimated_bundle_bytes: u64,
+    pub permission_snapshot_hash: Sha256Digest,
+    pub redaction_policy_ref: ResolvedPolicyResource,
+    pub redaction_policy_hash: Sha256Digest,
+    pub expires_at: Timestamp,
+    pub plan_hash: Sha256Digest,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagnosticBundleReceipt {
+    pub plan_id: DiagnosticExportPlanId,
+    pub plan_hash: Sha256Digest,
+    pub bundle_digest: Sha256Digest,
+    pub manifest_hash: Sha256Digest,
+    pub created_at: Timestamp,
+}
+```
+
+preview 固定选择对象、时间范围、required/optional 类别、每类数量、预计大小、Ledger/诊断水位、权限快照、脱敏规则和 plan hash。execute 只能读取计划允许且不晚于相应水位的记录，不能顺手加入后来出现的对象或扩大时间范围。执行前重新验证 plan hash、有效期、权限和内容 revision；权限、正文、选择范围或脱敏策略发生变化时返回 stale failure，要求重新预览，不能静默缩小或扩大后继续。required 类别缺失、脱敏失败或输出清单与 plan 不一致时不生成可交付 bundle。
+
+诊断默认只保存在本机。生成本地 bundle 不等于同意上传；发送给支持服务或任意远端必须是另一项显式用户动作，授权中绑定 exact `bundle_digest`、目标和一次性用途。任何后台 telemetry、崩溃上报或 license/update 服务都不能复用本地导出同意。retention 可以删除受保护 payload，但必须留下 diagnostic/event/resource ID、时间、稳定错误码、关系、hash、redaction state 和 tombstone；被删除的正文不得由搜索索引、缓存或 bundle 恢复。搜索或诊断 projection 失败必须可见，但不能把已经提交的 Run 成功改成失败，也不能把失败改成成功。
 
 结构化字段：
 
@@ -1943,6 +3502,14 @@ interaction_id, interaction_kind, capability_group_id, interceptor_ref,
 voice_session_id, audio_stream_id, audio_segment_id, stt_call_id, tts_call_id,
 voice_ref, audio_format, audio_sequence, transcript_revision_id,
 voice_milestone_kind, spoken_brief_id, playback_offset_ms, barge_in_reason,
+search_as_of_commit_position, search_indexed_through_commit_position,
+search_readiness, search_complete, search_projection_state_hash,
+setting_key, setting_source, setting_revision, settings_hash,
+notification_id, notification_deduplication_id, notification_channel,
+diagnostic_export_plan_id, diagnostic_export_plan_hash, diagnostic_bundle_digest,
+client_synchronization_state, client_projection_state_hash,
+session_control_lease_id, session_control_lease_generation,
+helper_supervisor_state, helper_restart_attempt, client_draft_store_status,
 base_agent_policy_ref, base_agent_policy_hash, prompt_assembly_hash,
 sandbox_id, sandbox_provider_ref, sandbox_profile_hash, image_digest,
 artifact_role, artifact_status, artifact_audience,
@@ -1964,8 +3531,14 @@ event_type, sequence, status, duration_ms, error_code
 - Sandbox 启动耗时、violation、资源超限、销毁失败与 host-execution 授权；
 - intermediate 数量/字节、rejection、retention、deliverable 晋级和悬空引用；
 - origin coverage、factual evidence coverage、unsupported claims；
+- lineage query depth/rows/truncation、root closure failure、projection watermark/lag/rebuild 和 SQLite/DuckDB parity（启用时）；
 - protocol parse/sequence/compatibility failure；
 - helper crash 和 restart；
+- search projection readiness、watermark、rebuild/cleaning failure 和 permission recheck failure；
+- setting revision conflict、Run settings resolution/hash 和被阻止的启动；
+- notification intent deduplication、delivery attempt/failure 和 adapter restart；
+- diagnostic export preview/execute mismatch、redaction failure、retention tombstone 和 explicit disclosure；
+- client projection stale/invalid、replay/rebuild、control lease rejection、helper validation/restart 和 draft-store failure；
 - TUI/Desktop provenance parity；
 - Team member success、handoff count、budget usage、synthesis coverage；
 - compaction 与 export 后 lineage 完整率；
@@ -1992,11 +3565,20 @@ EVENT_ACK_INVALID
 EVENT_REPLAY_GAP
 EVENT_ID_CONFLICT
 CLIENT_CURSOR_AHEAD_OF_LEDGER
+CLIENT_PROJECTION_STALE
+CLIENT_PROJECTION_INVALID
+CLIENT_DRAFT_STORE_FAILED
 EVENT_SEQUENCE_INVALID
 EVENT_HASH_CHAIN_INVALID
 EVENT_FOLD_FAILED
 PROJECTION_CHECKPOINT_INVALID
 PROJECTION_REDUCER_VERSION_MISMATCH
+ANALYTICAL_PROJECTION_LAGGED
+ANALYTICAL_PROJECTION_INVALID
+ANALYTICAL_PROJECTION_REBUILD_FAILED
+SEARCH_PROJECTION_FAILED
+SEARCH_PERMISSION_RECHECK_FAILED
+SEARCH_INDEX_CLEANUP_FAILED
 SESSION_SUMMARY_SNAPSHOT_INVALID
 SESSION_SUMMARY_PROJECTION_LAGGED
 SESSION_SUMMARY_PROJECTION_FAILED
@@ -2009,6 +3591,16 @@ DIAGNOSTIC_REDACTION_FAILED
 DIAGNOSTIC_ASSOCIATION_INVALID
 DIAGNOSTIC_STORE_FAILED
 DIAGNOSTIC_EXPORTER_UNAVAILABLE
+DIAGNOSTIC_EXPORT_PLAN_STALE
+DIAGNOSTIC_EXPORT_SCOPE_MISMATCH
+DIAGNOSTIC_REMOTE_CONSENT_REQUIRED
+SETTING_REVISION_CONFLICT
+SETTING_RESOLUTION_CONFLICT
+NOTIFICATION_INTENT_INVALID
+SESSION_CONTROL_LEASE_REQUIRED
+SESSION_CONTROL_LEASE_STALE
+RUNTIME_HELPER_SIGNATURE_INVALID
+RUNTIME_RESTART_EXHAUSTED
 INTERACTION_NOT_FOUND
 INTERACTION_RESPONSE_INVALID
 INTERACTION_EXPIRED
@@ -2048,6 +3640,9 @@ SANDBOX_OUTPUT_INVALID
 HOST_EXECUTION_NOT_AUTHORIZED
 SOURCE_CAPTURE_FAILED
 EVIDENCE_REFERENCE_INVALID
+LINEAGE_REFERENCE_INVALID
+LINEAGE_CYCLE_DETECTED
+LINEAGE_ROOT_CLOSURE_INCOMPLETE
 PROVENANCE_COVERAGE_INCOMPLETE
 SOURCE_ACCESS_DENIED
 PROTOCOL_INCOMPATIBLE
@@ -2060,9 +3655,22 @@ ARTIFACT_STATE_TRANSITION_INVALID
 ARTIFACT_ROLE_INVALID
 ARTIFACT_IMPORT_FAILED
 ARTIFACT_INTERMEDIATE_UNVALIDATED
+PACKAGE_MANIFEST_INVALID
+PACKAGE_IDENTITY_CONFLICT
+PACKAGE_SIGNATURE_INVALID
+PACKAGE_PUBLISHER_UNTRUSTED
+PACKAGE_DEPENDENCY_MISSING
+PACKAGE_DEPENDENCY_CYCLE
+PACKAGE_DEPENDENCY_CONFLICT
+PACKAGE_REVOKED
+PACKAGE_INSTALL_FAILED
+REGISTRY_METADATA_INVALID
+REGISTRY_METADATA_EXPIRED
+CAPABILITY_ADMISSION_PROOF_INVALID
+CAPABILITY_ADMISSION_PROOF_EXPIRED
 ```
 
-商业客户端错误如 `DESKTOP_LICENSE_REQUIRED` 属于私有客户端域，不进入公共 Runtime error enum。
+商业客户端的登录、购买和账户错误如 `DESKTOP_LICENSE_REQUIRED` 属于私有客户端域，不进入公共 Runtime error enum。公共 `CAPABILITY_ADMISSION_PROOF_*` 只表示提供给 resolver 的最小签名证明无法激活 exact package，不表达价格、账户或支付状态。
 
 ## 20. 构建与发布
 
@@ -2070,12 +3678,15 @@ Arcwise 将端到端自动化作为纵向切片和发布的强制门禁。规范
 
 ### 20.1 公共发布
 
+- public release pipeline 是公共发布 metadata 与顺序的唯一 owner；release manifest 固定所有 artifact exact version/digest、schema/protocol version、image lock、SBOM 和 compatibility matrix；
 - 独立发布 Rust Runtime SDK、TUI、`arcwise-runtime`、`arcwise-sandboxd`、`arcwise-voice`、窄 Swift Apple bridge、固定 sandbox image lock、schema/audio bundle 和 extension SDK；
 - 每个发布包含版本、checksum、SBOM 和 protocol compatibility matrix；
 - CI 必须通过 `cargo fmt --check`、Clippy `-D warnings`、workspace tests、schema snapshot diff、protocol conformance、dependency license/advisory 和 forbidden-unsafe 检查；
 - Run/Artifact/Thread Context/Voice Session 状态机使用 property tests 验证非法迁移、重放确定性、并发冲突和崩溃恢复；
+- Package conformance 使用 canonical manifest、签名/trust、依赖图、TUF、revocation、原子安装和 authorization proof fixtures 验证解析确定性、攻击拒绝与崩溃恢复；
 - Voice conformance 使用固定 PCM/transcript/alignment fixtures 验证 chunk 边界无关性、final transcript 唯一性、milestone 去重、Brief 来源覆盖、TTS text hash、barge-in offset 和 audio channel backpressure；
 - `arcwise-sandboxd`、Apple bridge、Apple Containerization dependency、guest kernel/rootfs 和 OCI image 全部 pin digest/version，并进入 SBOM 与签名清单；
+- DuckDB analytical projection 启用时，DuckDB/Rust client/extension 版本、benchmark fixture、SQLite parity、projector crash/rebuild 和 migration tests 全部进入 release gate；未启用时发行包不得预装 DuckDB 占位依赖；
 - TUI 与 helper 对同一 fixture 生成相同 Artifact hash；
 - schema breaking change 必须增加 major protocol version；
 - persisted data migration 与 runtime release 同步测试。
@@ -2083,18 +3694,19 @@ Arcwise 将端到端自动化作为纵向切片和发布的强制门禁。规范
 ### 20.2 私有 macOS 发布
 
 - 私有 CI 只拉取经过校验的公共 release artifact；
-- Rust `arcwise-runtime`、`arcwise-sandboxd` 和 Apple bridge 作为签名 bundle resources，不在私有 CI 中打补丁；
+- Rust `arcwise-runtime`、`arcwise-sandboxd` 和 Apple bridge 作为 exact public release 的签名 bundle resources，不在私有 CI 中打补丁、重编译或与其他 release 混用；vendor bundle 必须逐项验证 public manifest/checksum/signature/SBOM；
 - App、helper、update manifest 都使用签名与 notarization；
-- 运行协议 conformance、provenance parity、Keychain、helper crash、microphone permission/device loss、barge-in 和 Voice UI tests；
+- 运行协议 conformance、client projection replay/hash、加密草稿、单 owner、generation-fenced control lease、有界 helper restart、语义/辅助功能 parity、Keychain、helper crash、microphone permission/device loss、barge-in 和 Voice UI tests；
 - 自动更新必须支持签名验证、失败回滚和明确错误。
 
 ### 20.3 私有能力包发布
 
 - 独立构建 Expert/ExpertTeam/Skill/Tool packages，不经过 Desktop App 构建任务；
-- 每个 package 包含 manifest、dependency lock、content hash、publisher signature 和 compatibility range；
+- 每个 package 包含 canonical manifest、逐文件 hash、dependency lock、content hash、Ed25519 publisher signature 和 compatibility range；
+- private Registry 与公共 Registry 使用同一 Package/lock schema 和 TUF 元数据验证；Registry download entitlement 不能替代 publisher signature 或 Runtime contract 校验；
 - private evals 不进入交付包；CI 只发布通过 provenance、handoff、budget 和 failure-policy tests 的 artifact；
-- registry entitlement 只控制 catalog/download，Runtime 仍按公共 schema 解析和执行；
-- 撤销 package 时保留历史 hash 和 metadata，使旧 Session/Trace 仍可解释；禁止用新内容覆盖旧版本。
+- registry entitlement client 只处理账户、catalog/download 和签名 proof 获取；Runtime 仍按公共 schema 解析包并只校验最小 authorization proof；
+- 撤销 package 时发布签名、只追加的 exact ref 记录并保留历史 hash 和 metadata，使旧 Session/Trace 仍可解释；禁止用新内容覆盖旧版本。
 
 ### 20.4 跨仓库变更顺序
 
@@ -2116,11 +3728,11 @@ Arcwise 将端到端自动化作为纵向切片和发布的强制门禁。规范
 - 在 `arcwise-runtime` 内实现 E/T/C/S/L/V 六个 module、单 owner reducer 和 SQLite append-only ledger；
 - 接入一个非流式 LLM provider；不实现重试、fallback 或 provider catalog；
 - TUI 支持提交文本、显示 Run 状态、最终文本、Tool 结果和显式错误；
-- 最终文本的每个范围至少映射到 UserInput、ModelCall 或 ToolObservation origin；引用未知 origin 时拒绝发布；
+- 定义最小 `LineageNode`、`DerivationEdge` 和 selector mapping；最终文本的每个范围至少映射到 UserInput、ModelGeneration 或 ToolObservation origin，并能通过 `lineage.ancestors` 递归到合法 root；引用未知 origin、出现 cycle 或 root closure 不完整时拒绝发布；
 - 用确定性 fake provider 完成端到端测试。
 - 建立 `docs/e2e-testing.md` 定义的黑盒 harness、覆盖账本、机器可读报告和 Phase 0 全部 required 场景；
 
-验收：`E2E-RUN-*`、`E2E-FAIL-*`、`E2E-PROV-*`、`E2E-REC-*`、`E2E-REPLAY-*`、`E2E-CMD-*` 和 `E2E-OBS-*` 的 Phase 0 required 场景全部通过；一次无工具 Run 和一次单 Tool Run 可完成、失败或取消；杀进程后能从 ledger 重建相同 Run/Message 投影；工具参数错误、provider 错误、存储错误和来源校验错误均不能表现为成功；没有为后续能力创建空 crate。
+验收：`E2E-RUN-*`、`E2E-FAIL-*`、`E2E-PROV-*`、`E2E-REC-*`、`E2E-KEY-*`、`E2E-MIGRATE-*`、`E2E-REPLAY-*`、`E2E-CMD-*` 和 `E2E-OBS-*` 的 Phase 0 required 场景全部通过；一次无工具 Run 和一次单 Tool Run 可完成、失败或取消；杀进程后能从 ledger 重建相同 Run/Message 投影；正文密钥不会进入数据库或备份，旧 schema 的迁移失败会回滚并停止写入；工具参数错误、provider 错误、存储错误和来源校验错误均不能表现为成功；没有为后续能力创建空 crate。
 
 ### Phase 1：让单 Agent 闭环可靠
 
@@ -2130,7 +3742,7 @@ Arcwise 将端到端自动化作为纵向切片和发布的强制门禁。规范
 - 增加最小 Artifact sealing，以及 deliverable validation/publish 状态；
 - 增加一个隔离 Tool 的真实用例，再据此定义 `SandboxProvider` contract；
 - 完成 Runtime Base Agent Policy 装配和 hash；
-- 只有两个真实调用方需要稳定复用时才抽取 SDK 或 helper protocol。
+- 保持公共 Rust command/event interface 可由 TUI 进程内调用；helper transport 延后到 Desktop 切片，不为路线图预建空进程边界。
 
 验收：带多个 ToolCall 和一次 `ask -> pause -> restart -> resume` 的 Run 可重放；重复 command 幂等；外部副作用结果未知时显式停在 `outcome_unknown`；published deliverable 的 origin coverage 完整。
 
@@ -2139,17 +3751,23 @@ Arcwise 将端到端自动化作为纵向切片和发布的强制门禁。规范
 - SwiftUI App shell：`WindowGroup + NavigationSplitView + Inspector + Settings`；
 - system Liquid Glass toolbar/sidebar/inspector；
 - RuntimeClient、helper supervisor、mock events；
+- client projection checkpoint/state hash、本地加密草稿和 stale/invalid/incompatible 状态；
 - Conversation、Composer、Run progress、Settings；
+- 单 Runtime owner discovery、签名/hash/version 校验、有界 helper restart 和 replay 后解锁；
+- 多窗口 Session control lease generation fencing、显式 transfer 和 read-only state；
+- 与 TUI 共享的 semantic action/error/provenance fixtures，以及 VoiceOver/键盘/无颜色 parity；
 - 原生 permission/external-execution sheet、持久等待状态和重启后 resume；
 - AVFoundation NativeAudioController、microphone permission、Voice control mock states 和 framed socketpair transport；
 - Keychain broker 和项目目录授权；
-- Rust `arcwise-sandboxd`、窄 Swift Apple bridge、Apple Containerization strong-vm provider、固定 OCI image digest 与 Artifact staging/import。
+- Rust `arcwise-sandboxd`、窄 Swift Apple bridge、Apple Containerization strong-vm provider、固定 OCI image digest、Sandbox candidate staging/capture 与公共 Artifacts import/sealing。
 
-验收：Apple Silicon Mac 上可启动签名 helper 和 strong-vm sandbox，通过 mock/real fixture 完成全交互流程；断网、越界写、资源超限、恶意 symlink 和 provider 不可用都产生可诊断硬失败，不执行宿主回退。
+验收：Apple Silicon Mac 上可启动签名 helper 和 strong-vm sandbox，通过 mock/real fixture 完成全交互流程；断线、缓存损坏、第二 writer、旧 lease command、签名/version 不兼容、断网、越界写、资源超限、恶意 symlink 和 provider 不可用都产生可诊断硬失败，不自动继续 Run、不执行宿主回退。TUI/Desktop 在相同水位的状态、动作、错误和 Provenance 语义一致。
 
 ### Phase 3：Provenance 全链路
 
-- Source/Evidence/Trace DAG、OutputArtifact、publication validator；
+- Source/Evidence/Trace DAG、Canonical Data Lineage Graph、OutputArtifact、publication validator；
+- 完成 `ancestors`、`descendants`、`paths`、selection-level `explain`、权限裁剪和 lineage export；
+- 用生产规模 fixture 对 SQLite lineage projection 做冷/热查询 benchmark；只有已定义 SLO 不满足且 DuckDB 显著改善目标 workload 时，才启用可重建 DuckDB analytical projection；
 - `TemporalRange`、spoken text/audio alignment 和 UserAudio/STT/TTS origin；
 - intermediate -> deliverable 晋级链、Sandbox execution provenance 与 Artifact retention；
 - TUI `[S1]`/`/trace` 来源导航；
@@ -2216,23 +3834,35 @@ Arcwise 将端到端自动化作为纵向切片和发布的强制门禁。规范
 | 产品模型 | 开放核心 + TUI OSS + Desktop proprietary | 保留社区生态，同时形成桌面商业产品 |
 | 仓库边界 | 公共与私有物理分仓 | 降低源码泄漏和错误依赖风险 |
 | 执行内核 | 单一公开 Rust 2024 Agent Runtime | 类型安全、单二进制交付，并防止版本语义漂移 |
+| 物理拆分 | Phase 0 只建四个真实 crate；逻辑 owner 先以内部分层实现 | 先守住职责，再由真实复用、安全或发布需求触发拆包，避免空框架 |
+| 公共合同 owner | `arcwise-contracts` 是 public ID/command/event/error/schema 的唯一 Rust 源 | 防止 crate、Swift、TypeScript 或 C# 各自发展领域模型 |
+| Runtime/Events 分工 | Runtime 决定领域迁移并产出 proposal；Events 负责 admission、原子提交、幂等与 replay | 分开产品规则和可靠持久化，又禁止绕过 Ledger |
+| Storage 分工 | 只拥有物理 transaction/blob/lock/migration/projection primitive | 数据库失败清楚可见，但存储层不偷偷制定领域规则 |
+| SDK/Helper 分工 | SDK 是统一公开入口；Helper 只增加私有本地 transport/peer/handshake | 进程内与子进程路径共享结果语义，不产生 Desktop 后门 |
+| 客户端 owner | TUI/Desktop 只拥有交互、只读投影和本地 presentation state | 保持原生体验，同时禁止客户端数据库、领域判断和自行发布 |
 | Agent 约束 | versioned Base Agent Policy + Rust enforcement | 把行为思想注入模型，同时不把安全寄托在 prompt 上 |
-| 客户端协议 | 公开、版本化 NDJSON-RPC | TUI/macOS/Windows 可独立演进 |
+| 客户端协议 | 公开、版本化 NDJSON-RPC；用户私有 Unix socket / future named pipe | 支持单 store owner 与多客户端，且不暴露 TCP listener |
 | TUI 集成 | 默认同进程 Rust SDK | 低延迟、易调试，helper 用 parity tests 保证一致 |
-| Desktop 集成 | 签名 public Rust helper | 隔离 UI 与 Runtime，避免监听端口 |
+| Desktop 集成 | 签名 public Rust helper；连接或创建唯一 store owner | 隔离 UI 与 Runtime，避免第二 writer 和 TCP listener |
+| 客户端状态 | 领域投影与本地 presentation state 分离；草稿独立加密 | 缓存和草稿可恢复，但不会变成第二事实源或未发送输入 |
+| Helper 监管 | 签名/hash/version 校验 + 有界重启 + 重放后再解锁写入 | 断线不显示伪当前状态，也不自动继续未完成 Run |
+| 多窗口写入权 | 服务端 generation-fenced Session lease | 原子移交写入权，并拒绝旧窗口迟到或重试的 mutation |
+| 客户端一致性 | 相同状态、动作、错误和来源语义；平台使用原生交互与辅助功能 | 允许布局不同，但不允许 Desktop/TUI 正确性或可访问性缩水 |
 | 扩展 ABI | 声明式包 + WIT/WASI + out-of-process | 避免不稳定 Rust dylib ABI 和第三方代码污染内核 |
 | 专家模型 | 声明式能力组合 | 可版本化、可审计、支持公共/私有包 |
 | 团队模型 | 公共 ExpertTeam Orchestrator + 公私有 Team packages | 保持执行语义公开，允许专有团队内容商业化 |
 | 闭源团队仓库 | 独立 `arcwise-commercial-capabilities` | 与 UI、Runtime 分离，降低泄漏和耦合风险 |
 | 来源模型 | Origin/Evidence 分离 | 不把模型生成伪装成事实证据 |
-| 历史模型 | Session Tree + linear Thread + Trace DAG | 分别表达对话聚合、可继续分支和多输入派生 |
-| 事件模型 | Canonical Event Ledger + deterministic projections | 让流式 UI、断线重放、暂停恢复和审计共享同一事实源 |
-| Thread ctx | 追加写、版本化、分支 copy-on-write | 跨 Turn 持久化对话状态，同时保持隔离、并发安全与来源可审计 |
-| Model Context | 独立 `arcwise-context`，可压缩/offload 且保留 lineage | 不把 prompt 窗口、Thread 持久数据和执行文件混为一体 |
+| 历史模型 | Session Tree + linear Thread + Trace DAG + Data Lineage DAG | 分别表达对话聚合、执行过程和数据内容的多输入派生 |
+| 事件模型 | Profile/Workspace/Session/Thread scoped Canonical Event Ledger + deterministic projections | 让机器通用设置、Workspace 状态、Session 生命周期和 Thread 执行共享真相且各自有序 |
+| Thread ctx | 追加写、版本化、expected revision、分支 copy-on-write、namespace 权限且拒绝 secret 正文 | 跨 Turn 持久化对话状态，同时保持隔离、并发安全与来源可审计 |
+| Model Context | 每次调用固定确定性 snapshot；输入预先分为 exact 必需、可摘要必需和可省略，压缩/offload 保留 lineage | 不把模型输入、Thread 长期记忆、Sandbox 文件和 Artifact 混为一体，也不在容量不足时静默截断 |
 | 生命周期扩展 | Observer 只读；Mutator 受权、排序、记录并重校验 | 保留扩展性，同时阻止静默改写控制流、权限和来源 |
 | 动态能力 | Group 只能激活 Snapshot 内子集 | 支持按需暴露能力，但禁止 Run 中扩权和版本漂移 |
 | HITL | 持久 PendingInteraction + checkpoint resume | 人工确认和外部执行可重启、可审计、exactly-once |
 | 实时语音 | 公共 `arcwise-voice` + 私有原生 Audio I/O | 核心 STT/TTS/milestone/provenance 语义公开，macOS 保持原生体验 |
+| Voice 状态 | Voice Session、input、output、Run 与 Thread 分别迁移，终态原因 typed | 立即停录/停播不伪造任务、Tool 或会话已经停止 |
+| 音频传输 | 有界版本化 binary frames；Ledger 只存 segment/hash/终态 | 保持实时吞吐，同时让缺帧、格式漂移和恢复失败可检测 |
 | 分段播报 | validated Spoken Brief -> TTS | 每完成一个明确阶段就短总结，同时避免朗读未验证 token 和 chain-of-thought |
 | 语音溯源 | transcript range + audio temporal range + alignment | 任意已听片段可回到 milestone、文字、Origin/Evidence 与 TTS call |
 | Barge-in | 先停播放，再按 policy 处理 Run | 保持对话实时性，但不伪造 Tool cancellation 或 rollback |
@@ -2243,8 +3873,41 @@ Arcwise 将端到端自动化作为纵向切片和发布的强制门禁。规范
 | 产品配色 | 浅色矿物语义色系统 | 用中性画布突出专家、来源和证据，同时避免装饰性品牌色干扰高密度工作界面 |
 | macOS 文本 | 窄 `NSTextView` bridge | 精确 selection，不污染 SwiftUI 状态架构 |
 | Windows UI | 未来原生实现，不提前抽象 | 避免用假复用约束当前 macOS 产品 |
-| 存储 | SQLite + content-addressed local blobs | 单机优先、格式公开、易迁移和审计 |
-| License | 保持现状，发布前 ADR 决策 | 不擅自改变法律和商业边界 |
+| 事实存储 | 无正文 SQLite Ledger + Session-keyed encrypted content-addressed payloads | 同时满足追加审计、原子引用和可验证永久删除 |
+| 正文密钥 | 独立 key-store 只生成、包装、解包、销毁；权限由 Session/Policy 决定 | 数据库只保存 opaque ref，也不把 provider/Tool credential broker 混成正文密钥 owner |
+| 永久删除 | Session 固定完整计划，各 owner 清理并回执，最后保留最少 deletion receipt | 不改写 Ledger 位置，也不让备份、索引或单组件回执冒充全部完成 |
+| 数据迁移 | Storage 加密备份、迁移、完整性检查、失败回滚；领域 owner 提供解码/重建规则 | 迁移失败禁止继续写，也不能从备份恢复已销毁 key |
+| 本地并发 | 单 Runtime store owner + Session client control lease + Thread active Run invariant | 支持 Desktop/TUI 只读并存、明确移交和分支后台并行，避免多 writer |
+| 全文搜索 | SQLite keyed-token projection，命中后临时解密验证 | 默认使用 SQLite，同时不留下绕过 Session 删除密钥的明文副本 |
+| 搜索完整性 | 每次查询返回目标水位、已索引水位、readiness、complete 和 state hash | 索引落后、重建、清理或失败时不能把空结果冒充“没有内容” |
+| 设置解析 | Profile/Workspace revision + 单次任务值，激活时固定进 Run Snapshot | 保留最终值、来源与冲突，之后修改只影响新 Run |
+| 通知投递 | committed event 派生持久去重 intent，客户端 adapter 只投递 | 重启不重复通知，投递失败也不改写任务事实 |
+| 诊断导出 | 固定 preview plan 后精确执行；远程发送另行绑定 bundle digest 同意 | 防止预览后扩张范围，并保持诊断默认只在本机 |
+| 分析查询 | SQLite projection 默认；DuckDB 仅作 benchmark-gated 可重建 projection | 保持单一事实源，同时为跨 Run 血缘审计和批量导出保留列式分析能力 |
+| 状态所有权 | Session、Thread、Team Run、Member Run 和 Voice Session 各有唯一逻辑 owner | 允许异步工作并行，但所有状态变化仍能确定排序和重放 |
+| 运行快照 | 激活前原子提交不可变 Run Snapshot | 防止执行中版本、设置、权限、预算或商业授权漂移 |
+| 排队执行 | 入队固定输入和资源；前置 Run 结束后再锁定精确 Context 水位 | 既让后续任务看到前置结果，也不误收无关的新输入 |
+| 流式消息 | provider token transient；Runtime 合并后的 Unicode-safe delta durable | 保持低延迟，同时保证崩溃后可重建且不伪造字符范围 |
+| 自动重试 | 仅按 Snapshot 中有限规则，在能证明安全时重试 | 防止重复外部副作用、隐藏失败或无限消耗预算 |
+| 恢复与续跑 | Ledger replay + Session checkpoint decision；等待交互可恢复同一 Run，其他终止后创建带 lineage 的新 Run | 不建 recovery database，不改写历史和预算，也不猜测未知外部结果 |
+| Runtime 进程边界 | Phase 0 TUI 进程内调用；Desktop 切片才启用 public helper | 先验证真实闭环，避免空协议实现；启用后仍共享同一核心语义 |
+| 第三方可执行扩展 | WIT/WASI 组件或独立进程均在 Sandbox worker；禁止第三方动态库进入 Runtime | 隔离崩溃、依赖和权限，阻止扩展取得内部可变状态 |
+| 第一版程序执行 | 只允许 strong Sandbox，`TrustedHost` 保留但不可激活 | 隔离不可用时明确失败，不用宿主回退换取表面成功 |
+| Sandbox 生命周期 | 每个 Run/Member Run 独立 lease，同一 lease 内顺序复用；并行 child 只通过封存引用合并 | 支持多步编译测试，同时隔离团队成员和并发写入 |
+| Tool 外部影响 | 每个 attempt 固定 effect class、幂等 key 和真实副作用状态；unknown 阻止重试 | 防止断线后重复修改外部系统，也不让后一次成功覆盖前序风险 |
+| 项目写回 | Sandbox 只产出候选变更，内置文件操作校验后原子写回 | 防止任意程序直接修改用户目录，并检测目标版本冲突 |
+| Sandbox 联网与凭据 | 默认断网；明确目标经 broker 访问，凭据按单次请求注入 | 限制数据外发范围，避免秘密进入 guest、日志或历史 |
+| Provenance 三层记录 | Ledger 记事实、Trace 记执行、Lineage 记内容派生 | 保持唯一真相，同时让运行诊断和内容解释各自清晰 |
+| 文字范围 | exact content 上的半开 Unicode code-point range，不做规范化 | 跨 Rust/Swift/TUI 稳定定位中文、组合字符和 emoji，不把字节位置冒充字符位置 |
+| Source 身份 | Provenance Source Capture 复制、hash、封存后建立稳定 Source ID + 不可变 revision | adapter 不能自行建立可信事实，原文件或网页变化也不让旧结果漂移到新内容 |
+| 发布事务 | sealed revision 两阶段编译/校验，终态事件原子提交 | Origin 永远严格，Evidence 按 Expert 合同，失败不能留下部分发布 |
+| Artifact 修订 | candidate 非 Artifact；sealed revision 不可变，晋级和更正创建新 revision | 保留采用链、旧版本和拒绝原因，防止改标签或覆盖历史 |
+| Provenance 导出 | Provenance 固定范围并生成可读报告 + RFC 8785 manifest + SHA-256 文件清单；独立验证与签名状态显式 | 客户端不自行拼包，同时支持人工与机器审阅并区分自洽校验和身份认证 |
+| 能力包身份 | PackageId/version + canonical manifest/content digest；每 Run 每 PackageId 一个 exact version | 防止同版本换内容、运行中解析漂移和依赖歧义 |
+| 包签名与更新 | Ed25519 publisher signature + scoped trust + TUF Registry metadata + 原子安装 | 分开验证内容发布者和更新渠道，并拒绝回退、混用与半安装 |
+| 包撤销 | 签名只追加的本地已知水位；阻止新 Run，不远程改写 active/history | 离线也不恢复已知风险，同时保持不可变 Run 和历史真实性 |
+| 商业授权 | 私有客户端获取 proof；公共 resolver 只验证 exact package/time 并保存最小结果 | 把账户、支付和下载凭据留在 Runtime 外，又让商业能力准入可审计 |
+| 开源许可证 | 保持现状，发布前 ADR 决策 | 不擅自改变法律和商业边界 |
 
 ## 24. 参考项目取舍矩阵
 
