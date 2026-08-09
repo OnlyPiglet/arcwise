@@ -2338,6 +2338,10 @@ Session、Thread Context、Trace、Source metadata/revision、Artifact、Provena
 - store owner：同一 canonical store 同时只有一个 Runtime process 持有 OS file lock 和 SQLite writer queue；其他进程只能连接该 Runtime 或得到明确的 owner/incompatible/busy 错误，禁止直接打开 SQLite 写入；
 - client control：同一 Session 同时只有一个 client control lease 可以提交用户 mutation；其他客户端只读。每个 Thread 仍只允许一个 active Run，ctx 额外使用 `expectedRevision`；后台 Run/Team worker 由 Runtime 内部 reducer 写入，不消费 client control lease。
 
+Phase 0 已激活的 key-store adapter 为每个 payload 生成独立随机 data key；同一 Session 和 purpose 也不得复用。持久 key-state 只保存 owner Session、purpose、opaque `key_ref` 和由外部 wrapping key 加密后的 bytes，wrapping key 不进入该文件、SQLite、日志、诊断或 migration backup。当前公共 `XChaChaKeyWrapper` 只实现 wrapping 算法，生产调用方仍必须从平台 secure store adapter 取得 wrapping key；内存 key-store 仅用于确定性测试。Session destruction 原子移除全部 wrapped data key 并持久化 destroyed tombstone，重启或 state 损坏时不得生成替代 key。
+
+Phase 0 canonical schema version 为 v2。冻结的 v1 fixture 只能通过显式 migration runner 升级；普通 `SqliteLedger::open` 先只读检查版本，不得在旧库上执行 `CREATE IF NOT EXISTS` 后才报错。migration runner 必须持有 OS-backed `StoreOwnerLock`，先把数据库和内容寻址 `.blob` 密文写入 XChaCha20-Poly1305 加密 backup，且不包含 wrapped-key state，再在一个 exclusive SQLite transaction 内执行 schema change、Ledger replay、projection rebuild、state hash/integrity check、`migration_history` 和版本切换。backup、schema、rebuild、integrity 与 version switch 前后均有命名 fault checkpoint；最终 commit 前任一点失败都回滚并保持旧版本不可写。
+
 搜索正文先用版本化 Unicode tokenizer 生成 term/位置，再以 Session search key 计算 keyed fingerprint 存入 SQLite；查询对调用者有权访问的 Session 计算相同 fingerprint，得到候选后临时解密原 payload 验证短语并生成 snippet。来源正文未按 Workspace 开启时不得生成词项。关闭索引或永久删除时删除对应词项；即使崩溃留下词项，Session key 销毁后也不能还原词或再次命中。tokenizer/version、最后应用的 `commit_position`、projection version 和 state hash 随索引保存；lag、损坏、重建和清理状态必须通过公共查询返回。
 
 搜索查询的公共返回合同为：
@@ -2406,7 +2410,7 @@ pub struct NotificationIntent {
 
 DuckDB 默认不进入发行包。未来启用时只读取脱敏结构化 projection；不得保存可绕过 Session deletion key 的正文、token dictionary 或解密密钥。
 
-Runtime store owner 使用 lock 中的 process identity、启动时间、generation 和 endpoint metadata 检测冲突；不得仅凭 PID 或文件存在与否删除锁。Phase 0 的进程内 TUI 可以成为唯一 owner，第二进程得到明确 busy 错误；多客户端协议切片启用后，owner 暴露用户私有本地 endpoint，Desktop/TUI 都连接它。启动者退出时，存在 active Run 或其他 client 的 owner 不得被一并误杀。
+Runtime store owner 使用 OS file lock 以及 lock file 中的 process identity、启动时间、generation 和 endpoint metadata 检测冲突；不得仅凭 PID 或文件存在与否删除锁。Phase 0 Rust adapter 使用 `fs2` 获取非阻塞独占锁：OS 锁是真实 owner 判据，metadata 只用于错误展示；旧 metadata 只有在成功取得 OS 锁后才能被新 generation 覆盖。Phase 0 的进程内 TUI 可以成为唯一 owner，第二进程得到明确 busy 错误；多客户端协议切片启用后，owner 暴露用户私有本地 endpoint，Desktop/TUI 都连接它。启动者退出时，存在 active Run 或其他 client 的 owner 不得被一并误杀。
 
 Phase 0 的 SQLite adapter 在打开 store 时验证已有 projection 的 reducer version、metadata 与内部 state hash，并公开 `StoreHealth::Writable` 或带稳定错误码的 `StoreHealth::Blocked`。blocked store 拒绝 command commit 和 payload 注册；客户端缓存、旧 projection 或 recovery database 都不能解除该状态。只有从 Canonical Ledger 完整 replay、重建、验证并成功原子写入 projection 后才能恢复 `Writable`，重建失败继续保持 blocked。
 

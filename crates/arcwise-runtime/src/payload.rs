@@ -18,13 +18,13 @@ use chacha20poly1305::{
     aead::{Aead, KeyInit, Payload},
 };
 use rand_core::{OsRng, RngCore};
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use zeroize::Zeroizing;
 
 use crate::{LedgerError, SqliteLedger};
 
-type SessionPurpose = (SessionId, PayloadPurpose);
-type StoredPayloadKey = (KeyRef, Zeroizing<[u8; 32]>);
+type StoredPayloadKey = (SessionId, PayloadPurpose, Zeroizing<[u8; 32]>);
 
 pub struct ResolvedPayloadKey {
     key_ref: KeyRef,
@@ -77,9 +77,118 @@ pub trait KeyStore: Send + Sync {
     fn destroy_session(&self, session_id: &SessionId) -> Result<(), KeyStoreError>;
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct KeyWrapContext<'a> {
+    pub key_ref: &'a KeyRef,
+    pub session_id: &'a SessionId,
+    pub purpose: PayloadPurpose,
+}
+
+pub trait KeyWrapper: Send + Sync {
+    fn wrap(
+        &self,
+        context: KeyWrapContext<'_>,
+        plaintext_key: &[u8; 32],
+    ) -> Result<Vec<u8>, KeyStoreError>;
+
+    fn unwrap(
+        &self,
+        context: KeyWrapContext<'_>,
+        wrapped_key: &[u8],
+    ) -> Result<[u8; 32], KeyStoreError>;
+}
+
+pub struct XChaChaKeyWrapper {
+    wrapping_key: Zeroizing<[u8; 32]>,
+}
+
+impl XChaChaKeyWrapper {
+    #[must_use]
+    pub fn new(wrapping_key: [u8; 32]) -> Self {
+        Self {
+            wrapping_key: Zeroizing::new(wrapping_key),
+        }
+    }
+}
+
+impl fmt::Debug for XChaChaKeyWrapper {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("XChaChaKeyWrapper")
+            .field("wrapping_key", &"<redacted>")
+            .finish()
+    }
+}
+
+impl KeyWrapper for XChaChaKeyWrapper {
+    fn wrap(
+        &self,
+        context: KeyWrapContext<'_>,
+        plaintext_key: &[u8; 32],
+    ) -> Result<Vec<u8>, KeyStoreError> {
+        let mut nonce = [0_u8; 24];
+        OsRng.fill_bytes(&mut nonce);
+        let cipher = XChaCha20Poly1305::new(Key::from_slice(&*self.wrapping_key));
+        let aad = key_wrap_associated_data(context);
+        let ciphertext = cipher
+            .encrypt(
+                XNonce::from_slice(&nonce),
+                Payload {
+                    msg: plaintext_key,
+                    aad: &aad,
+                },
+            )
+            .map_err(|_| KeyStoreError::WrappingFailed)?;
+        let mut wrapped = Vec::with_capacity(nonce.len() + ciphertext.len());
+        wrapped.extend_from_slice(&nonce);
+        wrapped.extend_from_slice(&ciphertext);
+        Ok(wrapped)
+    }
+
+    fn unwrap(
+        &self,
+        context: KeyWrapContext<'_>,
+        wrapped_key: &[u8],
+    ) -> Result<[u8; 32], KeyStoreError> {
+        if wrapped_key.len() <= 24 {
+            return Err(KeyStoreError::WrappedKeyInvalid);
+        }
+        let (nonce, ciphertext) = wrapped_key.split_at(24);
+        let cipher = XChaCha20Poly1305::new(Key::from_slice(&*self.wrapping_key));
+        let aad = key_wrap_associated_data(context);
+        let plaintext = Zeroizing::new(
+            cipher
+                .decrypt(
+                    XNonce::from_slice(nonce),
+                    Payload {
+                        msg: ciphertext,
+                        aad: &aad,
+                    },
+                )
+                .map_err(|_| KeyStoreError::UnwrappingFailed)?,
+        );
+        if plaintext.len() != 32 {
+            return Err(KeyStoreError::WrappedKeyInvalid);
+        }
+        let mut bytes = [0_u8; 32];
+        bytes.copy_from_slice(&plaintext);
+        Ok(bytes)
+    }
+}
+
+fn key_wrap_associated_data(context: KeyWrapContext<'_>) -> Vec<u8> {
+    format!(
+        "arcwise-key-wrap-v1\0{}\0{}\0{:?}",
+        context.key_ref.as_str(),
+        context.session_id.as_str(),
+        context.purpose
+    )
+    .into_bytes()
+}
+
 #[derive(Default)]
 struct KeyState {
-    keys: BTreeMap<SessionPurpose, StoredPayloadKey>,
+    keys: BTreeMap<KeyRef, StoredPayloadKey>,
     destroyed_sessions: BTreeSet<SessionId>,
 }
 
@@ -122,16 +231,13 @@ impl KeyStore for InMemoryKeyStore {
         if state.destroyed_sessions.contains(session_id) {
             return Err(KeyStoreError::SessionDestroyed(session_id.clone()));
         }
-        let map_key = (session_id.clone(), purpose);
-        if let Some((key_ref, bytes)) = state.keys.get(&map_key) {
-            return Ok(ResolvedPayloadKey::from_bytes(key_ref.clone(), **bytes));
-        }
         let mut bytes = [0_u8; 32];
         OsRng.fill_bytes(&mut bytes);
         let key_ref = KeyRef::generate();
-        state
-            .keys
-            .insert(map_key, (key_ref.clone(), Zeroizing::new(bytes)));
+        state.keys.insert(
+            key_ref.clone(),
+            (session_id.clone(), purpose, Zeroizing::new(bytes)),
+        );
         Ok(ResolvedPayloadKey::from_bytes(key_ref, bytes))
     }
 
@@ -146,23 +252,221 @@ impl KeyStore for InMemoryKeyStore {
         if state.destroyed_sessions.contains(session_id) {
             return Err(KeyStoreError::SessionDestroyed(session_id.clone()));
         }
-        let (stored_ref, bytes) = state
+        let (owner_session_id, stored_purpose, bytes) = state
             .keys
-            .get(&(session_id.clone(), purpose))
+            .get(key_ref)
             .ok_or_else(|| KeyStoreError::KeyUnavailable(key_ref.clone()))?;
-        if stored_ref != key_ref {
+        if owner_session_id != session_id || *stored_purpose != purpose {
             return Err(KeyStoreError::KeyUnavailable(key_ref.clone()));
         }
-        Ok(ResolvedPayloadKey::from_bytes(stored_ref.clone(), **bytes))
+        Ok(ResolvedPayloadKey::from_bytes(key_ref.clone(), **bytes))
     }
 
     fn destroy_session(&self, session_id: &SessionId) -> Result<(), KeyStoreError> {
         self.ensure_unlocked()?;
         let mut state = self.state.lock().map_err(|_| KeyStoreError::StateCorrupt)?;
-        state.keys.retain(|(owner, _), _| owner != session_id);
+        state
+            .keys
+            .retain(|_, (owner_session_id, _, _)| owner_session_id != session_id);
         state.destroyed_sessions.insert(session_id.clone());
         Ok(())
     }
+}
+
+const PERSISTENT_KEY_STATE_VERSION: u64 = 1;
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PersistentKeyState {
+    version: u64,
+    keys: BTreeMap<KeyRef, WrappedPayloadKey>,
+    destroyed_sessions: BTreeSet<SessionId>,
+}
+
+impl Default for PersistentKeyState {
+    fn default() -> Self {
+        Self {
+            version: PERSISTENT_KEY_STATE_VERSION,
+            keys: BTreeMap::new(),
+            destroyed_sessions: BTreeSet::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WrappedPayloadKey {
+    owner_session_id: SessionId,
+    purpose: PayloadPurpose,
+    wrapped_key: Vec<u8>,
+}
+
+pub struct PersistentKeyStore<W: KeyWrapper> {
+    path: PathBuf,
+    wrapper: Arc<W>,
+    state: Mutex<PersistentKeyState>,
+    locked: AtomicBool,
+}
+
+impl<W: KeyWrapper> fmt::Debug for PersistentKeyStore<W> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("PersistentKeyStore")
+            .field("path", &self.path)
+            .field("wrapper", &"<redacted>")
+            .field("state", &"<redacted>")
+            .field("locked", &self.locked.load(Ordering::SeqCst))
+            .finish()
+    }
+}
+
+impl<W: KeyWrapper> PersistentKeyStore<W> {
+    pub fn open(path: impl AsRef<Path>, wrapper: Arc<W>) -> Result<Self, KeyStoreError> {
+        let path = path.as_ref().to_path_buf();
+        let state = if path.exists() {
+            let bytes = fs::read(&path).map_err(KeyStoreError::io)?;
+            let state: PersistentKeyState = serde_json::from_slice(&bytes)
+                .map_err(|_| KeyStoreError::PersistentStateInvalid)?;
+            validate_persistent_key_state(&state)?;
+            state
+        } else {
+            PersistentKeyState::default()
+        };
+        Ok(Self {
+            path,
+            wrapper,
+            state: Mutex::new(state),
+            locked: AtomicBool::new(false),
+        })
+    }
+
+    pub fn set_locked(&self, locked: bool) -> Result<(), KeyStoreError> {
+        self.locked.store(locked, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn ensure_unlocked(&self) -> Result<(), KeyStoreError> {
+        if self.locked.load(Ordering::SeqCst) {
+            return Err(KeyStoreError::Locked);
+        }
+        Ok(())
+    }
+
+    fn persist(&self, state: &PersistentKeyState) -> Result<(), KeyStoreError> {
+        let parent = self.path.parent().ok_or(KeyStoreError::InvalidStatePath)?;
+        fs::create_dir_all(parent).map_err(KeyStoreError::io)?;
+        let bytes = serde_json::to_vec(state).map_err(|_| KeyStoreError::PersistentStateInvalid)?;
+        let temporary_path = self
+            .path
+            .with_extension(format!("tmp-{}", KeyRef::generate().as_str()));
+        let mut options = OpenOptions::new();
+        options.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temporary_path).map_err(KeyStoreError::io)?;
+        file.write_all(&bytes).map_err(KeyStoreError::io)?;
+        file.sync_all().map_err(KeyStoreError::io)?;
+        fs::rename(&temporary_path, &self.path).map_err(KeyStoreError::io)?;
+        let parent_directory = fs::File::open(parent).map_err(KeyStoreError::io)?;
+        parent_directory.sync_all().map_err(KeyStoreError::io)
+    }
+}
+
+impl<W: KeyWrapper> KeyStore for PersistentKeyStore<W> {
+    fn key_for_seal(
+        &self,
+        session_id: &SessionId,
+        purpose: PayloadPurpose,
+    ) -> Result<ResolvedPayloadKey, KeyStoreError> {
+        self.ensure_unlocked()?;
+        let mut state = self.state.lock().map_err(|_| KeyStoreError::StateCorrupt)?;
+        if state.destroyed_sessions.contains(session_id) {
+            return Err(KeyStoreError::SessionDestroyed(session_id.clone()));
+        }
+        let key_ref = KeyRef::generate();
+        let mut bytes = [0_u8; 32];
+        OsRng.fill_bytes(&mut bytes);
+        let context = KeyWrapContext {
+            key_ref: &key_ref,
+            session_id,
+            purpose,
+        };
+        let wrapped_key = self.wrapper.wrap(context, &bytes)?;
+        let mut staged = state.clone();
+        staged.keys.insert(
+            key_ref.clone(),
+            WrappedPayloadKey {
+                owner_session_id: session_id.clone(),
+                purpose,
+                wrapped_key,
+            },
+        );
+        self.persist(&staged)?;
+        *state = staged;
+        Ok(ResolvedPayloadKey::from_bytes(key_ref, bytes))
+    }
+
+    fn resolve_key(
+        &self,
+        key_ref: &KeyRef,
+        session_id: &SessionId,
+        purpose: PayloadPurpose,
+    ) -> Result<ResolvedPayloadKey, KeyStoreError> {
+        self.ensure_unlocked()?;
+        let state = self.state.lock().map_err(|_| KeyStoreError::StateCorrupt)?;
+        if state.destroyed_sessions.contains(session_id) {
+            return Err(KeyStoreError::SessionDestroyed(session_id.clone()));
+        }
+        let stored = state
+            .keys
+            .get(key_ref)
+            .ok_or_else(|| KeyStoreError::KeyUnavailable(key_ref.clone()))?;
+        if &stored.owner_session_id != session_id || stored.purpose != purpose {
+            return Err(KeyStoreError::KeyUnavailable(key_ref.clone()));
+        }
+        let bytes = self.wrapper.unwrap(
+            KeyWrapContext {
+                key_ref,
+                session_id,
+                purpose,
+            },
+            &stored.wrapped_key,
+        )?;
+        Ok(ResolvedPayloadKey::from_bytes(key_ref.clone(), bytes))
+    }
+
+    fn destroy_session(&self, session_id: &SessionId) -> Result<(), KeyStoreError> {
+        self.ensure_unlocked()?;
+        let mut state = self.state.lock().map_err(|_| KeyStoreError::StateCorrupt)?;
+        if state.destroyed_sessions.contains(session_id) {
+            return Ok(());
+        }
+        let mut staged = state.clone();
+        staged
+            .keys
+            .retain(|_, key| &key.owner_session_id != session_id);
+        staged.destroyed_sessions.insert(session_id.clone());
+        self.persist(&staged)?;
+        *state = staged;
+        Ok(())
+    }
+}
+
+fn validate_persistent_key_state(state: &PersistentKeyState) -> Result<(), KeyStoreError> {
+    if state.version != PERSISTENT_KEY_STATE_VERSION {
+        return Err(KeyStoreError::PersistentStateVersionUnsupported(
+            state.version,
+        ));
+    }
+    if state.keys.values().any(|key| {
+        state.destroyed_sessions.contains(&key.owner_session_id) || key.wrapped_key.is_empty()
+    }) {
+        return Err(KeyStoreError::PersistentStateInvalid);
+    }
+    Ok(())
 }
 
 impl InMemoryKeyStore {
@@ -204,8 +508,8 @@ impl<K: KeyStore> ProtectedPayloadStore<K> {
         plaintext: &[u8],
     ) -> Result<PayloadDescriptor, PayloadStoreError> {
         validate_media_type(media_type)?;
-        let key = self.key_store.key_for_seal(session_id, purpose)?;
         let payload_ref = PayloadRef::generate();
+        let key = self.key_store.key_for_seal(session_id, purpose)?;
         let content_hash = Sha256Digest::hash_bytes(plaintext);
         let mut nonce = [0_u8; 24];
         OsRng.fill_bytes(&mut nonce);
@@ -350,6 +654,26 @@ pub enum KeyStoreError {
     KeyUnavailable(KeyRef),
     #[error("session {0} keys were destroyed")]
     SessionDestroyed(SessionId),
+    #[error("payload key wrapping failed")]
+    WrappingFailed,
+    #[error("payload key unwrapping failed")]
+    UnwrappingFailed,
+    #[error("wrapped payload key is invalid")]
+    WrappedKeyInvalid,
+    #[error("persistent key state I/O failed: {0}")]
+    PersistentStateIo(String),
+    #[error("persistent key state is invalid")]
+    PersistentStateInvalid,
+    #[error("persistent key state version {0} is unsupported")]
+    PersistentStateVersionUnsupported(u64),
+    #[error("persistent key state path is invalid")]
+    InvalidStatePath,
+}
+
+impl KeyStoreError {
+    fn io(error: std::io::Error) -> Self {
+        Self::PersistentStateIo(error.to_string())
+    }
 }
 
 #[derive(Debug, Error)]

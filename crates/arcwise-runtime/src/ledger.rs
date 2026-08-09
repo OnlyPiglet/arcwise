@@ -13,7 +13,7 @@ use thiserror::Error;
 
 use crate::{PROJECTION_VERSION, ProjectionSnapshot, build_projection};
 
-const SCHEMA_VERSION: u64 = 1;
+pub(crate) const SCHEMA_VERSION: u64 = 2;
 const MAX_REPLAY_LIMIT: usize = 10_000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,6 +65,27 @@ impl SqliteLedger {
         connection: Connection,
         commit_boundary: Arc<dyn LedgerCommitBoundary>,
     ) -> Result<Self, LedgerError> {
+        let existing_version: Option<i64> = connection
+            .query_row(
+                "SELECT schema_version FROM schema_info WHERE singleton = 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .or_else(|error| match error {
+                rusqlite::Error::SqliteFailure(_, Some(ref message))
+                    if message.contains("no such table: schema_info") =>
+                {
+                    Ok(None)
+                }
+                other => Err(other),
+            })
+            .map_err(LedgerError::sqlite)?;
+        if let Some(version) = existing_version
+            && version != SCHEMA_VERSION as i64
+        {
+            return Err(LedgerError::UnsupportedSchemaVersion(version));
+        }
         connection
             .execute_batch(
                 "PRAGMA foreign_keys = ON;
@@ -74,7 +95,7 @@ impl SqliteLedger {
                      schema_version INTEGER NOT NULL
                  );
                  INSERT INTO schema_info(singleton, schema_version)
-                     VALUES (1, 1)
+                     VALUES (1, 2)
                      ON CONFLICT(singleton) DO NOTHING;
                  CREATE TABLE IF NOT EXISTS commands (
                      command_id TEXT PRIMARY KEY,
@@ -113,6 +134,14 @@ impl SqliteLedger {
                      as_of_commit_position INTEGER,
                      state_hash TEXT NOT NULL,
                      snapshot_json TEXT NOT NULL
+                 );
+                 CREATE TABLE IF NOT EXISTS migration_history (
+                     migration_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                     from_schema_version INTEGER NOT NULL,
+                     to_schema_version INTEGER NOT NULL,
+                     backup_digest TEXT NOT NULL,
+                     projection_state_hash TEXT NOT NULL,
+                     migrated_at_unix_millis INTEGER NOT NULL
                  );",
             )
             .map_err(LedgerError::sqlite)?;
@@ -359,6 +388,21 @@ impl SqliteLedger {
             .query_row("SELECT COUNT(*) FROM events", [], |row| row.get(0))
             .map_err(LedgerError::sqlite)?;
         u64::try_from(count).map_err(|_| LedgerError::InvalidPersistedData(count.to_string()))
+    }
+
+    pub fn schema_version(&self) -> Result<u64, LedgerError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| LedgerError::LockPoisoned)?;
+        let version: i64 = connection
+            .query_row(
+                "SELECT schema_version FROM schema_info WHERE singleton = 1",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(LedgerError::sqlite)?;
+        u64::try_from(version).map_err(|_| LedgerError::InvalidPersistedData(version.to_string()))
     }
 
     pub fn rebuild_projection(&self) -> Result<ProjectionSnapshot, LedgerError> {
@@ -735,7 +779,7 @@ fn insert_event(
     Ok(())
 }
 
-fn decode_event_row(row: &rusqlite::Row<'_>) -> Result<EventEnvelope, LedgerError> {
+pub(crate) fn decode_event_row(row: &rusqlite::Row<'_>) -> Result<EventEnvelope, LedgerError> {
     let commit_position_raw: i64 = row.get(0).map_err(LedgerError::sqlite)?;
     let event_id_raw: String = row.get(1).map_err(LedgerError::sqlite)?;
     let scope_json: String = row.get(2).map_err(LedgerError::sqlite)?;
@@ -783,7 +827,7 @@ fn decode_event_row(row: &rusqlite::Row<'_>) -> Result<EventEnvelope, LedgerErro
     })
 }
 
-fn verify_replay(events: &[EventEnvelope]) -> Result<(), LedgerError> {
+pub(crate) fn verify_replay(events: &[EventEnvelope]) -> Result<(), LedgerError> {
     let mut last_by_scope = BTreeMap::<EventScope, (u64, Sha256Digest)>::new();
     let mut last_position = None;
     for event in events {
@@ -869,7 +913,7 @@ fn scope_key(scope: &EventScope) -> Result<String, LedgerError> {
     serde_json::to_string(scope).map_err(LedgerError::serialization)
 }
 
-fn to_i64(value: u64) -> Result<i64, LedgerError> {
+pub(crate) fn to_i64(value: u64) -> Result<i64, LedgerError> {
     i64::try_from(value).map_err(|_| LedgerError::PositionOverflow)
 }
 

@@ -1,7 +1,10 @@
 use std::{fs, sync::Arc};
 
 use arcwise_contracts::{PayloadPurpose, SessionId};
-use arcwise_runtime::{InMemoryKeyStore, KeyStore, ProtectedPayloadStore, SqliteLedger};
+use arcwise_runtime::{
+    InMemoryKeyStore, KeyStore, PersistentKeyStore, ProtectedPayloadStore, SqliteLedger,
+    XChaChaKeyWrapper,
+};
 
 #[test]
 fn payloads_are_encrypted_and_bound_to_session_and_purpose() {
@@ -171,6 +174,93 @@ fn phase_zero_payload_matrix_is_encrypted_and_destroyed_as_one_session() {
             )
             .is_err()
     );
+}
+
+#[test]
+fn wrapped_payload_keys_survive_restart_and_session_destruction_does_not() {
+    let directory = tempfile::tempdir().into_valid();
+    let ledger_path = directory.path().join("ledger.sqlite");
+    let blob_path = directory.path().join("blobs");
+    let key_state_path = directory.path().join("wrapped-keys.json");
+    let wrapping_key = [0x42_u8; 32];
+    let wrapper = Arc::new(XChaChaKeyWrapper::new(wrapping_key));
+    let session = SessionId::parse("session-persistent-keys").into_valid();
+
+    let (first, second) = {
+        let ledger = Arc::new(SqliteLedger::open(&ledger_path).into_valid());
+        let keys =
+            Arc::new(PersistentKeyStore::open(&key_state_path, wrapper.clone()).into_valid());
+        let store = ProtectedPayloadStore::new(&blob_path, ledger, keys).into_valid();
+        let first = store
+            .seal(
+                &session,
+                PayloadPurpose::Message,
+                "text/plain",
+                b"persistent secret one",
+            )
+            .into_valid();
+        let second = store
+            .seal(
+                &session,
+                PayloadPurpose::Message,
+                "text/plain",
+                b"persistent secret two",
+            )
+            .into_valid();
+        assert_ne!(first.key_ref, second.key_ref);
+        (first, second)
+    };
+
+    {
+        let ledger = Arc::new(SqliteLedger::open(&ledger_path).into_valid());
+        let keys =
+            Arc::new(PersistentKeyStore::open(&key_state_path, wrapper.clone()).into_valid());
+        let store = ProtectedPayloadStore::new(&blob_path, ledger, keys.clone()).into_valid();
+        assert_eq!(
+            store
+                .open(&first.payload_ref, &session, PayloadPurpose::Message)
+                .into_valid(),
+            b"persistent secret one"
+        );
+        assert_eq!(
+            store
+                .open(&second.payload_ref, &session, PayloadPurpose::Message)
+                .into_valid(),
+            b"persistent secret two"
+        );
+        keys.destroy_session(&session).into_valid();
+    }
+
+    let stored_bytes = read_all_files(directory.path());
+    assert!(!contains_bytes(&stored_bytes, b"persistent secret one"));
+    assert!(!contains_bytes(&stored_bytes, b"persistent secret two"));
+    assert!(!contains_bytes(&stored_bytes, &wrapping_key));
+
+    {
+        let ledger = Arc::new(SqliteLedger::open(&ledger_path).into_valid());
+        let keys =
+            Arc::new(PersistentKeyStore::open(&key_state_path, wrapper.clone()).into_valid());
+        let store = ProtectedPayloadStore::new(&blob_path, ledger, keys).into_valid();
+        assert!(
+            store
+                .open(&first.payload_ref, &session, PayloadPurpose::Message)
+                .is_err()
+        );
+        assert!(
+            store
+                .seal(
+                    &session,
+                    PayloadPurpose::Message,
+                    "text/plain",
+                    b"must not return",
+                )
+                .is_err()
+        );
+    }
+
+    fs::write(&key_state_path, b"corrupt key state").into_valid();
+    assert!(PersistentKeyStore::open(&key_state_path, wrapper).is_err());
+    assert_eq!(fs::read(&key_state_path).into_valid(), b"corrupt key state");
 }
 
 fn read_all_files(root: &std::path::Path) -> Vec<Vec<u8>> {
