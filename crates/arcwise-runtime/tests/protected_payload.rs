@@ -112,6 +112,7 @@ fn phase_zero_payload_matrix_is_encrypted_and_destroyed_as_one_session() {
         (PayloadPurpose::UserInput, b"matrix-user-input".as_slice()),
         (PayloadPurpose::Message, b"matrix-agent-message".as_slice()),
         (PayloadPurpose::ToolResult, b"matrix-tool-result".as_slice()),
+        (PayloadPurpose::ToolIntent, b"matrix-tool-intent".as_slice()),
     ];
     let mut descriptors = Vec::new();
 
@@ -127,13 +128,15 @@ fn phase_zero_payload_matrix_is_encrypted_and_destroyed_as_one_session() {
         );
         let wrong_purpose = match purpose {
             PayloadPurpose::UserInput => PayloadPurpose::Message,
-            PayloadPurpose::Message | PayloadPurpose::ToolResult => PayloadPurpose::UserInput,
+            PayloadPurpose::Message | PayloadPurpose::ToolResult | PayloadPurpose::ToolIntent => {
+                PayloadPurpose::UserInput
+            }
             PayloadPurpose::Source
             | PayloadPurpose::Context
             | PayloadPurpose::Artifact
             | PayloadPurpose::Voice
             | PayloadPurpose::Diagnostic => {
-                eprintln!("fixture contains a payload purpose not activated in Phase 0");
+                eprintln!("fixture contains a payload purpose not activated in the current slice");
                 std::process::abort();
             }
         };
@@ -161,7 +164,7 @@ fn phase_zero_payload_matrix_is_encrypted_and_destroyed_as_one_session() {
     let first_receipt = keys.destroy_session(&session).into_valid();
     let repeated_receipt = keys.destroy_session(&session).into_valid();
     assert_eq!(first_receipt, repeated_receipt);
-    assert_eq!(first_receipt.destroyed_key_count, 3);
+    assert_eq!(first_receipt.destroyed_key_count, 4);
     for (purpose, _, descriptor) in &descriptors {
         assert!(
             store

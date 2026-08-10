@@ -1,6 +1,6 @@
 # Arcwise 端到端自动化测试策略
 
-状态：Normative v1.20
+状态：Normative v1.21
 日期：2026-08-10
 架构定义：[architecture.md](architecture.md)
 功能范围：[feature-checklist.md](feature-checklist.md)
@@ -130,14 +130,16 @@ Harness 不得自动接受新 golden、删除失败断言、创建永远通过�
 
 `E2E-KEY-001` 的 scenario ID 和断言保持不变，但 payload-type matrix 随纵向切片只增不减。尚未启用的类型不创建 placeholder；某类型启用时没有加入矩阵，该切片和 `KEY-001` 都不能标记为已验证。
 
-## 6. Phase 1 有限重试与 Tool 外部影响场景
+## 6. Phase 1 可靠重试、Tool 外部影响与人工确认场景
 
-Phase 1 激活自动重试前，下列场景成为 required。没有这些门禁时只允许用户创建新 Run，不得先上线后台自动重试。
+Phase 1 激活自动重试或 Runtime 人工确认前，下列场景成为 required。没有对应门禁时不得上线后台自动重试，也不得把状态改变型 Tool 暴露成可直接执行或可恢复的确认流程。
 
 | 场景 | 功能 ID | 行为与关键断言 |
 | --- | --- | --- |
 | `E2E-RETRY-001` | `MODEL-006`, `TOOL-005`, `TOOL-010` | eligible 的 Model/只读 Tool 第一次返回暂时失败、后续成功；重试复用相同 request/call/snapshot/input 或 Tool idempotency key，使用不同 attempt ID，每次都有 started/terminal/usage 并计入预算，最终成功不覆盖先前失败；已有 durable 模型输出、错误不在白名单、达到次数/deadline/budget 或受约束用量未知时，下一次 dispatch 前立即停止 |
 | `E2E-RETRY-002` | `TOOL-005`, `TOOL-010`, `RUN-020`, `REC-006` | 状态改变型请求 dispatch 后在响应前断线；attempt/call/Run 保留 outcome_unknown，provider 调用次数保持 1，不能换 provider、参数、call ID 或自动启动依赖它的 queued Run；可靠 status query 或带来源的外部结果以新事件解决状态，原 attempt 不被改写 |
+| `E2E-HITL-001` | `HITL-001`, `HITL-003`, `HITL-008`, `HITL-009` | 默认策略对状态改变型 Tool 返回 ask；Runtime 在 Tool dispatch 前原子提交等待状态、ToolCall、受保护参数和 PendingInteraction，projection 显示等待且不存在 Tool attempt。进程重启保留同一 Run 和 checkpoint；allow 重新校验 hash/schema 后原子消费 interaction 并开始首次 attempt，重复同一响应命令返回同一结果，不同命令不能再次消费或执行 Tool |
+| `E2E-HITL-002` | `HITL-005`, `HITL-006` | request hash 错误或 responder identity 不匹配在消费前失败；deny、cancel、Runtime expire 和等待期间 stop 各自产生准确且唯一的 interaction/Tool/Run 终态，均不 dispatch Tool；Runtime policy deny 或自身求值失败都不创建 interaction/attempt，并闭合 Run 与诊断；批准时 Tool 注册 schema 或 permission scope 已变化则消费本次响应并在 dispatch 前明确失败 |
 
 ## 7. Phase 2 Helper 与强隔离启用场景
 

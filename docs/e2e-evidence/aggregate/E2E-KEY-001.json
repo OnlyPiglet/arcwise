@@ -3,8 +3,8 @@
   "scenarioId": "E2E-KEY-001",
   "status": "passing",
   "executionProfile": "runtime-hermetic",
-  "coverageLedgerHash": "a824d9ee32947534484749f51c0659056876a8fb7c4337896276c0dd4c3b0a95",
-  "workspaceSourceHash": "610920c0d986470697f4c57ad09c939a1174dc0efb4418feffa6a5106e7ec735",
+  "coverageLedgerHash": "b5bb138a3e6678bda0871c004669e7c3e29fa726aa2790e42de1b9168ccf8c6c",
+  "workspaceSourceHash": "2dd1c3d4adcd558f4a75cd184802085c1f230bc62b4088121fb2c44b03198ca8",
   "requiredEvidence": [
     "junit",
     "ledger-summary",
@@ -24,22 +24,22 @@
       "testTarget": "protected_payload",
       "testFunction": "phase_zero_payload_matrix_is_encrypted_and_destroyed_as_one_session",
       "sourcePath": "crates/arcwise-runtime/tests/protected_payload.rs",
-      "sourceHash": "7ce915f0cada2e133ecf2563d25dacda6c2750795a66042e94013f598dd9b0ce",
+      "sourceHash": "976489f87c5e53891783a7b843c2f0042ff27ee645b45019f334fb109d9f380b",
       "status": "passing",
       "exitCode": 0,
-      "durationMs": 6871,
-      "stdoutHash": "9108edd601556b8712aff6972c59c2d1b28191e23382fcbcfd8e5f3380a56ee1",
-      "stderrHash": "7707907aa083dae39c800ded6db6c5e6a6ea69d7585cc5f18afb3961dc82e9f0"
+      "durationMs": 7674,
+      "stdoutHash": "9f4af6a1252b7b0effe97e8fe6306f220bc8c566097c2a010c9c61ff38df7eb5",
+      "stderrHash": "2a439bdd9ff130861c90037dadd6b666af717c28ce411441cf1ad33f8dab9591"
     },
     {
       "package": "arcwise-runtime",
       "testTarget": "protected_payload",
       "testFunction": "wrapped_payload_keys_survive_restart_and_session_destruction_does_not",
       "sourcePath": "crates/arcwise-runtime/tests/protected_payload.rs",
-      "sourceHash": "7ce915f0cada2e133ecf2563d25dacda6c2750795a66042e94013f598dd9b0ce",
+      "sourceHash": "976489f87c5e53891783a7b843c2f0042ff27ee645b45019f334fb109d9f380b",
       "status": "passing",
       "exitCode": 0,
-      "durationMs": 144,
+      "durationMs": 140,
       "stdoutHash": "79be678812a9c0651ac5af4a8ae2de1c9407e4f3038af32478254bab0dea4afc",
       "stderrHash": "55e6c92731aeaf60569c84e701f0ddd9ffee6258d5c46da2f0799efb0386a687"
     },
@@ -48,30 +48,30 @@
       "testTarget": "protected_payload",
       "testFunction": "persistent_key_destruction_converges_across_commit_and_receipt_crashes",
       "sourcePath": "crates/arcwise-runtime/tests/protected_payload.rs",
-      "sourceHash": "7ce915f0cada2e133ecf2563d25dacda6c2750795a66042e94013f598dd9b0ce",
+      "sourceHash": "976489f87c5e53891783a7b843c2f0042ff27ee645b45019f334fb109d9f380b",
       "status": "passing",
       "exitCode": 0,
-      "durationMs": 128,
-      "stdoutHash": "f28f90e5c89912a2da201e9499ca4bdc47ff4a32b76240d4568019e31bdb67d9",
-      "stderrHash": "55e6c92731aeaf60569c84e701f0ddd9ffee6258d5c46da2f0799efb0386a687"
+      "durationMs": 112,
+      "stdoutHash": "cdb45d1e8cda4e8ec9bd11f1e995b4cb92887c4fdd47e10e6ad03c9245222d13",
+      "stderrHash": "92fd809222622edefb36999893e05444caac2df1fe95bb5ff1bfee9a74d74948"
     }
   ],
   "targetEvidence": [
     {
-      "path": "docs/e2e-evidence/targets/E2E-KEY-001/request-35d69856-e4db-4d1d-84d1-b874192ed5a9/trace-E2E-KEY-001.json",
+      "path": "docs/e2e-evidence/targets/E2E-KEY-001/request-9cde577e-404a-4c17-b6f1-f4e52620a147/trace-E2E-KEY-001.json",
       "sha256": "12fe83b9f79240420a302a8621bc1a15f7ca6ff9a1b6ebc669f983dd7b10cd1a"
     },
     {
-      "path": "docs/e2e-evidence/targets/E2E-KEY-001/request-35d69856-e4db-4d1d-84d1-b874192ed5a9/E2E-KEY-001.json",
+      "path": "docs/e2e-evidence/targets/E2E-KEY-001/request-9cde577e-404a-4c17-b6f1-f4e52620a147/E2E-KEY-001.json",
       "sha256": "f3f70dc3d36fc0bddcad2bad5e5471bbb6d0a1966b5e477adf972a93acfe09d0"
     },
     {
-      "path": "docs/e2e-evidence/targets/E2E-KEY-001/request-35d69856-e4db-4d1d-84d1-b874192ed5a9/structured-log-E2E-KEY-001.json",
+      "path": "docs/e2e-evidence/targets/E2E-KEY-001/request-9cde577e-404a-4c17-b6f1-f4e52620a147/structured-log-E2E-KEY-001.json",
       "sha256": "7efb13934684f21a53fae63f3194b4670a3b02998bc557b218f725c397d053b9"
     }
   ],
   "junit": {
     "path": "docs/e2e-evidence/aggregate/junit-E2E-KEY-001.xml",
-    "sha256": "399a20b9627f2ce92766a6d41925d3eed567969a2719efd0932daa44270d0039"
+    "sha256": "4f17b13d34652da7cf79a9416fe54ba5adea565452ce509a3328e0e80b031126"
   }
 }

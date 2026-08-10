@@ -1,7 +1,10 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{CallRef, ExternalOutcomeResolution, RunId, SessionId, Sha256Digest};
+use crate::{
+    ActorRef, CallRef, ExternalOutcomeResolution, InteractionId, InteractionResponse, RunId,
+    SessionId, Sha256Digest,
+};
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -55,4 +58,14 @@ pub struct QueryExternalOutcomeCommand {
     pub session_id: SessionId,
     pub run_id: RunId,
     pub call_ref: CallRef,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RespondInteractionCommand {
+    pub session_id: SessionId,
+    pub interaction_id: InteractionId,
+    pub request_hash: Sha256Digest,
+    pub response: InteractionResponse,
+    pub responder: ActorRef,
 }

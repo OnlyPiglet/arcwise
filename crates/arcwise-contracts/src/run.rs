@@ -294,6 +294,7 @@ pub enum RunStatus {
     Running,
     WaitingForModel,
     WaitingForTool,
+    WaitingForUserApproval,
     CompilingProvenance,
     Validating,
     Cancelling,
@@ -328,6 +329,7 @@ pub enum RunTerminationKind {
     ModelFailure,
     ToolFailure,
     PolicyDenied,
+    InteractionExpired,
     ProvenanceRejected,
     BudgetExceeded,
     DeadlineExceeded,
@@ -454,6 +456,7 @@ impl RunTermination {
             RunTerminationKind::ModelFailure
             | RunTerminationKind::ToolFailure
             | RunTerminationKind::PolicyDenied
+            | RunTerminationKind::InteractionExpired
             | RunTerminationKind::ProvenanceRejected => self.terminal_status == RunStatus::Failed,
         };
         if !status_matches_kind {

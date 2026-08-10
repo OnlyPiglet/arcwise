@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use arcwise_contracts::{
-    CallRef, DomainEvent, ModelAttemptId, RunId, RunSnapshot, RunStatus, RunTermination,
-    Sha256Digest, ThreadId, ToolAttemptId, TurnId,
+    CallRef, DomainEvent, InteractionId, ModelAttemptId, RunId, RunSnapshot, RunStatus,
+    RunTermination, Sha256Digest, ThreadId, ToolAttemptId, TurnId,
 };
 use thiserror::Error;
 
@@ -19,6 +19,7 @@ pub struct RunProjection {
     last_model_attempts: BTreeMap<CallRef, u32>,
     active_tool_attempts: BTreeMap<CallRef, (ToolAttemptId, u32)>,
     last_tool_attempts: BTreeMap<CallRef, u32>,
+    pending_interactions: BTreeMap<InteractionId, Sha256Digest>,
 }
 
 impl RunProjection {
@@ -36,6 +37,7 @@ impl RunProjection {
             last_model_attempts: BTreeMap::new(),
             active_tool_attempts: BTreeMap::new(),
             last_tool_attempts: BTreeMap::new(),
+            pending_interactions: BTreeMap::new(),
         }
     }
 
@@ -112,6 +114,11 @@ impl RunProjection {
                 }
                 if !self.active_model_attempts.is_empty() {
                     return Err(ReducerError::RunTerminatedWithActiveModelAttempt(
+                        self.run_id.clone(),
+                    ));
+                }
+                if !self.pending_interactions.is_empty() {
+                    return Err(ReducerError::RunTerminatedWithPendingInteraction(
                         self.run_id.clone(),
                     ));
                 }
@@ -213,6 +220,46 @@ impl RunProjection {
                 self.active_model_attempts.remove(call_ref);
                 self.last_model_attempts.insert(call_ref.clone(), *attempt);
             }
+            DomainEvent::InteractionRequested { interaction, .. } => {
+                if interaction.run_id != self.run_id
+                    || interaction.thread_id != self.thread_id
+                    || interaction.turn_id != self.turn_id
+                    || self.status != RunStatus::WaitingForUserApproval
+                    || interaction.tool_call_refs.is_empty()
+                    || self
+                        .pending_interactions
+                        .insert(
+                            interaction.interaction_id.clone(),
+                            interaction.request_hash.clone(),
+                        )
+                        .is_some()
+                {
+                    return Err(ReducerError::InvalidInteractionRequest(
+                        interaction.interaction_id.clone(),
+                    ));
+                }
+            }
+            DomainEvent::InteractionResponded {
+                interaction_id,
+                request_hash,
+                ..
+            }
+            | DomainEvent::InteractionCancelled {
+                interaction_id,
+                request_hash,
+                ..
+            }
+            | DomainEvent::InteractionExpired {
+                interaction_id,
+                request_hash,
+                ..
+            } => {
+                if self.pending_interactions.remove(interaction_id).as_ref() != Some(request_hash) {
+                    return Err(ReducerError::InvalidInteractionTerminal(
+                        interaction_id.clone(),
+                    ));
+                }
+            }
             DomainEvent::UserActionRecorded { .. }
             | DomainEvent::UserMessageRecorded { .. }
             | DomainEvent::ModelCallStarted { .. }
@@ -298,12 +345,14 @@ fn valid_nonterminal_transition(from: RunStatus, to: RunStatus) -> bool {
         RunStatus::Running
         | RunStatus::WaitingForModel
         | RunStatus::WaitingForTool
+        | RunStatus::WaitingForUserApproval
         | RunStatus::CompilingProvenance
         | RunStatus::Validating => matches!(
             to,
             RunStatus::Running
                 | RunStatus::WaitingForModel
                 | RunStatus::WaitingForTool
+                | RunStatus::WaitingForUserApproval
                 | RunStatus::CompilingProvenance
                 | RunStatus::Validating
                 | RunStatus::Cancelling
@@ -348,4 +397,10 @@ pub enum ReducerError {
     InvalidModelAttemptTerminal(CallRef),
     #[error("run {0} terminated with an active Model attempt")]
     RunTerminatedWithActiveModelAttempt(RunId),
+    #[error("interaction {0} has an invalid request")]
+    InvalidInteractionRequest(InteractionId),
+    #[error("interaction {0} has an invalid terminal event")]
+    InvalidInteractionTerminal(InteractionId),
+    #[error("run {0} terminated with a pending interaction")]
+    RunTerminatedWithPendingInteraction(RunId),
 }

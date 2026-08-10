@@ -454,7 +454,12 @@ fn recovery_marks_dispatched_mutating_tool_unknown_and_rejects_late_success() {
             b"policy".to_vec(),
             diagnostics.clone(),
         )
-        .with_tools(Arc::new(registry)),
+        .with_tools(Arc::new(registry))
+        .with_tool_permission_policy(Arc::new(
+            arcwise_runtime::StaticToolPermissionPolicy::new(
+                arcwise_contracts::PermissionDecision::Allow,
+            ),
+        )),
     );
     let command = generated_submit_command("recover tool boundary");
     let worker_engine = active_engine.clone();
@@ -776,7 +781,12 @@ fn provider_status_query_adopts_applied_result_without_replaying_the_external_ac
             b"policy".to_vec(),
             diagnostics.clone(),
         )
-        .with_tools(Arc::new(active_registry)),
+        .with_tools(Arc::new(active_registry))
+        .with_tool_permission_policy(Arc::new(
+            arcwise_runtime::StaticToolPermissionPolicy::new(
+                arcwise_contracts::PermissionDecision::Allow,
+            ),
+        )),
     );
     let command = generated_submit_command("perform the recoverable write");
     let worker_engine = active_engine.clone();
@@ -812,7 +822,10 @@ fn provider_status_query_adopts_applied_result_without_replaying_the_external_ac
         b"policy".to_vec(),
         diagnostics.clone(),
     )
-    .with_tools(Arc::new(recovery_registry));
+    .with_tools(Arc::new(recovery_registry))
+    .with_tool_permission_policy(Arc::new(arcwise_runtime::StaticToolPermissionPolicy::new(
+        arcwise_contracts::PermissionDecision::Allow,
+    )));
     let recovered = recovery_engine.recover_incomplete_runs().into_valid();
     assert_eq!(recovered.len(), 1);
     assert_eq!(
@@ -966,7 +979,10 @@ fn provider_status_query_failure_is_persisted_and_keeps_the_outcome_unresolved()
         b"policy".to_vec(),
         diagnostics.clone(),
     )
-    .with_tools(Arc::new(registry));
+    .with_tools(Arc::new(registry))
+    .with_tool_permission_policy(Arc::new(arcwise_runtime::StaticToolPermissionPolicy::new(
+        arcwise_contracts::PermissionDecision::Allow,
+    )));
     let command = generated_submit_command("perform an uncertain write");
     let outcome = engine.submit_text(&command).into_valid();
     let call_ref = outcome
@@ -1068,7 +1084,12 @@ fn recovery_aborts_an_open_status_query_and_rejects_its_late_result() {
             b"policy".to_vec(),
             diagnostics.clone(),
         )
-        .with_tools(Arc::new(registry)),
+        .with_tools(Arc::new(registry))
+        .with_tool_permission_policy(Arc::new(
+            arcwise_runtime::StaticToolPermissionPolicy::new(
+                arcwise_contracts::PermissionDecision::Allow,
+            ),
+        )),
     );
     let command = generated_submit_command("perform a write before status recovery");
     let outcome = engine.submit_text(&command).into_valid();

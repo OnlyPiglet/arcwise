@@ -119,6 +119,7 @@ const fn display_status(status: RunStatus) -> RunDisplayStatus {
             RunDisplayStatus::WaitingForModel
         }
         RunStatus::WaitingForTool => RunDisplayStatus::WaitingForTool,
+        RunStatus::WaitingForUserApproval => RunDisplayStatus::WaitingForApproval,
         RunStatus::Cancelling => RunDisplayStatus::Cancelling,
         RunStatus::Completed => RunDisplayStatus::Completed,
         RunStatus::Failed | RunStatus::BudgetExhausted | RunStatus::DeadlineExhausted => {
@@ -163,6 +164,7 @@ pub enum RunDisplayStatus {
     Running,
     WaitingForModel,
     WaitingForTool,
+    WaitingForApproval,
     Cancelling,
     Completed,
     Failed,
@@ -177,6 +179,7 @@ impl RunDisplayStatus {
             Self::Running => "running",
             Self::WaitingForModel => "waiting for model",
             Self::WaitingForTool => "waiting for tool",
+            Self::WaitingForApproval => "waiting for approval",
             Self::Cancelling => "cancelling",
             Self::Completed => "completed",
             Self::Failed => "failed",
@@ -192,6 +195,7 @@ impl RunDisplayStatus {
             Self::Failed | Self::Aborted => Color::Red,
             Self::Cancelled | Self::Cancelling => Color::Yellow,
             Self::Running | Self::WaitingForModel | Self::WaitingForTool => Color::Blue,
+            Self::WaitingForApproval => Color::Yellow,
         }
     }
 }

@@ -397,6 +397,22 @@ impl SqliteLedger {
         u64::try_from(count).map_err(|_| LedgerError::InvalidPersistedData(count.to_string()))
     }
 
+    pub fn current_scope_sequence(&self, scope: &EventScope) -> Result<u64, LedgerError> {
+        let scope_key = scope_key(scope)?;
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| LedgerError::LockPoisoned)?;
+        let value: i64 = connection
+            .query_row(
+                "SELECT COALESCE(MAX(scope_sequence), 0) FROM events WHERE scope_key = ?1",
+                [scope_key],
+                |row| row.get(0),
+            )
+            .map_err(LedgerError::sqlite)?;
+        u64::try_from(value).map_err(|_| LedgerError::InvalidPersistedData(value.to_string()))
+    }
+
     pub fn schema_version(&self) -> Result<u64, LedgerError> {
         let connection = self
             .connection

@@ -2,15 +2,16 @@ use std::collections::BTreeMap;
 
 use arcwise_contracts::{
     ArtifactAudience, ArtifactRef, ArtifactRole, CallRef, CheckpointRef, CommitPosition,
-    DomainEvent, ErrorCode, EventEnvelope, EventScope, LineageNodeId, MessageContentType,
-    MessageId, RunId, RunSnapshot, RunStatus, RunTermination, Sha256Digest, ThreadId, TurnId,
+    DomainEvent, ErrorCode, EventEnvelope, EventScope, InteractionId, InteractionState,
+    InteractionView, LineageNodeId, MessageContentType, MessageId, RunId, RunSnapshot, RunStatus,
+    RunTermination, Sha256Digest, ThreadId, TurnId,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::{ReducerError, RunProjection};
 
-pub const PROJECTION_VERSION: u64 = 3;
+pub const PROJECTION_VERSION: u64 = 4;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -21,6 +22,7 @@ pub struct ProjectionSnapshot {
     pub runs: Vec<RunView>,
     pub messages: Vec<MessageView>,
     pub artifacts: Vec<ArtifactView>,
+    pub interactions: Vec<InteractionView>,
 }
 
 impl ProjectionSnapshot {
@@ -31,6 +33,7 @@ impl ProjectionSnapshot {
             &self.runs,
             &self.messages,
             &self.artifacts,
+            &self.interactions,
         )?;
         if expected != self.state_hash {
             return Err(ProjectionError::StateHashMismatch);
@@ -98,10 +101,12 @@ pub fn build_projection(events: &[EventEnvelope]) -> Result<ProjectionSnapshot, 
     let mut runs = BTreeMap::<RunId, RunProjection>::new();
     let mut messages = BTreeMap::<MessageId, MessageView>::new();
     let mut artifacts = BTreeMap::<ArtifactRef, ArtifactView>::new();
+    let mut interactions = BTreeMap::<InteractionId, InteractionView>::new();
 
     for envelope in events {
         fold_message(&mut messages, envelope)?;
         fold_artifact(&mut artifacts, envelope)?;
+        fold_interaction(&mut interactions, envelope)?;
         let Some(run_id) = envelope.run_id.as_ref() else {
             continue;
         };
@@ -147,6 +152,7 @@ pub fn build_projection(events: &[EventEnvelope]) -> Result<ProjectionSnapshot, 
         .collect::<Result<_, ProjectionError>>()?;
     let messages: Vec<_> = messages.into_values().collect();
     let artifacts: Vec<_> = artifacts.into_values().collect();
+    let interactions: Vec<_> = interactions.into_values().collect();
     let as_of_commit_position = events.last().map(|event| event.commit_position);
     let state_hash = hash_state(
         PROJECTION_VERSION,
@@ -154,6 +160,7 @@ pub fn build_projection(events: &[EventEnvelope]) -> Result<ProjectionSnapshot, 
         &runs,
         &messages,
         &artifacts,
+        &interactions,
     )?;
     Ok(ProjectionSnapshot {
         projection_version: PROJECTION_VERSION,
@@ -162,6 +169,7 @@ pub fn build_projection(events: &[EventEnvelope]) -> Result<ProjectionSnapshot, 
         runs,
         messages,
         artifacts,
+        interactions,
     })
 }
 
@@ -429,6 +437,114 @@ fn fold_artifact(
     Ok(())
 }
 
+fn fold_interaction(
+    interactions: &mut BTreeMap<InteractionId, InteractionView>,
+    envelope: &EventEnvelope,
+) -> Result<(), ProjectionError> {
+    match &envelope.event {
+        DomainEvent::InteractionRequested {
+            interaction,
+            request_payload_ref,
+            request_payload_hash,
+        } => {
+            let (run_id, turn_id) = run_and_turn(envelope)?;
+            let thread_id = match &envelope.scope {
+                EventScope::Thread(thread_id) => thread_id,
+                EventScope::Profile(_) | EventScope::Workspace(_) | EventScope::Session(_) => {
+                    return Err(ProjectionError::InteractionOutsideThread(
+                        interaction.interaction_id.clone(),
+                    ));
+                }
+            };
+            if interaction.run_id != run_id
+                || interaction.turn_id != turn_id
+                || &interaction.thread_id != thread_id
+                || interaction.checkpoint_sequence != envelope.scope_sequence
+                || request_payload_hash != &interaction.permission_scope.argument_hash
+                || !envelope.payload_refs.contains(request_payload_ref)
+                || interactions
+                    .insert(
+                        interaction.interaction_id.clone(),
+                        InteractionView {
+                            interaction: interaction.clone(),
+                            state: InteractionState::Pending,
+                        },
+                    )
+                    .is_some()
+            {
+                return Err(ProjectionError::InteractionRequestInvalid(
+                    interaction.interaction_id.clone(),
+                ));
+            }
+        }
+        DomainEvent::InteractionResponded {
+            interaction_id,
+            request_hash,
+            response,
+            responder,
+            responded_at,
+        } => {
+            let interaction = interactions
+                .get_mut(interaction_id)
+                .ok_or_else(|| ProjectionError::UnknownInteraction(interaction_id.clone()))?;
+            if !matches!(interaction.state, InteractionState::Pending)
+                || interaction.interaction.request_hash != *request_hash
+            {
+                return Err(ProjectionError::InteractionTerminalInvalid(
+                    interaction_id.clone(),
+                ));
+            }
+            interaction.state = InteractionState::Responded {
+                response: *response,
+                responder: responder.clone(),
+                responded_at: *responded_at,
+            };
+        }
+        DomainEvent::InteractionExpired {
+            interaction_id,
+            request_hash,
+            expired_at,
+        } => {
+            let interaction = interactions
+                .get_mut(interaction_id)
+                .ok_or_else(|| ProjectionError::UnknownInteraction(interaction_id.clone()))?;
+            if !matches!(interaction.state, InteractionState::Pending)
+                || interaction.interaction.request_hash != *request_hash
+            {
+                return Err(ProjectionError::InteractionTerminalInvalid(
+                    interaction_id.clone(),
+                ));
+            }
+            interaction.state = InteractionState::Expired {
+                expired_at: *expired_at,
+            };
+        }
+        DomainEvent::InteractionCancelled {
+            interaction_id,
+            request_hash,
+            cancelled_by,
+            cancelled_at,
+        } => {
+            let interaction = interactions
+                .get_mut(interaction_id)
+                .ok_or_else(|| ProjectionError::UnknownInteraction(interaction_id.clone()))?;
+            if !matches!(interaction.state, InteractionState::Pending)
+                || interaction.interaction.request_hash != *request_hash
+            {
+                return Err(ProjectionError::InteractionTerminalInvalid(
+                    interaction_id.clone(),
+                ));
+            }
+            interaction.state = InteractionState::Cancelled {
+                cancelled_by: cancelled_by.clone(),
+                cancelled_at: *cancelled_at,
+            };
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 fn run_and_turn(envelope: &EventEnvelope) -> Result<(RunId, TurnId), ProjectionError> {
     let run_id = envelope
         .run_id
@@ -463,6 +579,7 @@ fn hash_state(
     runs: &[RunView],
     messages: &[MessageView],
     artifacts: &[ArtifactView],
+    interactions: &[InteractionView],
 ) -> Result<Sha256Digest, ProjectionError> {
     #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]
@@ -472,6 +589,7 @@ fn hash_state(
         runs: &'a [RunView],
         messages: &'a [MessageView],
         artifacts: &'a [ArtifactView],
+        interactions: &'a [InteractionView],
     }
     let bytes = serde_json::to_vec(&State {
         projection_version,
@@ -479,6 +597,7 @@ fn hash_state(
         runs,
         messages,
         artifacts,
+        interactions,
     })
     .map_err(ProjectionError::serialization)?;
     Ok(Sha256Digest::hash_bytes(&bytes))
@@ -545,6 +664,14 @@ pub enum ProjectionError {
     UnknownArtifact(ArtifactRef),
     #[error("artifact {0} publication is inconsistent with its sealed state")]
     ArtifactPublicationInvalid(ArtifactRef),
+    #[error("interaction {0} is outside Thread scope")]
+    InteractionOutsideThread(InteractionId),
+    #[error("interaction {0} has an invalid request")]
+    InteractionRequestInvalid(InteractionId),
+    #[error("interaction {0} does not exist")]
+    UnknownInteraction(InteractionId),
+    #[error("interaction {0} has an invalid terminal event")]
+    InteractionTerminalInvalid(InteractionId),
     #[error("event {0} has no Run")]
     EventMissingRun(arcwise_contracts::EventId),
     #[error("event {0} has no Turn")]

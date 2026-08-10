@@ -1,0 +1,6 @@
+{
+  "scenarioId": "E2E-OBS-003",
+  "ledgerEventCount": 0,
+  "emptyReason": "no_domain_event_committed",
+  "events": []
+}

@@ -1,0 +1,56 @@
+{
+  "scenarioId": "E2E-REC-001",
+  "structuredLogRecordCount": 2,
+  "log": {
+    "schemaVersion": 1,
+    "records": [
+      {
+        "diagnosticId": "diagnostic-c005a89c-f2d8-46a8-ad92-e5268064a41d",
+        "traceId": "trace-956cc04c-228e-4b71-99ad-5072474a5fd4",
+        "parentDiagnosticId": null,
+        "operationKind": "model_attempt",
+        "stage": "external_call",
+        "status": "succeeded",
+        "scenarioId": null,
+        "threadId": "thread-recovery-1",
+        "runId": "run-7337b78d-d35e-4dc3-9969-0c9dc3defeb3",
+        "turnId": "turn-888ce4be-ea07-45c6-9808-e0d375a083b0",
+        "callRef": "call-a5452d2a-8dbf-4cf8-80ec-2dc8e5913f5d",
+        "causationCommandId": "command-recovery-1",
+        "ledgerEventRefs": [
+          "event-43701208-525b-418f-9ddb-b33deaa2b29f"
+        ],
+        "startedAt": 1,
+        "endedAt": 9,
+        "attempt": 1,
+        "errorCode": null,
+        "failureClass": null,
+        "externalEffectState": null
+      },
+      {
+        "diagnosticId": "diagnostic-ad397ed2-6ebb-4d41-a4f4-807bb40093cd",
+        "traceId": "trace-956cc04c-228e-4b71-99ad-5072474a5fd4",
+        "parentDiagnosticId": "diagnostic-c005a89c-f2d8-46a8-ad92-e5268064a41d",
+        "operationKind": "provenance_validation",
+        "stage": "result_validation",
+        "status": "succeeded",
+        "scenarioId": null,
+        "threadId": "thread-recovery-1",
+        "runId": "run-7337b78d-d35e-4dc3-9969-0c9dc3defeb3",
+        "turnId": "turn-888ce4be-ea07-45c6-9808-e0d375a083b0",
+        "callRef": "call-a5452d2a-8dbf-4cf8-80ec-2dc8e5913f5d",
+        "causationCommandId": "command-recovery-1",
+        "ledgerEventRefs": [
+          "event-198c0270-874b-4d40-b1d9-2cfd5f027639"
+        ],
+        "startedAt": 11,
+        "endedAt": 26,
+        "attempt": 1,
+        "errorCode": null,
+        "failureClass": null,
+        "externalEffectState": null
+      }
+    ],
+    "stateHash": "9110ab25c38211538c906b97c643c11409652b381865ca485e95e610732643dd"
+  }
+}

@@ -3,8 +3,8 @@
   "scenarioId": "E2E-REC-003",
   "status": "passing",
   "executionProfile": "runtime-hermetic",
-  "coverageLedgerHash": "a824d9ee32947534484749f51c0659056876a8fb7c4337896276c0dd4c3b0a95",
-  "workspaceSourceHash": "610920c0d986470697f4c57ad09c939a1174dc0efb4418feffa6a5106e7ec735",
+  "coverageLedgerHash": "b5bb138a3e6678bda0871c004669e7c3e29fa726aa2790e42de1b9168ccf8c6c",
+  "workspaceSourceHash": "2dd1c3d4adcd558f4a75cd184802085c1f230bc62b4088121fb2c44b03198ca8",
   "requiredEvidence": [
     "junit",
     "ledger-summary",
@@ -24,22 +24,22 @@
       "testTarget": "e2e_recovery",
       "testFunction": "user_confirmed_recovery_creates_a_new_run_snapshot_with_a_predecessor_link",
       "sourcePath": "crates/arcwise-runtime/tests/e2e_recovery.rs",
-      "sourceHash": "c93ed725c10a9493fea5b5d6f8edbb57be919fc9d18dbbe7c15fec884de7a616",
+      "sourceHash": "a574dab3ba4b883b71bdd229b2b0f0d7b1bc5213950bb0efff252e468cd9faab",
       "status": "passing",
       "exitCode": 0,
-      "durationMs": 6895,
-      "stdoutHash": "d5aa3d8a773217f4e2c42523d48431acc3d10654f1c95adcb37496be28f5d29a",
-      "stderrHash": "5feb961dd51ae9ff8592b73bbceaee35d0303d5031a063bc701427d2ba963e71"
+      "durationMs": 7493,
+      "stdoutHash": "e0e7f28555b3b818042bbb4c17328c5375005535ba9d39f5d124a92bfb0886ec",
+      "stderrHash": "03738e619541ed63d1ebfd35e2fba2c85628ccb1304d1c0f88c499db6927c916"
     },
     {
       "package": "arcwise-runtime",
       "testTarget": "e2e_recovery",
       "testFunction": "run_message_and_artifact_projection_rebuilds_from_ledger_with_same_hash",
       "sourcePath": "crates/arcwise-runtime/tests/e2e_recovery.rs",
-      "sourceHash": "c93ed725c10a9493fea5b5d6f8edbb57be919fc9d18dbbe7c15fec884de7a616",
+      "sourceHash": "a574dab3ba4b883b71bdd229b2b0f0d7b1bc5213950bb0efff252e468cd9faab",
       "status": "passing",
       "exitCode": 0,
-      "durationMs": 118,
+      "durationMs": 122,
       "stdoutHash": "4515814f87357202c71160db2e0c569eeb4684a2a0803f325b225adde843addb",
       "stderrHash": "5c4be4a8fe22f1e959033e374d263362b222461b884654145bded476671f3c96"
     },
@@ -51,27 +51,27 @@
       "sourceHash": "c0bac229a72f5de3e727ccf0bb8fc0493fd1112364847e3a0eb1fd007964ee69",
       "status": "passing",
       "exitCode": 0,
-      "durationMs": 1748,
+      "durationMs": 2145,
       "stdoutHash": "40c78457af18855505553f72d0041cc2979ab70b9b7e98963c16a7d7a52bd09d",
-      "stderrHash": "61976c6954ec7cdb58c66f6e9c4c12bdeee4aa4193e97a4969043b47eb33908d"
+      "stderrHash": "cbe496780663097dbbb17de69bb87da39bc5f3e586d56796822b0055f218c20c"
     }
   ],
   "targetEvidence": [
     {
-      "path": "docs/e2e-evidence/targets/E2E-REC-003/request-e71ce70a-95d1-43c5-83d4-ffcc5fe49846/E2E-REC-003.json",
-      "sha256": "4056b9ffcf8d17536e4827e5588a4070aea0db0b0fdc93f8135f7285ae341127"
+      "path": "docs/e2e-evidence/targets/E2E-REC-003/request-45965fd4-2114-40b0-aad2-f319caa54ea4/E2E-REC-003.json",
+      "sha256": "ed331efeea13151e668c7872d6b7473a6691567d854b3499163ed64d55043543"
     },
     {
-      "path": "docs/e2e-evidence/targets/E2E-REC-003/request-e71ce70a-95d1-43c5-83d4-ffcc5fe49846/structured-log-E2E-REC-003.json",
-      "sha256": "3d00f76bae2accd8185ddc6505a80203f3472a4da19adcc3383377dca50332e9"
+      "path": "docs/e2e-evidence/targets/E2E-REC-003/request-45965fd4-2114-40b0-aad2-f319caa54ea4/structured-log-E2E-REC-003.json",
+      "sha256": "2e28ed4c764095edd74553b8989374b5cb5225c1345dd93331b509c0dd9d78be"
     },
     {
-      "path": "docs/e2e-evidence/targets/E2E-REC-003/request-e71ce70a-95d1-43c5-83d4-ffcc5fe49846/trace-E2E-REC-003.json",
-      "sha256": "fd78075bbd659eb5e5a4c40bade5642d8f5322af048acae34e097a11938ee47c"
+      "path": "docs/e2e-evidence/targets/E2E-REC-003/request-45965fd4-2114-40b0-aad2-f319caa54ea4/trace-E2E-REC-003.json",
+      "sha256": "da32a57616dd18319a2eb5713ea46cf6621d8cec09711657fef75b63a25a36a2"
     }
   ],
   "junit": {
     "path": "docs/e2e-evidence/aggregate/junit-E2E-REC-003.xml",
-    "sha256": "d5835408bf36ebd187efdb4126474a05dd846983bbfccbece46b5b8267adfbad"
+    "sha256": "259c8ca2371091a969ec61df09ac6f49934a02daf11fcd5c1179e603e21464e9"
   }
 }

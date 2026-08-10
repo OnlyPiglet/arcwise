@@ -147,7 +147,10 @@ fn tool_failure_diagnostic_is_a_queryable_child_with_external_effect_status() {
         b"policy".to_vec(),
         diagnostics.clone(),
     )
-    .with_tools(Arc::new(registry));
+    .with_tools(Arc::new(registry))
+    .with_tool_permission_policy(Arc::new(arcwise_runtime::StaticToolPermissionPolicy::new(
+        arcwise_contracts::PermissionDecision::Allow,
+    )));
     let command = submit_command("tool-observability-input");
     let outcome = engine
         .submit_text_with_context(
@@ -248,7 +251,10 @@ fn invalid_tool_arguments_fail_in_validation_without_an_execution_attempt() {
         b"policy".to_vec(),
         diagnostics.clone(),
     )
-    .with_tools(Arc::new(registry));
+    .with_tools(Arc::new(registry))
+    .with_tool_permission_policy(Arc::new(arcwise_runtime::StaticToolPermissionPolicy::new(
+        arcwise_contracts::PermissionDecision::Allow,
+    )));
 
     let outcome = engine
         .submit_text_with_context(
@@ -337,7 +343,10 @@ fn successful_tool_run_records_both_model_attempts_and_the_tool_attempt() {
         b"policy".to_vec(),
         diagnostics.clone(),
     )
-    .with_tools(Arc::new(registry));
+    .with_tools(Arc::new(registry))
+    .with_tool_permission_policy(Arc::new(arcwise_runtime::StaticToolPermissionPolicy::new(
+        arcwise_contracts::PermissionDecision::Allow,
+    )));
 
     let outcome = engine
         .submit_text_with_context(

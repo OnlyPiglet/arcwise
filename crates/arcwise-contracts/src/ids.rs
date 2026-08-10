@@ -103,6 +103,7 @@ string_id!(ErrorRef, "error");
 string_id!(CallRef, "call");
 string_id!(ModelAttemptId, "model-attempt");
 string_id!(ToolAttemptId, "tool-attempt");
+string_id!(InteractionId, "interaction");
 string_id!(PayloadRef, "payload");
 string_id!(TraceRef, "trace-ref");
 string_id!(SchemaRef, "schema");

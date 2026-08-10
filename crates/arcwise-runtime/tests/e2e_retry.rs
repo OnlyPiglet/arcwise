@@ -576,6 +576,9 @@ fn retry_engine(
         diagnostics.clone(),
     )
     .with_tools(Arc::new(registry))
+    .with_tool_permission_policy(Arc::new(arcwise_runtime::StaticToolPermissionPolicy::new(
+        arcwise_contracts::PermissionDecision::Allow,
+    )))
     .with_retry_policy(retry_policy)
     .into_valid();
     (engine, ledger, tool, diagnostics)

@@ -272,7 +272,10 @@ fn tool_failure_is_not_observation_or_plausible_success() {
         b"policy".to_vec(),
         diagnostics.clone(),
     )
-    .with_tools(Arc::new(registry));
+    .with_tools(Arc::new(registry))
+    .with_tool_permission_policy(Arc::new(arcwise_runtime::StaticToolPermissionPolicy::new(
+        arcwise_contracts::PermissionDecision::Allow,
+    )));
 
     let outcome = engine
         .submit_text(&submit_command("tool failure"))

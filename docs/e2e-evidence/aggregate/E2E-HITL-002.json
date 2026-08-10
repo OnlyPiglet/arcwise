@@ -1,0 +1,137 @@
+{
+  "schemaVersion": 1,
+  "scenarioId": "E2E-HITL-002",
+  "status": "passing",
+  "executionProfile": "runtime-hermetic",
+  "coverageLedgerHash": "b5bb138a3e6678bda0871c004669e7c3e29fa726aa2790e42de1b9168ccf8c6c",
+  "workspaceSourceHash": "2dd1c3d4adcd558f4a75cd184802085c1f230bc62b4088121fb2c44b03198ca8",
+  "requiredEvidence": [
+    "junit",
+    "ledger-summary",
+    "structured-log",
+    "trace"
+  ],
+  "observedEvidence": [
+    "junit",
+    "ledger-summary",
+    "structured-log",
+    "trace"
+  ],
+  "missingEvidence": [],
+  "targets": [
+    {
+      "package": "arcwise-runtime",
+      "testTarget": "e2e_hitl",
+      "testFunction": "interaction_hash_mismatch_is_rejected_before_consumption_and_deny_never_dispatches",
+      "sourcePath": "crates/arcwise-runtime/tests/e2e_hitl.rs",
+      "sourceHash": "9172d51943f5348d20dbe3aef0554e32db396f45b7f355ea802e4f121f72d6dc",
+      "status": "passing",
+      "exitCode": 0,
+      "durationMs": 7616,
+      "stdoutHash": "2339f282ec5430bafd311f6b54f34975ef284d22d012970126349d5196f1ed44",
+      "stderrHash": "3deb169440fd60341e670bf82ffd993a55bf7ac31a9d25e2fd397e2923a16cb2"
+    },
+    {
+      "package": "arcwise-runtime",
+      "testTarget": "e2e_hitl",
+      "testFunction": "cancelling_a_pending_interaction_never_dispatches_the_tool",
+      "sourcePath": "crates/arcwise-runtime/tests/e2e_hitl.rs",
+      "sourceHash": "9172d51943f5348d20dbe3aef0554e32db396f45b7f355ea802e4f121f72d6dc",
+      "status": "passing",
+      "exitCode": 0,
+      "durationMs": 123,
+      "stdoutHash": "3533e8b60f6da7cf94d30c4590d34a5d958ee481fa341dcbd1356ed222a177ba",
+      "stderrHash": "9c6c5071dd61e61352e0fc134c923c63624ac4da21a516c8ea5d41b2e8578dee"
+    },
+    {
+      "package": "arcwise-runtime",
+      "testTarget": "e2e_hitl",
+      "testFunction": "runtime_expiry_is_idempotent_and_never_dispatches_the_tool",
+      "sourcePath": "crates/arcwise-runtime/tests/e2e_hitl.rs",
+      "sourceHash": "9172d51943f5348d20dbe3aef0554e32db396f45b7f355ea802e4f121f72d6dc",
+      "status": "passing",
+      "exitCode": 0,
+      "durationMs": 118,
+      "stdoutHash": "36faaa398311bc16444590c942eb8bc29ee78a22a2fe628613f515bf6eee34c0",
+      "stderrHash": "9c6c5071dd61e61352e0fc134c923c63624ac4da21a516c8ea5d41b2e8578dee"
+    },
+    {
+      "package": "arcwise-runtime",
+      "testTarget": "e2e_hitl",
+      "testFunction": "stopping_a_run_while_it_waits_cancels_the_interaction_without_dispatch",
+      "sourcePath": "crates/arcwise-runtime/tests/e2e_hitl.rs",
+      "sourceHash": "9172d51943f5348d20dbe3aef0554e32db396f45b7f355ea802e4f121f72d6dc",
+      "status": "passing",
+      "exitCode": 0,
+      "durationMs": 117,
+      "stdoutHash": "679c7b6cab58aa266e59e90e4063b9758549e36c871ddef0c034d7c80799d760",
+      "stderrHash": "9c6c5071dd61e61352e0fc134c923c63624ac4da21a516c8ea5d41b2e8578dee"
+    },
+    {
+      "package": "arcwise-runtime",
+      "testTarget": "e2e_hitl",
+      "testFunction": "runtime_policy_deny_is_terminal_and_never_creates_an_interaction_or_attempt",
+      "sourcePath": "crates/arcwise-runtime/tests/e2e_hitl.rs",
+      "sourceHash": "9172d51943f5348d20dbe3aef0554e32db396f45b7f355ea802e4f121f72d6dc",
+      "status": "passing",
+      "exitCode": 0,
+      "durationMs": 110,
+      "stdoutHash": "7a1b9f51d8dbff219754e388378181d509b45530ee3b954be8a66d7d7f345fdb",
+      "stderrHash": "9c6c5071dd61e61352e0fc134c923c63624ac4da21a516c8ea5d41b2e8578dee"
+    },
+    {
+      "package": "arcwise-runtime",
+      "testTarget": "e2e_hitl",
+      "testFunction": "runtime_policy_failure_closes_the_run_and_diagnostics_without_dispatch",
+      "sourcePath": "crates/arcwise-runtime/tests/e2e_hitl.rs",
+      "sourceHash": "9172d51943f5348d20dbe3aef0554e32db396f45b7f355ea802e4f121f72d6dc",
+      "status": "passing",
+      "exitCode": 0,
+      "durationMs": 110,
+      "stdoutHash": "4e7c5311836dc7c40bc193cbc4bf93387a40fafc12d298d76dc993410b32d6b6",
+      "stderrHash": "9c6c5071dd61e61352e0fc134c923c63624ac4da21a516c8ea5d41b2e8578dee"
+    },
+    {
+      "package": "arcwise-runtime",
+      "testTarget": "e2e_hitl",
+      "testFunction": "approval_revalidates_the_registered_tool_schema_before_dispatch",
+      "sourcePath": "crates/arcwise-runtime/tests/e2e_hitl.rs",
+      "sourceHash": "9172d51943f5348d20dbe3aef0554e32db396f45b7f355ea802e4f121f72d6dc",
+      "status": "passing",
+      "exitCode": 0,
+      "durationMs": 127,
+      "stdoutHash": "2ff39226fc5ece51b65fcf5a6892811dddf1321bf043c2fd54360d4c5772853e",
+      "stderrHash": "9c6c5071dd61e61352e0fc134c923c63624ac4da21a516c8ea5d41b2e8578dee"
+    },
+    {
+      "package": "arcwise-runtime",
+      "testTarget": "e2e_hitl",
+      "testFunction": "approval_rejects_a_changed_tool_permission_scope_before_dispatch",
+      "sourcePath": "crates/arcwise-runtime/tests/e2e_hitl.rs",
+      "sourceHash": "9172d51943f5348d20dbe3aef0554e32db396f45b7f355ea802e4f121f72d6dc",
+      "status": "passing",
+      "exitCode": 0,
+      "durationMs": 131,
+      "stdoutHash": "fdd7e6fcf5ea7733efa8a84cb94d69336b8622b19f9581471151ccdde08e3d7a",
+      "stderrHash": "9c6c5071dd61e61352e0fc134c923c63624ac4da21a516c8ea5d41b2e8578dee"
+    }
+  ],
+  "targetEvidence": [
+    {
+      "path": "docs/e2e-evidence/targets/E2E-HITL-002/request-19f17ff7-8627-442b-9c12-85c4c56502cc/trace-E2E-HITL-002.json",
+      "sha256": "36528651eaa5c394dd0eccaf5222d9bc37be798f017021e03caa40cbff776ed4"
+    },
+    {
+      "path": "docs/e2e-evidence/targets/E2E-HITL-002/request-19f17ff7-8627-442b-9c12-85c4c56502cc/structured-log-E2E-HITL-002.json",
+      "sha256": "5119e348af2a9df61d1c199bce01143a0aa0baabaf79f1aab85134dedc761d13"
+    },
+    {
+      "path": "docs/e2e-evidence/targets/E2E-HITL-002/request-19f17ff7-8627-442b-9c12-85c4c56502cc/E2E-HITL-002.json",
+      "sha256": "df7293f2b51de5c88426a05d4bd742a29385e8431973c581d05c8f04b2a97089"
+    }
+  ],
+  "junit": {
+    "path": "docs/e2e-evidence/aggregate/junit-E2E-HITL-002.xml",
+    "sha256": "203301a2279959b436022129b0a931069d95cdae8a3af2c4b7b50f572dbcd28b"
+  }
+}

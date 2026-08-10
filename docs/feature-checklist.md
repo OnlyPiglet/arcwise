@@ -197,15 +197,15 @@ ExpertTeam 是多个 Expert 的受控协作编排，拥有 Coordinator、成员�
 
 ## 8. 权限与人工确认
 
-- [ ] `HITL-001` `allow/deny/ask` 权限决策
+- [x] `HITL-001` `allow/deny/ask` 权限决策
 - [ ] `HITL-002` Tool、文件、网络、Context 和 Sandbox scope
-- [ ] `HITL-003` 持久 PendingInteraction
+- [x] `HITL-003` 持久 PendingInteraction
 - [ ] `HITL-004` 权限确认界面
-- [ ] `HITL-005` 允许、拒绝、取消和过期
-- [ ] `HITL-006` request hash 和 responder identity
+- [x] `HITL-005` 允许、拒绝、取消和过期
+- [x] `HITL-006` request hash 和 responder identity
 - [ ] `HITL-007` 修改参数后创建新 ToolCall revision
-- [ ] `HITL-008` checkpoint 和进程重启后恢复
-- [ ] `HITL-009` exactly-once interaction consumption
+- [x] `HITL-008` checkpoint 和进程重启后恢复
+- [x] `HITL-009` exactly-once interaction consumption
 - [ ] `HITL-010` external execution 和结果录入
 - [ ] `HITL-011` external result schema、Source 和 Evidence 校验
 - [ ] `HITL-012` 授权工作区读取默认允许；写入、联网和隔离执行默认询问

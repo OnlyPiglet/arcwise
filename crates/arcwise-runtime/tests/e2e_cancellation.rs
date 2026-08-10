@@ -147,7 +147,12 @@ fn stop_during_tool_execution_preserves_unknown_external_effect() {
             b"policy".to_vec(),
             diagnostics.clone(),
         )
-        .with_tools(Arc::new(registry)),
+        .with_tools(Arc::new(registry))
+        .with_tool_permission_policy(Arc::new(
+            arcwise_runtime::StaticToolPermissionPolicy::new(
+                arcwise_contracts::PermissionDecision::Allow,
+            ),
+        )),
     );
     let thread_id = ThreadId::generate();
     let session_id = SessionId::generate();

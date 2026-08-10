@@ -1,6 +1,6 @@
 # Arcwise 双版本模块架构
 
-状态：Draft v3.32（架构层、组件分工与交付门禁已确认）
+状态：Draft v3.33（架构层、组件分工与交付门禁已确认）
 日期：2026-08-10
 架构单一事实源：本文档
 已确认组件分工：`CO1-CO48`
@@ -25,7 +25,7 @@ Arcwise 是一个 provenance-first 专家工作框架。它用 Expert 组合 LLM
 
 “开源版只有 TUI”不意味着核心 Runtime 闭源。为了让 TUI 可审计、可扩展并形成 Tool/Skill/LLM 生态，Runtime、SDK、扩展协议、Provenance、Session 和 wire protocol 必须公开。商业差异来自桌面体验、原生系统集成、商业服务和可选私有能力包，而不是私有分叉的 Agent Loop。
 
-当前实现已通过公共 Runtime 最小文本闭环，并启用 Phase 1 的可靠重试与外部结果处理切片；多 ToolCall、PendingInteraction、完整 Artifact sealing、Context、Sandbox、Voice、Team 和闭源 macOS UI 仍按后续纵向切片启用。后续切片已经确认的公共合同用于约束将来实现和 E2E，不授权提前创建空 crate、占位协议或未验证界面；Windows 的细节协议仍留到对应切片再确认。
+当前实现已通过公共 Runtime 最小文本闭环，并启用 Phase 1 的可靠重试、外部结果处理和单 Tool 权限确认切片；多 ToolCall、完整权限范围与确认界面、完整 Artifact sealing、Context、Sandbox、Voice、Team 和闭源 macOS UI 仍按后续纵向切片启用。后续切片已经确认的公共合同用于约束将来实现和 E2E，不授权提前创建空 crate、占位协议或未验证界面；Windows 的细节协议仍留到对应切片再确认。
 
 实时语音是公共 Runtime 能力、不是 Desktop 私有 Agent Loop。公共核心定义 Voice Session、STT/TTS Provider、阶段播报、打断和语音 Provenance；闭源 macOS 客户端只实现原生麦克风、扬声器、权限与交互界面。开启语音后，Runtime 在每个已确认的执行阶段生成一段额外的可追溯短总结，校验后交给 TTS 播放；不会逐 token 朗读未验证内容。
 
@@ -1371,7 +1371,7 @@ pub enum EventScope {
 
 #### 9.1.1 Payload 与事件分离
 
-消息正文、Source body、Thread Context value、Tool 大结果、provider response、Artifact 文件、语音正文和媒体使用不可变 `PayloadRef`。Ledger 和普通诊断只保存 ID、owner Session、媒体类型、字节数、内容 hash、selector 和加密 payload reference；title、locator、摘要等可能泄露用户内容的字段同样进入受保护 payload，而不是以明文复制到 Ledger。
+消息正文、Source body、Thread Context value、Tool 参数意图与大结果、provider response、Artifact 文件、语音正文和媒体使用不可变 `PayloadRef`。Ledger 和普通诊断只保存 ID、owner Session、媒体类型、字节数、内容 hash、selector 和加密 payload reference；title、locator、摘要等可能泄露用户内容的字段同样进入受保护 payload，而不是以明文复制到 Ledger。等待用户批准的 Tool 参数使用独立 `PayloadPurpose::ToolIntent`，不能作为 ToolResult、Message 或 Source 解包。
 
 - 每个 payload 有一个明确的 owner Session、独立数据密钥和内容 hash；数据密钥由该 Session 的 deletion key 包装；
 - content-addressed address 绑定 owner 与 hash，禁止跨 Session 的隐式明文去重；
@@ -1637,7 +1637,7 @@ Tool terminal failure event 必须保留 Tool 返回的稳定错误码、映射�
 
 恢复 owner 对每个未闭合 Run 在一个 transaction 中先写活动 Model/Tool attempt 和逻辑 call 的 aborted terminal event，再写 `run.recovery_aborted` 和唯一的 `RuntimeFailure/Aborted` termination。`run.recovery_aborted` 固定稳定 reason code 与 interrupted call refs；写 Tool 已 dispatch 但没有可信 receipt 时，Tool attempt、Tool call 和 Run termination 都记录 `outcome_unknown`。恢复完成后到达的旧 worker result 必须在 owner 接纳前发现 Run 已 terminal 并丢弃，不能追加 call success、Observation、第二次模型请求、Artifact 或另一个 termination。
 
-Phase 0 已实现用户确认的 recovery continuation：`ContinueRunCommand` 只接受已由恢复扫描终止、与命令处于同一 Thread、且不存在未处理 `outcome_unknown` 的 predecessor。Runtime 从受保护 payload store 重新读取并校验原始 User Message 的正文 hash、Unicode 长度和 CapturedSource lineage，创建新的 Run/Turn/ModelCall、新的 `RunSnapshotResolved` 和 `RunStarted`，并在 snapshot 内保存 `RuntimeRecovery`、predecessor 和采用的 Message；旧 Run 不追加第二个 start 或 termination。普通 durable delta 只是可查看的中断草稿，不自动成为继续位置。provider 必须在原 stream 中提交稳定 `ProviderCheckpointRef`、累计内容 hash 和 Unicode code point 长度；Runtime 刷新并复核所有 delta、hash chain、range、provider request、Message lifecycle 与 ModelGeneration lineage 后才写 `model.recovery_checkpoint.verified`。用户继续时，新 Snapshot 固定该 checkpoint，精确重建的文字作为独立 Assistant 输入；任何 payload、hash、长度、call 或 lineage 不一致都会在 provider request 前硬失败。没有已验证 checkpoint 时仍诚实地从原始输入重新执行。公共 projection v3 直接暴露 snapshot/hash/continuation，跨 Run 的 outcome lineage 从全 Ledger 节点解析，客户端不能自行拼接 predecessor 关系。
+Phase 0 已实现用户确认的 recovery continuation：`ContinueRunCommand` 只接受已由恢复扫描终止、与命令处于同一 Thread、且不存在未处理 `outcome_unknown` 的 predecessor。Runtime 从受保护 payload store 重新读取并校验原始 User Message 的正文 hash、Unicode 长度和 CapturedSource lineage，创建新的 Run/Turn/ModelCall、新的 `RunSnapshotResolved` 和 `RunStarted`，并在 snapshot 内保存 `RuntimeRecovery`、predecessor 和采用的 Message；旧 Run 不追加第二个 start 或 termination。普通 durable delta 只是可查看的中断草稿，不自动成为继续位置。provider 必须在原 stream 中提交稳定 `ProviderCheckpointRef`、累计内容 hash 和 Unicode code point 长度；Runtime 刷新并复核所有 delta、hash chain、range、provider request、Message lifecycle 与 ModelGeneration lineage 后才写 `model.recovery_checkpoint.verified`。用户继续时，新 Snapshot 固定该 checkpoint，精确重建的文字作为独立 Assistant 输入；任何 payload、hash、长度、call 或 lineage 不一致都会在 provider request 前硬失败。没有已验证 checkpoint 时仍诚实地从原始输入重新执行。公共 projection v4 直接暴露 snapshot/hash/continuation 与 PendingInteraction 状态，跨 Run 的 outcome lineage 从全 Ledger 节点解析，客户端不能自行拼接 predecessor 关系。
 
 Phase 0 已实现 Ledger 本地状态查询、人工 Source 补录和放弃处理：`external_outcomes` 从原 Tool terminal 与后续事件确定性返回 `Unresolved | Abandoned | Resolved`；`tool.outcome.abandon` 记录用户动作和稳定原因，但旧 Tool/Run 的 `outcome_unknown` 事实不被改写；`tool.outcome.resolve` 只接受 `Applied | KnownNotApplied`、同一 Session、非空 Source 正文及匹配 hash，把正文以 `PayloadPurpose::Source` 加密保存，并在同一领域 transaction 提交 `SourceCaptured`、CapturedSource lineage root 和 resolution event。读取 projection 时重新核对 Source revision、payload purpose/hash、lineage root、query lifecycle 和 operation ID；未知或不一致的引用是硬错误。命令幂等，错误 hash、跨 Session、错误 Thread/call、非未知 Run 或重复处理在写事件前失败；成功路径有独立诊断并关联 committed event IDs。
 
@@ -1657,14 +1657,22 @@ pub struct PendingInteraction {
     pub thread_id: ThreadId,
     pub run_id: RunId,
     pub turn_id: TurnId,
+    pub checkpoint_ref: CheckpointRef,
     pub checkpoint_sequence: u64,
     pub kind: InteractionKind,
-    pub tool_call_refs: Vec<ToolCallRef>,
-    pub requested_from: PrincipalRef,
+    pub tool_call_refs: Vec<CallRef>,
+    pub permission_scope: ToolPermissionScope,
+    pub requested_from: ActorRef,
     pub expires_at: Option<Timestamp>,
     pub request_hash: Sha256Digest,
 }
 ```
+
+当前 Phase 1 已通过 `E2E-HITL-001/002` 激活单 Tool 权限确认链。默认 Runtime policy 允许 `ReadOnly` Tool，`LocalMutation`、幂等外部修改和非幂等外部修改返回 `ask`；policy 直接返回 `deny` 时立即终止，既不创建 interaction，也不开始 Tool attempt。`ask` 把原始参数以 `PayloadPurpose::ToolIntent` 加密封存，并在一个 Ledger transaction 中提交 ModelCall 完成、意图 lineage、Run 等待状态、ToolCall 与 `interaction.requested`；其中 request event 的真实 scope sequence 就是 checkpoint sequence。公共 projection v4 从 Ledger 确定性给出 interaction 的 pending/responded/cancelled/expired 状态。
+
+批准时 Runtime 重新读取并校验参数 purpose/hash、request hash、responder、Session/Thread、checkpoint、Run 等待状态、当前 Tool schema 和原 permission scope；`interaction.responded(allow)` 与首次 `tool.attempt.started` 原子提交，然后恢复同一个 Run。相同响应命令按 command idempotency 返回同一结果，另一条响应不能再次消费 interaction 或重复 dispatch。Tool schema 或 effect/outcome-query scope 变化会消费这次 allow 并以明确失败终止，不能把旧批准留成可重复尝试的 pending 请求。拒绝、取消、Runtime 过期和等待期间停止分别写准确的 interaction、Tool 与 Run 终态；Runtime policy 求值失败也会 fail closed 并闭合 Run/诊断。恢复扫描保留仍有合法 pending interaction 的 waiting Run，不把它误终止为重启中断。
+
+这一切片仍只支持单个 ToolCall 的逐次确认。参数编辑产生新 revision、Session/Workspace 授权时长和范围、同风险批量确认、external execution 结果录入、真实 wall-clock TTL scheduler 尚未实现；当前 `expire_interaction` 是 Runtime 的显式确定性过期动作。TUI 目前只有 `waiting for approval` 展示状态，尚未把 pending 当作可操作结果，也没有 allow/deny/cancel 界面；Desktop 确认 sheet 仍属于 Phase 2。因此不能把 Runtime 合同已激活表述为完整 HITL 产品体验已完成。
 
 - `interaction.respond` 必须携带 interaction ID、request hash、逐个 call 的决策/结果和 responder identity；未知、过期、重复或越权响应失败；
 - 批准只对原始参数 hash 有效。用户编辑参数时创建新的 ToolCall revision，并重新执行 schema、policy、Sandbox 和 provenance 检查；
@@ -3837,7 +3845,7 @@ Arcwise 将端到端自动化作为纵向切片和发布的强制门禁。规范
 - 完成 Runtime Base Agent Policy 装配和 hash；
 - 保持公共 Rust command/event interface 可由 TUI 进程内调用；helper transport 延后到 Desktop 切片，不为路线图预建空进程边界。
 
-当前已激活并通过 `E2E-RETRY-001/002` 的首个纵向切片包括：Model/Tool 有限重试、逐 attempt 终态和诊断、用量未知的诚实表达、token/cost/deadline fail-closed 门禁，以及外部副作用 `outcome_unknown` 的查询、人工补录、放弃和恢复。上列多 ToolCall、PendingInteraction、Artifact sealing、真实隔离 Tool 等其余项目仍未激活，不能因 Phase 1 已进入实施就声称完成。
+当前已激活并通过 `E2E-RETRY-001/002` 与 `E2E-HITL-001/002` 的纵向切片包括：Model/Tool 有限重试、逐 attempt 终态和诊断、用量未知的诚实表达、token/cost/deadline fail-closed 门禁、外部副作用 `outcome_unknown` 的查询/人工补录/放弃/恢复，以及单 Tool 的持久逐次权限确认和 checkpoint resume。多 ToolCall、完整授权范围与确认界面、参数 revision、Artifact sealing、真实隔离 Tool 等其余项目仍未激活，不能因 Phase 1 已进入实施就声称完成。
 
 验收：带多个 ToolCall 和一次 `ask -> pause -> restart -> resume` 的 Run 可重放；重复 command 幂等；外部副作用结果未知时显式停在 `outcome_unknown`；published deliverable 的 origin coverage 完整。
 

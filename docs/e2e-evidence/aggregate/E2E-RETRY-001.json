@@ -3,8 +3,8 @@
   "scenarioId": "E2E-RETRY-001",
   "status": "passing",
   "executionProfile": "runtime-hermetic",
-  "coverageLedgerHash": "a824d9ee32947534484749f51c0659056876a8fb7c4337896276c0dd4c3b0a95",
-  "workspaceSourceHash": "610920c0d986470697f4c57ad09c939a1174dc0efb4418feffa6a5106e7ec735",
+  "coverageLedgerHash": "b5bb138a3e6678bda0871c004669e7c3e29fa726aa2790e42de1b9168ccf8c6c",
+  "workspaceSourceHash": "2dd1c3d4adcd558f4a75cd184802085c1f230bc62b4088121fb2c44b03198ca8",
   "requiredEvidence": [
     "junit",
     "ledger-summary",
@@ -24,23 +24,23 @@
       "testTarget": "e2e_retry",
       "testFunction": "retryable_model_failure_reuses_the_request_and_closes_every_attempt_with_usage",
       "sourcePath": "crates/arcwise-runtime/tests/e2e_retry.rs",
-      "sourceHash": "6f10c8c651322c088f9f1ee0658a8c0c0db35902e177ce59a8dafaa4a4128150",
+      "sourceHash": "9b78548e3c01ff3df4028da02fc1a12a0edf4149fc4caf66c5f759e4fadb24cd",
       "status": "passing",
       "exitCode": 0,
-      "durationMs": 6715,
-      "stdoutHash": "2220afb8c173bfcee5a0ba080fd8bbf9a1a5ce143356f41ea664d04588e3695e",
-      "stderrHash": "89204f72fc096d4de4507b7761430f5808976ac3022cb9b98aef00fb41d88030"
+      "durationMs": 7954,
+      "stdoutHash": "429d3257986a13613a829d04dc0ad2f8526d6830c8d7d31611575dfbf7022c2b",
+      "stderrHash": "7e94edf1c1fd522142035bc616abcd49a102f52f402c900ed125f664c4c8e557"
     },
     {
       "package": "arcwise-runtime",
       "testTarget": "e2e_retry",
       "testFunction": "durable_partial_model_output_blocks_retry",
       "sourcePath": "crates/arcwise-runtime/tests/e2e_retry.rs",
-      "sourceHash": "6f10c8c651322c088f9f1ee0658a8c0c0db35902e177ce59a8dafaa4a4128150",
+      "sourceHash": "9b78548e3c01ff3df4028da02fc1a12a0edf4149fc4caf66c5f759e4fadb24cd",
       "status": "passing",
       "exitCode": 0,
-      "durationMs": 107,
-      "stdoutHash": "60cbd16b0157d9efad4b14be792ad7fcdb9a0275e553ff77c402727c0022b79a",
+      "durationMs": 110,
+      "stdoutHash": "d718a32726bb467e783fd1d78ce5d36ffbd3e03087cce90a9c91c51d8444ba2e",
       "stderrHash": "442c480c4de5c9cc481506015b8e1049765893ce9a5bd2ec7fa13e7d2cbec237"
     },
     {
@@ -48,10 +48,10 @@
       "testTarget": "e2e_retry",
       "testFunction": "token_or_cost_budget_blocks_a_model_retry_before_dispatch",
       "sourcePath": "crates/arcwise-runtime/tests/e2e_retry.rs",
-      "sourceHash": "6f10c8c651322c088f9f1ee0658a8c0c0db35902e177ce59a8dafaa4a4128150",
+      "sourceHash": "9b78548e3c01ff3df4028da02fc1a12a0edf4149fc4caf66c5f759e4fadb24cd",
       "status": "passing",
       "exitCode": 0,
-      "durationMs": 110,
+      "durationMs": 111,
       "stdoutHash": "ed1c42706d5855df65f05f95383ef9d55291032b33b507d396f2e03a956d41f1",
       "stderrHash": "442c480c4de5c9cc481506015b8e1049765893ce9a5bd2ec7fa13e7d2cbec237"
     },
@@ -60,10 +60,10 @@
       "testTarget": "e2e_retry",
       "testFunction": "unknown_failed_attempt_cost_blocks_retry_under_a_finite_cost_budget",
       "sourcePath": "crates/arcwise-runtime/tests/e2e_retry.rs",
-      "sourceHash": "6f10c8c651322c088f9f1ee0658a8c0c0db35902e177ce59a8dafaa4a4128150",
+      "sourceHash": "9b78548e3c01ff3df4028da02fc1a12a0edf4149fc4caf66c5f759e4fadb24cd",
       "status": "passing",
       "exitCode": 0,
-      "durationMs": 93,
+      "durationMs": 94,
       "stdoutHash": "047a22872d406392e9d5ea098820dbf3ba9464b96fe6d9d2277e084d010cde23",
       "stderrHash": "f88e9fe75cddc4b53972c84048b826d8117039042158d801707144e1e0fb4313"
     },
@@ -72,10 +72,10 @@
       "testTarget": "e2e_retry",
       "testFunction": "overflowed_model_usage_blocks_retry_with_a_budget_termination",
       "sourcePath": "crates/arcwise-runtime/tests/e2e_retry.rs",
-      "sourceHash": "6f10c8c651322c088f9f1ee0658a8c0c0db35902e177ce59a8dafaa4a4128150",
+      "sourceHash": "9b78548e3c01ff3df4028da02fc1a12a0edf4149fc4caf66c5f759e4fadb24cd",
       "status": "passing",
       "exitCode": 0,
-      "durationMs": 92,
+      "durationMs": 95,
       "stdoutHash": "8ec4a958744b3e4a2d59e77caa223d061cdf8b1c3972aed796c335ade0d8f30b",
       "stderrHash": "f88e9fe75cddc4b53972c84048b826d8117039042158d801707144e1e0fb4313"
     },
@@ -84,10 +84,10 @@
       "testTarget": "e2e_retry",
       "testFunction": "deadline_budget_blocks_a_model_retry_before_backoff",
       "sourcePath": "crates/arcwise-runtime/tests/e2e_retry.rs",
-      "sourceHash": "6f10c8c651322c088f9f1ee0658a8c0c0db35902e177ce59a8dafaa4a4128150",
+      "sourceHash": "9b78548e3c01ff3df4028da02fc1a12a0edf4149fc4caf66c5f759e4fadb24cd",
       "status": "passing",
       "exitCode": 0,
-      "durationMs": 93,
+      "durationMs": 95,
       "stdoutHash": "88d8fdc156e511e49ecbecf66f6fb1e49e367dd44f5e87f6e83a0e20c82fba98",
       "stderrHash": "f88e9fe75cddc4b53972c84048b826d8117039042158d801707144e1e0fb4313"
     },
@@ -96,10 +96,10 @@
       "testTarget": "e2e_retry",
       "testFunction": "retryable_read_only_failure_uses_bounded_distinct_attempts_for_one_logical_call",
       "sourcePath": "crates/arcwise-runtime/tests/e2e_retry.rs",
-      "sourceHash": "6f10c8c651322c088f9f1ee0658a8c0c0db35902e177ce59a8dafaa4a4128150",
+      "sourceHash": "9b78548e3c01ff3df4028da02fc1a12a0edf4149fc4caf66c5f759e4fadb24cd",
       "status": "passing",
       "exitCode": 0,
-      "durationMs": 148,
+      "durationMs": 149,
       "stdoutHash": "28037713b321b5c24be82c894f185a996fa98add8302974ffd2951bdd10f6214",
       "stderrHash": "f88e9fe75cddc4b53972c84048b826d8117039042158d801707144e1e0fb4313"
     },
@@ -108,7 +108,7 @@
       "testTarget": "e2e_retry",
       "testFunction": "retry_limit_closes_the_call_and_run_after_the_last_attempt",
       "sourcePath": "crates/arcwise-runtime/tests/e2e_retry.rs",
-      "sourceHash": "6f10c8c651322c088f9f1ee0658a8c0c0db35902e177ce59a8dafaa4a4128150",
+      "sourceHash": "9b78548e3c01ff3df4028da02fc1a12a0edf4149fc4caf66c5f759e4fadb24cd",
       "status": "passing",
       "exitCode": 0,
       "durationMs": 119,
@@ -120,30 +120,30 @@
       "testTarget": "e2e_retry",
       "testFunction": "retryable_flag_does_not_bypass_the_snapshot_error_code_allowlist",
       "sourcePath": "crates/arcwise-runtime/tests/e2e_retry.rs",
-      "sourceHash": "6f10c8c651322c088f9f1ee0658a8c0c0db35902e177ce59a8dafaa4a4128150",
+      "sourceHash": "9b78548e3c01ff3df4028da02fc1a12a0edf4149fc4caf66c5f759e4fadb24cd",
       "status": "passing",
       "exitCode": 0,
-      "durationMs": 106,
+      "durationMs": 109,
       "stdoutHash": "795c3db426f9cfa44585171abfbac33fd95c2a250e23fb7d2f645402ec5e3652",
       "stderrHash": "f88e9fe75cddc4b53972c84048b826d8117039042158d801707144e1e0fb4313"
     }
   ],
   "targetEvidence": [
     {
-      "path": "docs/e2e-evidence/targets/E2E-RETRY-001/request-fc7cbb44-b48d-4d2e-9637-8c3a770ce904/E2E-RETRY-001.json",
-      "sha256": "dee5dadc59cd070d9c43cb8f1cbe3928b696c90e9da7e4445bcd4af9daaac677"
+      "path": "docs/e2e-evidence/targets/E2E-RETRY-001/request-4007a700-7657-4169-a379-b9404b2af51c/E2E-RETRY-001.json",
+      "sha256": "b940547d5674c601b06619f58c21c14cb45eabfa6c123c46aa3e5d1f31f1fbf8"
     },
     {
-      "path": "docs/e2e-evidence/targets/E2E-RETRY-001/request-fc7cbb44-b48d-4d2e-9637-8c3a770ce904/trace-E2E-RETRY-001.json",
-      "sha256": "8fa5b4536b6c08edea4fa0d22317637c46502c174fd398281e4bbd3c40d72639"
+      "path": "docs/e2e-evidence/targets/E2E-RETRY-001/request-4007a700-7657-4169-a379-b9404b2af51c/trace-E2E-RETRY-001.json",
+      "sha256": "c450192e2922dbc91fee97d1974558d07f1c649b4c39f66f048bb644e41b1673"
     },
     {
-      "path": "docs/e2e-evidence/targets/E2E-RETRY-001/request-fc7cbb44-b48d-4d2e-9637-8c3a770ce904/structured-log-E2E-RETRY-001.json",
-      "sha256": "c2fe67f326a13b02f9ffe39d8896956d31be1b28c16de12dc488eef1ed6b1519"
+      "path": "docs/e2e-evidence/targets/E2E-RETRY-001/request-4007a700-7657-4169-a379-b9404b2af51c/structured-log-E2E-RETRY-001.json",
+      "sha256": "56cba970bbf8265c51bcdb9234a898c173ea27f166068b3ca28e5fd479e3cd3c"
     }
   ],
   "junit": {
     "path": "docs/e2e-evidence/aggregate/junit-E2E-RETRY-001.xml",
-    "sha256": "caa02538dd928231e6600a292d5a5032f1c1e7f33c1a981d3f8916068cf6e84b"
+    "sha256": "f73709aa327cea6d67d748f18777586f6b1e1e4336bccb04b7576d2fb61fbcf8"
   }
 }

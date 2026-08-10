@@ -4,11 +4,11 @@ use serde::{Deserialize, Serialize};
 use crate::{
     ActorRef, CallRef, CheckpointRef, ClientInstanceId, CommandId, DerivationEdge, EventId,
     ExternalOperationRef, ExternalOutcomeResolution, ExternalSideEffectStatus, IdempotencyKey,
-    LineageNode, LineageNodeId, MessageId, ModelAttemptId, ModelUsage, PayloadRef, ProfileId,
-    ProviderCheckpointRef, RequestId, RunId, RunSnapshot, RunStatus, RunTermination,
-    SerializedError, SessionId, Sha256Digest, SourceRevisionRef, ThreadId, Timestamp,
-    ToolAttemptId, ToolEffectClass, ToolOutcomeQueryStatus, ToolOutcomeQuerySupport, TurnId,
-    UserActionId, WorkspaceId,
+    InteractionId, InteractionResponse, LineageNode, LineageNodeId, MessageId, ModelAttemptId,
+    ModelUsage, PayloadRef, PendingInteraction, ProfileId, ProviderCheckpointRef, RequestId, RunId,
+    RunSnapshot, RunStatus, RunTermination, SerializedError, SessionId, Sha256Digest,
+    SourceRevisionRef, ThreadId, Timestamp, ToolAttemptId, ToolEffectClass, ToolOutcomeQueryStatus,
+    ToolOutcomeQuerySupport, TurnId, UserActionId, WorkspaceId,
 };
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
@@ -81,6 +81,7 @@ pub enum UserActionKind {
     ResolveExternalOutcome,
     AbandonExternalOutcome,
     QueryExternalOutcome,
+    RespondInteraction,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
@@ -228,6 +229,29 @@ pub enum DomainEvent {
         call_ref: CallRef,
         tool_error_code: String,
         side_effect_status: ExternalSideEffectStatus,
+    },
+    InteractionRequested {
+        interaction: PendingInteraction,
+        request_payload_ref: PayloadRef,
+        request_payload_hash: Sha256Digest,
+    },
+    InteractionResponded {
+        interaction_id: InteractionId,
+        request_hash: Sha256Digest,
+        response: InteractionResponse,
+        responder: ActorRef,
+        responded_at: Timestamp,
+    },
+    InteractionCancelled {
+        interaction_id: InteractionId,
+        request_hash: Sha256Digest,
+        cancelled_by: ActorRef,
+        cancelled_at: Timestamp,
+    },
+    InteractionExpired {
+        interaction_id: InteractionId,
+        request_hash: Sha256Digest,
+        expired_at: Timestamp,
     },
     RunStopRequested {
         action_id: UserActionId,

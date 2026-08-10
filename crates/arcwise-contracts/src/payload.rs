@@ -11,6 +11,7 @@ pub enum PayloadPurpose {
     UserInput,
     Message,
     ToolResult,
+    ToolIntent,
     Source,
     Context,
     Artifact,
