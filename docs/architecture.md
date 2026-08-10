@@ -1,6 +1,6 @@
 # Arcwise 双版本模块架构
 
-状态：Draft v3.25（架构层、组件分工与交付门禁已确认）
+状态：Draft v3.26（架构层、组件分工与交付门禁已确认）
 日期：2026-08-10
 架构单一事实源：本文档
 已确认组件分工：`CO1-CO48`
@@ -2787,6 +2787,8 @@ TUI 的 Run、Message、Artifact、错误、权限和 Provenance 视图只来自
 Phase 0 的 `arcwise` 可执行文件已经使用真实进程入口装配 `StoreOwnerLock`、持久 SQLite Ledger、加密 payload store、持久 wrapped-key state、独立 diagnostic store、公开 Base Agent Policy 和 OpenAI-compatible SSE provider。启动时扫描并明确终止旧的未完成 Run，但不自动创建 continuation。交互终端启用 raw mode、alternate screen 和 bracketed paste；正常退出以及 draw/event/resize 失败路径都尝试恢复光标、主屏幕和 raw mode，恢复自身失败会与原错误一起返回。当前全屏界面仍是 Phase 0 的 Conversation/Composer/Run/Tool/来源最小闭环，工作区恢复、四组完整导航、非交互命令、异步进度/停止和工作区级 Artifact 操作尚未完成，不能把 `TUI-001..011` 标为整体通过。
 
 TUI 启动参数只保存非秘密配置。payload wrapping key 和可选 provider credential 必须由用户配置的独立可执行 adapter 从 stdout 提供；TUI 不经 shell 启动它、不传 stdin、不采集 stderr，不把输出写入参数、环境、日志、SQLite 或诊断，并把读取上限固定为 4096 bytes。命令失败、输出超限、编码错误、空 credential 或非 32-byte hexadecimal wrapping key 都使启动失败；超限进程先终止再等待，不能因填满 pipe 而挂起。该窄边界允许 TUI 对接用户选择的公共 secure-store/credential-store adapter，不把命令路径本身冒充 credential，也不改变 `key-store` 与 provider/Tool credential 两个领域的所有权。后续正式 credential broker 切片仍需把 provider 每次调用改为 opaque handle 的单次解析。
+
+Phase 0 E2E aggregate harness 从 `docs/e2e-coverage.json` 读取单个 activated scenario 的完整 test target 集合，通过真实 Cargo test process 逐项执行 exact test，并记录 test source hash、退出状态、耗时以及 stdout/stderr hash；原始输出不写入 bundle。每次执行使用独立 evidence run 目录，不能消费旧 target evidence。aggregate JSON 和 JUnit 只在全部目标通过且 execution profile 要求的 evidence kind 全部存在时标记 `passing`；允许诊断 incomplete 的显式模式仍列出缺失种类，不能修改覆盖账本状态。Harness 是测试逻辑，不进入产品 Runtime 或创建新产品 crate。
 
 Phase 0 不构建或测试空的 helper transport。Desktop 切片激活 public `arcwise-runtime` helper 后，TUI 才可以在测试或故障隔离模式连接 helper；两个模式必须共享 command/event schema、行为 fixtures 和 golden projection，并产生相同的领域结果。
 

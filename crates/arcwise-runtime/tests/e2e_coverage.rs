@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use arcwise_contracts::Sha256Digest;
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
@@ -60,12 +61,59 @@ struct TestTarget {
     test_function: String,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AggregateEvidence {
+    schema_version: u64,
+    scenario_id: String,
+    status: EvidenceStatus,
+    execution_profile: String,
+    coverage_ledger_hash: Sha256Digest,
+    required_evidence: Vec<String>,
+    observed_evidence: Vec<String>,
+    missing_evidence: Vec<String>,
+    targets: Vec<TargetEvidence>,
+    target_evidence: Vec<FileEvidence>,
+    junit: FileEvidence,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum EvidenceStatus {
+    Passing,
+    Incomplete,
+    Failed,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TargetEvidence {
+    package: String,
+    test_target: String,
+    test_function: String,
+    source_path: String,
+    source_hash: Sha256Digest,
+    status: EvidenceStatus,
+    exit_code: Option<i32>,
+    duration_ms: u64,
+    stdout_hash: Sha256Digest,
+    stderr_hash: Sha256Digest,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct FileEvidence {
+    path: String,
+    sha256: Sha256Digest,
+}
+
 #[test]
 fn coverage_ledger_matches_normative_docs_and_executable_evidence() -> Result<(), String> {
     let repository = repository_root();
     let feature_document = read(&repository.join("docs/feature-checklist.md"))?;
     let scenario_document = read(&repository.join("docs/e2e-testing.md"))?;
     let ledger_text = read(&repository.join("docs/e2e-coverage.json"))?;
+    let coverage_ledger_hash = Sha256Digest::hash_bytes(ledger_text.as_bytes());
     let ledger: CoverageLedger = serde_json::from_str(&ledger_text)
         .map_err(|error| format!("invalid docs/e2e-coverage.json: {error}"))?;
 
@@ -94,6 +142,7 @@ fn coverage_ledger_matches_normative_docs_and_executable_evidence() -> Result<()
             &features,
             &normative_scenarios,
             scenario,
+            &coverage_ledger_hash,
         )?;
         for requirement in &scenario.requirements {
             feature_to_scenarios
@@ -201,6 +250,7 @@ fn validate_scenario(
     features: &BTreeMap<String, bool>,
     normative_scenarios: &BTreeMap<String, Vec<String>>,
     scenario: &ScenarioCoverage,
+    coverage_ledger_hash: &Sha256Digest,
 ) -> Result<(), String> {
     let normative_requirements = normative_scenarios
         .get(&scenario.id)
@@ -284,8 +334,151 @@ fn validate_scenario(
                 scenario.id
             ),
         )?;
+        validate_aggregate_evidence(repository, ledger, scenario, evidence, coverage_ledger_hash)?;
     }
     Ok(())
+}
+
+fn validate_aggregate_evidence(
+    repository: &Path,
+    ledger: &CoverageLedger,
+    scenario: &ScenarioCoverage,
+    evidence_path: &str,
+    coverage_ledger_hash: &Sha256Digest,
+) -> Result<(), String> {
+    let evidence_text = read(&repository.join(evidence_path))?;
+    let evidence: AggregateEvidence = serde_json::from_str(&evidence_text)
+        .map_err(|error| format!("invalid evidence bundle {evidence_path}: {error}"))?;
+    ensure(
+        evidence.schema_version == 1,
+        format!("{} evidence schema is unsupported", scenario.id),
+    )?;
+    ensure(
+        evidence.scenario_id == scenario.id,
+        format!("{} evidence scenario ID does not match", scenario.id),
+    )?;
+    ensure(
+        evidence.status == EvidenceStatus::Passing,
+        format!("{} evidence does not have passing status", scenario.id),
+    )?;
+    ensure(
+        evidence.execution_profile == scenario.execution_profile,
+        format!("{} evidence execution profile does not match", scenario.id),
+    )?;
+    ensure(
+        &evidence.coverage_ledger_hash == coverage_ledger_hash,
+        format!(
+            "{} evidence was generated from a different coverage ledger",
+            scenario.id
+        ),
+    )?;
+    let profile = ledger
+        .execution_profiles
+        .get(&scenario.execution_profile)
+        .ok_or_else(|| format!("{} execution profile is missing", scenario.id))?;
+    let required = ledger
+        .evidence_profiles
+        .get(&profile.evidence_profile)
+        .ok_or_else(|| format!("{} evidence profile is missing", scenario.id))?
+        .iter()
+        .map(String::as_str)
+        .collect::<BTreeSet<_>>();
+    let claimed_required = evidence
+        .required_evidence
+        .iter()
+        .map(String::as_str)
+        .collect::<BTreeSet<_>>();
+    let observed = evidence
+        .observed_evidence
+        .iter()
+        .map(String::as_str)
+        .collect::<BTreeSet<_>>();
+    ensure(
+        required == claimed_required,
+        format!(
+            "{} evidence requirement set does not match its profile",
+            scenario.id
+        ),
+    )?;
+    ensure(
+        required.is_subset(&observed) && evidence.missing_evidence.is_empty(),
+        format!(
+            "{} evidence is missing required artifact kinds",
+            scenario.id
+        ),
+    )?;
+    ensure(
+        evidence.targets.len() == scenario.test_targets.len(),
+        format!("{} evidence target count does not match", scenario.id),
+    )?;
+    for (target, result) in scenario.test_targets.iter().zip(&evidence.targets) {
+        ensure(
+            target.package == result.package
+                && target.test_target == result.test_target
+                && target.test_function == result.test_function,
+            format!(
+                "{} evidence target order or identity does not match",
+                scenario.id
+            ),
+        )?;
+        ensure(
+            result.status == EvidenceStatus::Passing && result.exit_code == Some(0),
+            format!("{} evidence contains a failed target", scenario.id),
+        )?;
+        ensure(
+            result.duration_ms > 0,
+            format!("{} evidence target duration is invalid", scenario.id),
+        )?;
+        let expected_source = format!("crates/{}/tests/{}.rs", target.package, target.test_target);
+        ensure(
+            result.source_path == expected_source,
+            format!("{} evidence source path does not match", scenario.id),
+        )?;
+        let source = fs::read(repository.join(&result.source_path)).map_err(|error| {
+            format!(
+                "could not read evidence source {}: {error}",
+                result.source_path
+            )
+        })?;
+        ensure(
+            Sha256Digest::hash_bytes(&source) == result.source_hash,
+            format!("{} evidence source hash is stale", scenario.id),
+        )?;
+        ensure(
+            !result.stdout_hash.as_str().is_empty() && !result.stderr_hash.as_str().is_empty(),
+            format!("{} evidence target output hashes are missing", scenario.id),
+        )?;
+    }
+    ensure(
+        !evidence.target_evidence.is_empty(),
+        format!("{} has no retained target evidence", scenario.id),
+    )?;
+    for file in evidence
+        .target_evidence
+        .iter()
+        .chain(std::iter::once(&evidence.junit))
+    {
+        validate_evidence_file(repository, &scenario.id, file)?;
+    }
+    Ok(())
+}
+
+fn validate_evidence_file(
+    repository: &Path,
+    scenario_id: &str,
+    file: &FileEvidence,
+) -> Result<(), String> {
+    let path = repository.join(&file.path);
+    let bytes = fs::read(&path).map_err(|error| {
+        format!(
+            "{scenario_id} evidence file {} is missing: {error}",
+            file.path
+        )
+    })?;
+    ensure(
+        Sha256Digest::hash_bytes(&bytes) == file.sha256,
+        format!("{scenario_id} evidence file hash is stale: {}", file.path),
+    )
 }
 
 fn validate_test_target(
