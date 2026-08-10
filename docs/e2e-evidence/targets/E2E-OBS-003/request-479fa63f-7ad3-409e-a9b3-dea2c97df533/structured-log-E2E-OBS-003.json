@@ -1,0 +1,56 @@
+{
+  "scenarioId": "E2E-OBS-003",
+  "structuredLogRecordCount": 2,
+  "log": {
+    "schemaVersion": 1,
+    "records": [
+      {
+        "diagnosticId": "diagnostic-9620fba0-e764-440e-b487-1d1743cb6a7c",
+        "traceId": "trace-diagnostic-1",
+        "parentDiagnosticId": null,
+        "operationKind": "model_attempt",
+        "stage": "external_call",
+        "status": "failed",
+        "scenarioId": "E2E-OBS-003",
+        "threadId": "thread-diagnostic-1",
+        "runId": "run-diagnostic-1",
+        "turnId": "turn-diagnostic-1",
+        "callRef": "call-diagnostic-1",
+        "causationCommandId": "command-diagnostic-1",
+        "ledgerEventRefs": [
+          "event-diagnostic-parent"
+        ],
+        "startedAt": 1,
+        "endedAt": 4,
+        "attempt": 1,
+        "errorCode": "publication_rejected",
+        "failureClass": "provenance",
+        "externalEffectState": "not_applicable"
+      },
+      {
+        "diagnosticId": "diagnostic-eaf5dd38-c4de-423c-96d3-e312ad18d459",
+        "traceId": "trace-diagnostic-1",
+        "parentDiagnosticId": "diagnostic-9620fba0-e764-440e-b487-1d1743cb6a7c",
+        "operationKind": "provenance_validation",
+        "stage": "result_validation",
+        "status": "failed",
+        "scenarioId": "E2E-OBS-003",
+        "threadId": "thread-diagnostic-1",
+        "runId": "run-diagnostic-1",
+        "turnId": "turn-diagnostic-1",
+        "callRef": "call-diagnostic-1",
+        "causationCommandId": "command-diagnostic-1",
+        "ledgerEventRefs": [
+          "event-diagnostic-child"
+        ],
+        "startedAt": 2,
+        "endedAt": 3,
+        "attempt": 1,
+        "errorCode": "provenance_coverage_gap",
+        "failureClass": "provenance",
+        "externalEffectState": "not_applicable"
+      }
+    ],
+    "stateHash": "252886504f7ed6409938225b662708f21573da7dcba20ec7e6bff14573b8a6b0"
+  }
+}

@@ -6,11 +6,13 @@ use std::{
 };
 
 use arcwise_contracts::{
-    ClientInstanceId, CommandEnvelope, CommandId, EventScope, IdempotencyKey, LineageNodeKind,
-    LineageSelector, RequestId, RunStatus, SessionId, SubmitTextCommand, ThreadId,
+    ActorRef, ClientInstanceId, CommandEnvelope, CommandId, EventScope, IdempotencyKey,
+    InteractionId, InteractionResponse, InteractionView, LineageNodeKind, LineageSelector,
+    RequestId, RespondInteractionCommand, RunId, RunStatus, SessionId, Sha256Digest,
+    SubmitTextCommand, ThreadId, ToolEffectClass,
 };
 use arcwise_providers::ModelProvider;
-use arcwise_runtime::{Engine, KeyStore};
+use arcwise_runtime::{Engine, EngineError, KeyStore, RunOutcome};
 use crossterm::{
     cursor::{Hide, Show},
     event::{
@@ -31,7 +33,15 @@ use ratatui::{
 use thiserror::Error;
 
 pub trait RuntimeClient {
+    fn pending_permission(&self) -> Result<Option<SubmissionView>, TuiClientError>;
+
     fn submit_text(&self, text: &str) -> Result<SubmissionView, TuiClientError>;
+
+    fn respond_permission(
+        &self,
+        request: &PermissionRequestSummary,
+        action: PermissionAction,
+    ) -> Result<SubmissionView, TuiClientError>;
 }
 
 pub struct InProcessRuntimeClient<P: ModelProvider, K: KeyStore> {
@@ -51,9 +61,39 @@ impl<P: ModelProvider, K: KeyStore> InProcessRuntimeClient<P, K> {
             client_instance_id: ClientInstanceId::generate(),
         }
     }
+
+    fn load_pending_permission(
+        &self,
+        expected: Option<(&RunId, &InteractionId)>,
+    ) -> Result<Option<SubmissionView>, TuiClientError> {
+        let mut matches = self
+            .engine
+            .pending_interactions()
+            .map_err(runtime_error)?
+            .into_iter()
+            .filter(|view| {
+                view.interaction.thread_id == self.thread_id
+                    && expected.is_none_or(|(run_id, interaction_id)| {
+                        &view.interaction.run_id == run_id
+                            && &view.interaction.interaction_id == interaction_id
+                    })
+            });
+        let pending = matches.next();
+        if matches.next().is_some() {
+            return Err(TuiClientError::Runtime(format!(
+                "thread {} has more than one pending permission request",
+                self.thread_id
+            )));
+        }
+        Ok(pending.map(permission_submission))
+    }
 }
 
 impl<P: ModelProvider, K: KeyStore> RuntimeClient for InProcessRuntimeClient<P, K> {
+    fn pending_permission(&self) -> Result<Option<SubmissionView>, TuiClientError> {
+        self.load_pending_permission(None)
+    }
+
     fn submit_text(&self, text: &str) -> Result<SubmissionView, TuiClientError> {
         let command = CommandEnvelope {
             request_id: RequestId::generate(),
@@ -68,47 +108,124 @@ impl<P: ModelProvider, K: KeyStore> RuntimeClient for InProcessRuntimeClient<P, 
                 text: text.to_owned(),
             },
         };
-        let outcome = self
-            .engine
-            .submit_text(&command)
-            .map_err(|error| TuiClientError::Runtime(error.to_string()))?;
-        let answer_length = outcome
-            .published_text
-            .as_ref()
-            .map_or(0_u64, |answer| answer.chars().count() as u64);
-        let artifact = outcome.artifact_ref.as_ref().map(|_| ArtifactSummary {
-            marker: "[D1]".to_owned(),
-            status: "published".to_owned(),
-        });
-        let tool_results = outcome
-            .tool_results
-            .into_iter()
-            .map(|result| ToolResultSummary {
-                name: result.tool_name,
-                status: "completed".to_owned(),
-                preview: result.content,
-            })
-            .collect();
-        let source_blocks = outcome
-            .origin_blocks
-            .into_iter()
-            .enumerate()
-            .map(|(index, block)| SourceBlockSummary {
-                marker: format!("[S{}]", index + 1),
-                block_id: block.node_id.to_string(),
-                range: selector_range(&block.output_selector, answer_length),
-                label: lineage_label(&block.kind).to_owned(),
-            })
-            .collect();
-        Ok(SubmissionView {
-            run_id: outcome.run_id.to_string(),
-            status: display_status(outcome.termination.terminal_status),
-            answer: outcome.published_text,
-            error_summary: outcome.error.map(|error| error.safe_summary),
-            artifact,
-            tool_results,
-            source_blocks,
+        match self.engine.submit_text(&command) {
+            Ok(outcome) => Ok(submission_view(outcome)),
+            Err(EngineError::InteractionPending {
+                run_id,
+                interaction_id,
+            }) => self
+                .load_pending_permission(Some((&run_id, &interaction_id)))?
+                .ok_or_else(|| {
+                    TuiClientError::Runtime(format!(
+                        "runtime reported pending interaction {interaction_id} for run {run_id}, but its committed request is unavailable"
+                    ))
+                }),
+            Err(error) => Err(runtime_error(error)),
+        }
+    }
+
+    fn respond_permission(
+        &self,
+        request: &PermissionRequestSummary,
+        action: PermissionAction,
+    ) -> Result<SubmissionView, TuiClientError> {
+        let command = CommandEnvelope {
+            request_id: RequestId::generate(),
+            command_id: CommandId::generate(),
+            idempotency_key: IdempotencyKey::generate(),
+            client_instance_id: self.client_instance_id.clone(),
+            scope: EventScope::Thread(self.thread_id.clone()),
+            expected_scope_sequence: None,
+            session_control_lease: None,
+            payload: RespondInteractionCommand {
+                session_id: self.session_id.clone(),
+                interaction_id: request.interaction_id.clone(),
+                request_hash: request.request_hash.clone(),
+                response: action.into(),
+                responder: ActorRef::User {
+                    subject_id: "local-user".to_owned(),
+                },
+            },
+        };
+        self.engine
+            .respond_interaction(&command)
+            .map(submission_view)
+            .map_err(runtime_error)
+    }
+}
+
+fn permission_submission(view: InteractionView) -> SubmissionView {
+    let interaction = view.interaction;
+    let permission_scope = interaction.permission_scope;
+    SubmissionView {
+        run_id: interaction.run_id.to_string(),
+        status: RunDisplayStatus::WaitingForApproval,
+        answer: None,
+        error_summary: None,
+        artifact: None,
+        tool_results: Vec::new(),
+        source_blocks: Vec::new(),
+        permission_request: Some(PermissionRequestSummary {
+            interaction_id: interaction.interaction_id,
+            request_hash: interaction.request_hash,
+            tool_name: permission_scope.tool_name,
+            effect_class: permission_scope.effect_class,
+            argument_hash: permission_scope.argument_hash,
+        }),
+    }
+}
+
+fn runtime_error(error: EngineError) -> TuiClientError {
+    TuiClientError::Runtime(error.to_string())
+}
+
+fn submission_view(outcome: RunOutcome) -> SubmissionView {
+    let answer_length = outcome
+        .published_text
+        .as_ref()
+        .map_or(0_u64, |answer| answer.chars().count() as u64);
+    let artifact = outcome.artifact_ref.as_ref().map(|_| ArtifactSummary {
+        marker: "[D1]".to_owned(),
+        status: "published".to_owned(),
+    });
+    let tool_results = outcome
+        .tool_results
+        .into_iter()
+        .map(|result| ToolResultSummary {
+            name: result.tool_name,
+            status: "completed".to_owned(),
+            preview: result.content,
         })
+        .collect();
+    let source_blocks = outcome
+        .origin_blocks
+        .into_iter()
+        .enumerate()
+        .map(|(index, block)| SourceBlockSummary {
+            marker: format!("[S{}]", index + 1),
+            block_id: block.node_id.to_string(),
+            range: selector_range(&block.output_selector, answer_length),
+            label: lineage_label(&block.kind).to_owned(),
+        })
+        .collect();
+    SubmissionView {
+        run_id: outcome.run_id.to_string(),
+        status: display_status(outcome.termination.terminal_status),
+        answer: outcome.published_text,
+        error_summary: outcome.error.map(|error| error.safe_summary),
+        artifact,
+        tool_results,
+        source_blocks,
+        permission_request: None,
+    }
+}
+
+const fn effect_class_label(effect_class: ToolEffectClass) -> &'static str {
+    match effect_class {
+        ToolEffectClass::ReadOnly => "read only",
+        ToolEffectClass::LocalMutation => "local mutation",
+        ToolEffectClass::IdempotentExternalMutation => "repeat-safe external mutation",
+        ToolEffectClass::NonIdempotentExternalMutation => "non-repeatable external mutation",
     }
 }
 
@@ -222,6 +339,32 @@ pub struct SourceBlockSummary {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PermissionRequestSummary {
+    pub interaction_id: InteractionId,
+    pub request_hash: Sha256Digest,
+    pub tool_name: String,
+    pub effect_class: ToolEffectClass,
+    pub argument_hash: Sha256Digest,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PermissionAction {
+    Allow,
+    Deny,
+    Cancel,
+}
+
+impl From<PermissionAction> for InteractionResponse {
+    fn from(action: PermissionAction) -> Self {
+        match action {
+            PermissionAction::Allow => Self::Allow,
+            PermissionAction::Deny => Self::Deny,
+            PermissionAction::Cancel => Self::Cancel,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SubmissionView {
     pub run_id: String,
     pub status: RunDisplayStatus,
@@ -230,6 +373,7 @@ pub struct SubmissionView {
     pub artifact: Option<ArtifactSummary>,
     pub tool_results: Vec<ToolResultSummary>,
     pub source_blocks: Vec<SourceBlockSummary>,
+    pub permission_request: Option<PermissionRequestSummary>,
 }
 
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
@@ -240,7 +384,7 @@ pub enum TuiClientError {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ConversationTurn {
-    user_text: String,
+    user_text: Option<String>,
     submission: SubmissionView,
 }
 
@@ -255,21 +399,28 @@ pub struct TuiApp<C: RuntimeClient> {
 }
 
 impl<C: RuntimeClient> TuiApp<C> {
-    #[must_use]
     pub fn new(
         client: C,
         workspace_name: impl Into<String>,
         session_name: impl Into<String>,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, TuiClientError> {
+        let restored = client.pending_permission()?;
+        let turns = restored
+            .map(|submission| ConversationTurn {
+                user_text: None,
+                submission,
+            })
+            .into_iter()
+            .collect();
+        Ok(Self {
             client,
             workspace_name: workspace_name.into(),
             session_name: session_name.into(),
             composer: String::new(),
-            turns: Vec::new(),
+            turns,
             command_search: None,
             should_quit: false,
-        }
+        })
     }
 
     #[must_use]
@@ -330,6 +481,21 @@ impl<C: RuntimeClient> TuiApp<C> {
             self.should_quit = true;
             return;
         }
+        if self.pending_permission().is_some() {
+            match key.code {
+                KeyCode::Char('a' | 'A') if key.modifiers.is_empty() => {
+                    self.respond_permission(PermissionAction::Allow);
+                }
+                KeyCode::Char('d' | 'D') if key.modifiers.is_empty() => {
+                    self.respond_permission(PermissionAction::Deny);
+                }
+                KeyCode::Char('c' | 'C') if key.modifiers.is_empty() => {
+                    self.respond_permission(PermissionAction::Cancel);
+                }
+                _ => {}
+            }
+            return;
+        }
         match key.code {
             KeyCode::Char(character)
                 if !key
@@ -349,7 +515,7 @@ impl<C: RuntimeClient> TuiApp<C> {
     pub fn handle_paste(&mut self, text: &str) {
         if let Some(search) = &mut self.command_search {
             search.push_str(text);
-        } else {
+        } else if self.pending_permission().is_none() {
             self.composer.push_str(text);
         }
     }
@@ -401,9 +567,14 @@ impl<C: RuntimeClient> TuiApp<C> {
             self.render_conversation(frame, rows[1]);
             self.render_details(frame, rows[2]);
         }
+        let composer_title = if self.pending_permission().is_some() {
+            "Composer locked while approval is pending"
+        } else {
+            "Composer"
+        };
         frame.render_widget(
             Paragraph::new(self.composer.as_str())
-                .block(Block::default().title("Composer").borders(Borders::ALL))
+                .block(Block::default().title(composer_title).borders(Borders::ALL))
                 .wrap(Wrap { trim: false }),
             outer[2],
         );
@@ -425,12 +596,37 @@ impl<C: RuntimeClient> TuiApp<C> {
                 artifact: None,
                 tool_results: Vec::new(),
                 source_blocks: Vec::new(),
+                permission_request: None,
             },
         };
         self.turns.push(ConversationTurn {
-            user_text,
+            user_text: Some(user_text),
             submission,
         });
+    }
+
+    fn pending_permission(&self) -> Option<&PermissionRequestSummary> {
+        self.turns
+            .last()
+            .and_then(|turn| turn.submission.permission_request.as_ref())
+    }
+
+    fn respond_permission(&mut self, action: PermissionAction) {
+        let Some(request) = self.pending_permission().cloned() else {
+            return;
+        };
+        match self.client.respond_permission(&request, action) {
+            Ok(submission) => {
+                if let Some(turn) = self.turns.last_mut() {
+                    turn.submission = submission;
+                }
+            }
+            Err(error) => {
+                if let Some(turn) = self.turns.last_mut() {
+                    turn.submission.error_summary = Some(error.to_string());
+                }
+            }
+        }
     }
 
     fn render_navigation(&self, frame: &mut Frame<'_>, area: Rect) {
@@ -450,10 +646,12 @@ impl<C: RuntimeClient> TuiApp<C> {
     fn render_conversation(&self, frame: &mut Frame<'_>, area: Rect) {
         let mut lines = Vec::new();
         for turn in &self.turns {
-            lines.push(Line::from(vec![
-                Span::styled("You  ", Style::default().add_modifier(Modifier::BOLD)),
-                Span::raw(turn.user_text.as_str()),
-            ]));
+            if let Some(user_text) = &turn.user_text {
+                lines.push(Line::from(vec![
+                    Span::styled("You  ", Style::default().add_modifier(Modifier::BOLD)),
+                    Span::raw(user_text.as_str()),
+                ]));
+            }
             lines.push(Line::from(Span::styled(
                 turn.submission.status.label(),
                 Style::default().fg(turn.submission.status.color()),
@@ -503,6 +701,24 @@ impl<C: RuntimeClient> TuiApp<C> {
                     "{} {}:{} {}",
                     source.marker, source.block_id, source.range, source.label
                 )));
+            }
+            if let Some(request) = &turn.submission.permission_request {
+                lines.push(Line::default());
+                lines.push(Line::from(Span::styled(
+                    "Approval required",
+                    Style::default().fg(Color::Yellow),
+                )));
+                lines.push(Line::from(format!("Tool  {}", request.tool_name)));
+                lines.push(Line::from(format!(
+                    "Effect  {}",
+                    effect_class_label(request.effect_class)
+                )));
+                lines.push(Line::from(format!(
+                    "Arguments hash  {}",
+                    request.argument_hash
+                )));
+                lines.push(Line::default());
+                lines.push(Line::from("[A] Allow  [D] Deny  [C] Cancel"));
             }
         }
         frame.render_widget(

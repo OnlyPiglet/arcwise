@@ -1,6 +1,6 @@
 # Arcwise 端到端自动化测试策略
 
-状态：Normative v1.21
+状态：Normative v1.22
 日期：2026-08-10
 架构定义：[architecture.md](architecture.md)
 功能范围：[feature-checklist.md](feature-checklist.md)
@@ -140,6 +140,7 @@ Phase 1 激活自动重试或 Runtime 人工确认前，下列场景成为 requi
 | `E2E-RETRY-002` | `TOOL-005`, `TOOL-010`, `RUN-020`, `REC-006` | 状态改变型请求 dispatch 后在响应前断线；attempt/call/Run 保留 outcome_unknown，provider 调用次数保持 1，不能换 provider、参数、call ID 或自动启动依赖它的 queued Run；可靠 status query 或带来源的外部结果以新事件解决状态，原 attempt 不被改写 |
 | `E2E-HITL-001` | `HITL-001`, `HITL-003`, `HITL-008`, `HITL-009` | 默认策略对状态改变型 Tool 返回 ask；Runtime 在 Tool dispatch 前原子提交等待状态、ToolCall、受保护参数和 PendingInteraction，projection 显示等待且不存在 Tool attempt。进程重启保留同一 Run 和 checkpoint；allow 重新校验 hash/schema 后原子消费 interaction 并开始首次 attempt，重复同一响应命令返回同一结果，不同命令不能再次消费或执行 Tool |
 | `E2E-HITL-002` | `HITL-005`, `HITL-006` | request hash 错误或 responder identity 不匹配在消费前失败；deny、cancel、Runtime expire 和等待期间 stop 各自产生准确且唯一的 interaction/Tool/Run 终态，均不 dispatch Tool；Runtime policy deny 或自身求值失败都不创建 interaction/attempt，并闭合 Run 与诊断；批准时 Tool 注册 schema 或 permission scope 已变化则消费本次响应并在 dispatch 前明确失败 |
+| `E2E-HITL-003` | `HITL-004` | TUI 把待确认请求显示为可操作状态，明确列出 Tool、影响类型和参数 hash，并在等待期间锁定 Composer；重启后从当前 Thread 恢复同一请求，不伪造用户消息。allow 恢复同一 Run 且只执行一次 Tool；deny/cancel 使用各自命令；提交失败保留待处理状态与错误，不能显示成空成功或丢失请求 |
 
 ## 7. Phase 2 Helper 与强隔离启用场景
 

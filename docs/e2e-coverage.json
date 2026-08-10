@@ -420,6 +420,21 @@
       ],
       "evidenceBundle": "docs/e2e-evidence/aggregate/E2E-HITL-002.json"
     },
+    {
+      "id": "E2E-HITL-003",
+      "phase": "phase-1",
+      "activation": "required",
+      "implementationStatus": "passing",
+      "requirements": ["HITL-004"],
+      "executionProfile": "tui-hermetic",
+      "testTargets": [
+        {"package": "arcwise-tui", "testTarget": "in_process_runtime", "testFunction": "in_process_client_restores_and_allows_committed_tool_permission"},
+        {"package": "arcwise-tui", "testTarget": "tui_surface", "testFunction": "tui_renders_permission_request_blocks_composer_and_allows_it"},
+        {"package": "arcwise-tui", "testTarget": "tui_surface", "testFunction": "tui_routes_deny_and_cancel_permission_actions"},
+        {"package": "arcwise-tui", "testTarget": "tui_surface", "testFunction": "tui_keeps_permission_request_when_response_fails"}
+      ],
+      "evidenceBundle": "docs/e2e-evidence/aggregate/E2E-HITL-003.json"
+    },
 
     {"id":"E2E-PROTO-001","phase":"phase-2","activation":"planned","implementationStatus":"planned","requirements":["MAC-006","PARITY-001","OBS-005"],"executionProfile":"desktop-macos","testTargets":[],"evidenceBundle":null},
     {"id":"E2E-PROTO-002","phase":"phase-2","activation":"planned","implementationStatus":"planned","requirements":["REC-001","REC-003","DIAG-001"],"executionProfile":"desktop-macos","testTargets":[],"evidenceBundle":null},

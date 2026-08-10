@@ -1,6 +1,0 @@
-{
-  "scenarioId": "E2E-FAIL-004",
-  "ledgerEventCount": 0,
-  "emptyReason": "no_domain_event_committed",
-  "events": []
-}

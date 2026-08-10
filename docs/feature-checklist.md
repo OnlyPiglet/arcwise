@@ -1,6 +1,6 @@
 # Arcwise 功能清单
 
-状态：Draft v1.13
+状态：Draft v1.14
 日期：2026-08-10
 能力详情：[product-capabilities.md](product-capabilities.md)
 
@@ -9,9 +9,9 @@
 架构定义：[architecture.md](architecture.md)
 已确认交付门禁：`QA1-QA6`
 
-本文用于产品评审、版本规划和实现验收。当前仓库正在实施 Phase 0 纵向切片；已经存在的局部代码和测试不等于整个功能完成，因此在 required E2E 与机器可读证据闭合前仍保持 `[ ] 待实现`。功能完成后必须有代码、测试和可验证产品行为作为依据，才能改为 `[x] 已验证`。
+本文用于产品评审、版本规划和实现验收。当前仓库已经完成 Phase 0 的最小文本闭环，并按纵向切片实施 Phase 1 的可靠重试、外部结果处理和单 Tool 权限确认；已经存在的局部代码和测试不等于整个功能完成，因此在 required E2E 与机器可读证据闭合前仍保持 `[ ] 待实现`。功能完成后必须有代码、测试和可验证产品行为作为依据，才能改为 `[x] 已验证`。
 
-功能编号是产品范围目录，不表示并行开发顺序，也不授权预建对应 crate。实施必须一次完成一个可运行纵向切片；当前唯一激活切片是：TUI 文本输入 -> 单 Agent Run -> Model/Tool loop -> 事件持久化 -> 带 origin coverage 的文本 deliverable。该切片通过端到端恢复和失败测试前，Team、Voice、Thread Context、商业能力和通用插件系统保持未激活。
+功能编号是产品范围目录，不表示并行开发顺序，也不授权预建对应 crate。实施必须一次完成一个可运行纵向切片；当前激活范围包括：TUI 文本输入 -> 单 Agent Run -> Model/Tool loop -> 事件持久化 -> 带 origin coverage 的文本 deliverable，以及已列入 required E2E 的 Phase 1 可靠性和权限切片。Team、Voice、Thread Context、商业能力和通用插件系统保持未激活。
 
 ## 1. 工作区与导航
 
@@ -200,7 +200,7 @@ ExpertTeam 是多个 Expert 的受控协作编排，拥有 Coordinator、成员�
 - [x] `HITL-001` `allow/deny/ask` 权限决策
 - [ ] `HITL-002` Tool、文件、网络、Context 和 Sandbox scope
 - [x] `HITL-003` 持久 PendingInteraction
-- [ ] `HITL-004` 权限确认界面
+- [x] `HITL-004` 权限确认界面
 - [x] `HITL-005` 允许、拒绝、取消和过期
 - [x] `HITL-006` request hash 和 responder identity
 - [ ] `HITL-007` 修改参数后创建新 ToolCall revision

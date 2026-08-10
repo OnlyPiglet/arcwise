@@ -101,7 +101,8 @@ fn run() -> Result<(), TuiStartupError> {
         .map_err(TuiStartupError::recovery)?;
 
     let client = InProcessRuntimeClient::new(engine, config.session_id, config.thread_id);
-    let mut app = TuiApp::new(client, config.workspace_name, config.session_name);
+    let mut app = TuiApp::new(client, config.workspace_name, config.session_name)
+        .map_err(TuiStartupError::client)?;
     run_fullscreen(&mut app).map_err(TuiStartupError::terminal)
 }
 
@@ -465,6 +466,8 @@ enum TuiStartupError {
     Provider(String),
     #[error("incomplete run recovery failed: {0}")]
     Recovery(String),
+    #[error("runtime client initialization failed: {0}")]
+    Client(String),
     #[error(transparent)]
     Terminal(arcwise_tui::TuiTerminalError),
 }
@@ -516,6 +519,10 @@ impl TuiStartupError {
 
     fn recovery(error: arcwise_runtime::EngineError) -> Self {
         Self::Recovery(error.to_string())
+    }
+
+    fn client(error: arcwise_tui::TuiClientError) -> Self {
+        Self::Client(error.to_string())
     }
 
     fn terminal(error: arcwise_tui::TuiTerminalError) -> Self {

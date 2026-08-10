@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "scenarioId": "E2E-RUN-001",
+  "status": "target-passing",
+  "surface": "tui-process-pty",
+  "testTarget": "arcwise-tui/pty_process",
+  "threadId": "thread-pty-process",
+  "runId": "run-714968c3-20de-42af-bb23-16b866ff3957",
+  "turnId": "turn-9ed147ad-bc0f-479a-a213-8fecaa75145a",
+  "exitCode": 0,
+  "ledgerEventCount": 21,
+  "terminationCount": 1,
+  "diagnosticCount": 2,
+  "structuredLogRecordCount": 2,
+  "structuredLogSummaryHash": "e48dc7f82c1eb6bed6517df174f2781652e460c23449567830b97e26d6ef2c30",
+  "structuredLogEvidence": {
+    "path": "structured-log-E2E-RUN-001.json",
+    "sha256": "b15aabb9e7d902bf45285f4d0399671b2594ce6ea3dea7f975c09bd7701270cc"
+  },
+  "traceEventCount": 21,
+  "traceSummaryHash": "145013894e3952f0c452ee53d35e0fb7850c31a02c8681e8f59d10e9220d0e31",
+  "traceEvidence": {
+    "path": "trace-E2E-RUN-001.json",
+    "sha256": "1fff7ca54dd72a21f3776fcd4c25ddf50fa02f9f685fe3d36ce9d555d48fa4d7"
+  },
+  "artifactCount": 1,
+  "projectionStateHash": "768cee9b27993e0fe95fd6672514ebf8f93db7f2c675b645588da8f7a3df4e9c",
+  "terminalTranscriptHash": "096e615f8ad5e712ca917fc2dc6f6a89e08b6aaa291402efbc10106ae2465d56",
+  "assertions": [
+    "unicode input reached the model provider",
+    "published output was visible in the real TUI process",
+    "PTY resize preserved the session and composer state",
+    "command search remained keyboard accessible",
+    "alternate screen and cursor state were restored",
+    "ledger contains exactly one typed Run termination"
+  ]
+}
