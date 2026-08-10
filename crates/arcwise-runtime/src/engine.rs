@@ -4,6 +4,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicI64, Ordering},
     },
+    time::Duration,
 };
 
 use arcwise_contracts::{
@@ -12,15 +13,16 @@ use arcwise_contracts::{
     ContinuationRef, ContinueRunCommand, DerivationEdge, DerivationEdgeId, DerivationRelation,
     DiagnosticContext, DiagnosticFailure, DiagnosticId, DiagnosticOutcome, DiagnosticQuery,
     DiagnosticStatus, DomainEvent, ErrorCode, ErrorRef, EventEnvelope, EventId, EventScope,
-    ExternalEffectState, ExternalOutcomeDisposition, ExternalOutcomeResolution,
-    ExternalOutcomeView, ExternalSideEffectStatus, FailureClass, IdempotencyKey, LineageMapping,
-    LineageNode, LineageNodeId, LineageNodeKind, LineageSelector, MessageContentType,
-    MessageEndReason, MessageId, ModelDirective, ModelFailure, ModelInput, ModelInputRole,
-    ModelRequest, ModelResponse, ModelStreamEvent, OperationKind, OperationStage, PayloadPurpose,
-    RequestId, ResolveExternalOutcomeCommand, RunId, RunSnapshot, RunStatus, RunTermination,
-    RunTerminationKind, SerializedError, SessionId, Sha256Digest, SourceRevisionRef,
-    StopRunCommand, SubmitTextCommand, Timestamp, ToolEffectClass, ToolRequest, TraceEventId,
-    TraceId, TraceRef, TurnId, UserActionId, UserActionKind,
+    ExternalEffectState, ExternalOperationRef, ExternalOutcomeDisposition,
+    ExternalOutcomeResolution, ExternalOutcomeView, ExternalSideEffectStatus, FailureClass,
+    IdempotencyKey, LineageMapping, LineageNode, LineageNodeId, LineageNodeKind, LineageSelector,
+    MessageContentType, MessageEndReason, MessageId, ModelDirective, ModelFailure, ModelInput,
+    ModelInputRole, ModelRequest, ModelResponse, ModelStreamEvent, OperationKind, OperationStage,
+    PayloadPurpose, QueryExternalOutcomeCommand, RequestId, ResolveExternalOutcomeCommand, RunId,
+    RunSnapshot, RunStatus, RunTermination, RunTerminationKind, SerializedError, SessionId,
+    Sha256Digest, SourceRevisionRef, StopRunCommand, SubmitTextCommand, Timestamp, ToolEffectClass,
+    ToolOutcomeQueryRequest, ToolOutcomeQuerySupport, ToolRequest, TraceEventId, TraceId, TraceRef,
+    TurnId, UserActionId, UserActionKind,
 };
 use arcwise_providers::{CancellationToken, ModelProvider};
 use serde::Serialize;
@@ -29,7 +31,7 @@ use thiserror::Error;
 use crate::{
     CommitReceipt, DiagnosticStore, DiagnosticStoreError, EventProposal, KeyStore, LedgerError,
     LineageGraph, NewOperationDiagnostic, PayloadStoreError, ProtectedPayloadStore, SqliteLedger,
-    TerminalDiagnostic, ToolDispatchError, ToolRegistry,
+    TerminalDiagnostic, ToolDispatchError, ToolOutcomeQueryDispatchError, ToolRegistry,
 };
 
 const USER_METHOD: &str = "run.submit_text";
@@ -37,11 +39,13 @@ const CONTINUE_METHOD: &str = "run.continue";
 const STOP_METHOD: &str = "run.request_stop";
 const RESOLVE_EXTERNAL_OUTCOME_METHOD: &str = "tool.outcome.resolve";
 const ABANDON_EXTERNAL_OUTCOME_METHOD: &str = "tool.outcome.abandon";
+const QUERY_EXTERNAL_OUTCOME_METHOD: &str = "tool.outcome.query";
 const USER_PRINCIPAL: &str = "local-user";
 const RUNTIME_PRINCIPAL: &str = "runtime";
 const STREAM_POLICY_VERSION: u64 = 1;
 const STREAM_GENERATION: u64 = 1;
 const MAX_DURABLE_DELTA_BYTES: usize = 64;
+const TOOL_OUTCOME_QUERY_TIMEOUT_MILLIS: u64 = 5_000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunOutcome {
@@ -97,9 +101,10 @@ struct PreparedTextRun {
     run_id: RunId,
     turn_id: TurnId,
     model_call_ref: CallRef,
-    root_node: LineageNode,
-    text: String,
-    input_content_hash: Sha256Digest,
+    lineage_nodes: Vec<LineageNode>,
+    lineage_edges: Vec<DerivationEdge>,
+    input_context_node: LineageNode,
+    model_inputs: Vec<ModelInput>,
     snapshot_hash: Sha256Digest,
     model_context: DiagnosticContext,
     model_diagnostic_id: DiagnosticId,
@@ -241,6 +246,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         let mut outcomes = BTreeMap::<CallRef, ExternalOutcomeView>::new();
         let mut captured_sources = BTreeMap::new();
         let mut source_lineage = BTreeMap::new();
+        let mut active_queries = BTreeMap::new();
         for event in events {
             match event.event {
                 DomainEvent::SourceCaptured {
@@ -321,6 +327,72 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                     }
                     outcome.disposition = ExternalOutcomeDisposition::Abandoned { reason_code };
                 }
+                DomainEvent::ExternalOutcomeQueryStarted {
+                    query_call_ref,
+                    call_ref,
+                    operation_ref,
+                    ..
+                } => {
+                    let outcome = outcomes
+                        .get(&call_ref)
+                        .ok_or(EngineError::ExternalOutcomeEventWithoutUnknownCall)?;
+                    if outcome.original_status.operation_ref.as_ref() != Some(&operation_ref)
+                        || active_queries
+                            .insert(query_call_ref, (call_ref, operation_ref))
+                            .is_some()
+                    {
+                        return Err(EngineError::ExternalOutcomeQueryLedgerInvalid);
+                    }
+                }
+                DomainEvent::ExternalOutcomeQueryCompleted {
+                    query_call_ref,
+                    call_ref,
+                    operation_ref,
+                    source_revision_ref,
+                    source_content_hash,
+                    ..
+                } => {
+                    let active = active_queries
+                        .remove(&query_call_ref)
+                        .ok_or(EngineError::ExternalOutcomeQueryLedgerInvalid)?;
+                    let source = captured_sources
+                        .get(&source_revision_ref)
+                        .ok_or(EngineError::ExternalOutcomeSourceReferenceInvalid)?;
+                    let descriptor = self
+                        .ledger
+                        .payload_descriptor(&source.0)?
+                        .ok_or(EngineError::ExternalOutcomeSourceReferenceInvalid)?;
+                    let source_subject = TraceRef::parse(source_revision_ref.as_str())
+                        .map_err(EngineError::identifier)?;
+                    let lineage = source_lineage
+                        .get(&source_subject)
+                        .ok_or(EngineError::ExternalOutcomeSourceReferenceInvalid)?;
+                    if active != (call_ref, operation_ref)
+                        || source.1 != source_content_hash
+                        || descriptor.purpose != PayloadPurpose::Source
+                        || descriptor.content_hash != source_content_hash
+                        || lineage.0 != source_content_hash
+                        || lineage.1 != Some(source.2)
+                    {
+                        return Err(EngineError::ExternalOutcomeQueryLedgerInvalid);
+                    }
+                }
+                DomainEvent::ExternalOutcomeQueryFailed {
+                    query_call_ref,
+                    call_ref,
+                    operation_ref,
+                    ..
+                }
+                | DomainEvent::ExternalOutcomeQueryAborted {
+                    query_call_ref,
+                    call_ref,
+                    operation_ref,
+                    ..
+                } => {
+                    if active_queries.remove(&query_call_ref) != Some((call_ref, operation_ref)) {
+                        return Err(EngineError::ExternalOutcomeQueryLedgerInvalid);
+                    }
+                }
                 DomainEvent::ExternalOutcomeResolved {
                     call_ref,
                     resolution,
@@ -367,6 +439,333 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             }
         }
         Ok(outcomes.into_values().collect())
+    }
+
+    pub fn query_external_outcome(
+        &self,
+        command: &CommandEnvelope<QueryExternalOutcomeCommand>,
+    ) -> Result<ExternalOutcomeView, EngineError> {
+        let owner = self
+            .owner_lock
+            .lock()
+            .map_err(|_| EngineError::OwnerStateCorrupt)?;
+        if !matches!(command.scope, EventScope::Thread(_)) {
+            return Err(EngineError::ExternalOutcomeRequiresThreadScope);
+        }
+        if self
+            .ledger
+            .existing_command_receipt(QUERY_EXTERNAL_OUTCOME_METHOD, USER_PRINCIPAL, command)?
+            .is_some()
+        {
+            return self.external_outcome_query_command_result(command);
+        }
+
+        let run_events = self.run_events(&command.payload.run_id)?;
+        self.validate_external_outcome_scope(&run_events, &command.scope, &command.payload.run_id)?;
+        self.validate_closed_unknown_run(&run_events, &command.payload.run_id)?;
+        self.validate_external_outcome_session(&run_events, &command.payload.session_id)?;
+        let outcome = self.external_outcome(&command.payload.run_id, &command.payload.call_ref)?;
+        if !matches!(outcome.disposition, ExternalOutcomeDisposition::Unresolved) {
+            return Err(EngineError::ExternalOutcomeAlreadyHandled(
+                command.payload.call_ref.clone(),
+            ));
+        }
+        let (tool_name, operation_ref, query_support) = run_events
+            .iter()
+            .find_map(|event| match &event.event {
+                DomainEvent::ToolCallStarted {
+                    call_ref,
+                    tool_name,
+                    operation_ref,
+                    outcome_query_support,
+                    ..
+                } if call_ref == &command.payload.call_ref => Some((
+                    tool_name.clone(),
+                    operation_ref.clone(),
+                    *outcome_query_support,
+                )),
+                _ => None,
+            })
+            .ok_or_else(|| {
+                EngineError::UnknownExternalOutcomeCall(command.payload.call_ref.clone())
+            })?;
+        if query_support != ToolOutcomeQuerySupport::OperationStatus {
+            return Err(EngineError::ExternalOutcomeQueryUnsupported(
+                command.payload.call_ref.clone(),
+            ));
+        }
+        let operation_ref = operation_ref.ok_or_else(|| {
+            EngineError::ExternalOutcomeOperationRefMissing(command.payload.call_ref.clone())
+        })?;
+        if outcome.original_status.operation_ref.as_ref() != Some(&operation_ref) {
+            return Err(EngineError::ExternalOutcomeOperationRefMismatch(
+                command.payload.call_ref.clone(),
+            ));
+        }
+        let attempt = u32::try_from(
+            run_events
+                .iter()
+                .filter(|event| {
+                    matches!(
+                        &event.event,
+                        DomainEvent::ExternalOutcomeQueryStarted { call_ref, .. }
+                            if call_ref == &command.payload.call_ref
+                    )
+                })
+                .count()
+                .saturating_add(1),
+        )
+        .map_err(|_| EngineError::ExternalOutcomeQueryAttemptOverflow)?;
+        if self.cancellation_is_active(&command.payload.run_id)? {
+            return Err(EngineError::ExternalOutcomeQueryAlreadyActive(
+                command.payload.run_id.clone(),
+            ));
+        }
+        let turn_id = run_turn_id(&run_events)?;
+        let query_call_ref = CallRef::generate();
+        let diagnostic_id = self.start_external_outcome_query_diagnostic(
+            &command.scope,
+            &command.payload.run_id,
+            &turn_id,
+            &query_call_ref,
+            &command.payload.call_ref,
+            &operation_ref,
+            &command.command_id,
+            attempt,
+        )?;
+        let actor = local_user_actor();
+        let started_events = vec![
+            self.proposal(
+                &command.scope,
+                &command.payload.run_id,
+                &turn_id,
+                DomainEvent::UserActionRecorded {
+                    action_id: UserActionId::generate(),
+                    action: UserActionKind::QueryExternalOutcome,
+                    actor,
+                },
+            ),
+            self.proposal(
+                &command.scope,
+                &command.payload.run_id,
+                &turn_id,
+                DomainEvent::ExternalOutcomeQueryStarted {
+                    query_call_ref: query_call_ref.clone(),
+                    call_ref: command.payload.call_ref.clone(),
+                    operation_ref: operation_ref.clone(),
+                    tool_name: tool_name.clone(),
+                    attempt,
+                    timeout_millis: TOOL_OUTCOME_QUERY_TIMEOUT_MILLIS,
+                },
+            ),
+        ];
+        if let Err(error) = self.ledger.commit_command(
+            QUERY_EXTERNAL_OUTCOME_METHOD,
+            USER_PRINCIPAL,
+            command,
+            started_events,
+        ) {
+            self.finish_attempt_without_ledger(
+                &diagnostic_id,
+                ErrorCode::StorageCommitFailed,
+                FailureClass::Storage,
+                "external outcome query start could not be committed",
+            )?;
+            return Err(error.into());
+        }
+        let request = ToolOutcomeQueryRequest {
+            query_call_ref: query_call_ref.clone(),
+            original_call_ref: command.payload.call_ref.clone(),
+            run_id: command.payload.run_id.clone(),
+            snapshot_hash: self.run_snapshot_hash(&command.payload.run_id)?,
+            tool_name,
+            operation_ref: operation_ref.clone(),
+            timeout_millis: TOOL_OUTCOME_QUERY_TIMEOUT_MILLIS,
+        };
+        let query_cancellation = CancellationToken::new();
+        self.register_cancellation(&command.payload.run_id, query_cancellation.clone())?;
+        drop(owner);
+
+        let query_result = self.tools.query_outcome(
+            &request,
+            Duration::from_millis(TOOL_OUTCOME_QUERY_TIMEOUT_MILLIS),
+            &query_cancellation,
+        );
+        let _owner = self
+            .owner_lock
+            .lock()
+            .map_err(|_| EngineError::OwnerStateCorrupt)?;
+        self.remove_cancellation(&command.payload.run_id)?;
+        if self
+            .run_events(&command.payload.run_id)?
+            .iter()
+            .any(|event| {
+                matches!(
+                    &event.event,
+                    DomainEvent::ExternalOutcomeQueryCompleted {
+                        query_call_ref: terminal,
+                        ..
+                    } | DomainEvent::ExternalOutcomeQueryFailed {
+                        query_call_ref: terminal,
+                        ..
+                    } | DomainEvent::ExternalOutcomeQueryAborted {
+                        query_call_ref: terminal,
+                        ..
+                    } if terminal == &query_call_ref
+                )
+            })
+        {
+            return Err(EngineError::ExternalOutcomeQueryAttemptInterrupted(
+                command.payload.call_ref.clone(),
+            ));
+        }
+        match query_result {
+            Ok(output) => {
+                let output_text =
+                    serde_json::to_string(&output.content).map_err(EngineError::serialization)?;
+                let source_payload = self.payloads.seal(
+                    &command.payload.session_id,
+                    PayloadPurpose::Source,
+                    "application/json",
+                    output_text.as_bytes(),
+                )?;
+                let source_revision_ref = SourceRevisionRef::generate();
+                let source_event_id = EventId::generate();
+                let source_node = LineageNode {
+                    node_id: LineageNodeId::generate(),
+                    kind: LineageNodeKind::CapturedSource,
+                    subject_ref: TraceRef::parse(source_revision_ref.as_str())
+                        .map_err(EngineError::identifier)?,
+                    content_hash: source_payload.content_hash.clone(),
+                    content_code_point_length: Some(output_text.chars().count() as u64),
+                    schema_ref: None,
+                    producer_trace_event_id: None,
+                    created_by_event_id: source_event_id.clone(),
+                    created_at: self.now(),
+                };
+                let mut terminal_events = vec![
+                    self.proposal_with_id(
+                        source_event_id,
+                        &command.scope,
+                        &command.payload.run_id,
+                        &turn_id,
+                        vec![source_payload.payload_ref.clone()],
+                        DomainEvent::SourceCaptured {
+                            source_revision_ref: source_revision_ref.clone(),
+                            payload_ref: source_payload.payload_ref.clone(),
+                            media_type: "application/json".to_owned(),
+                            content_hash: source_payload.content_hash.clone(),
+                            content_code_point_length: output_text.chars().count() as u64,
+                            captured_by: ActorRef::Tool {
+                                resource_ref: request.tool_name.clone(),
+                            },
+                        },
+                    ),
+                    self.proposal(
+                        &command.scope,
+                        &command.payload.run_id,
+                        &turn_id,
+                        DomainEvent::LineageNodeCreated(source_node),
+                    ),
+                    self.proposal(
+                        &command.scope,
+                        &command.payload.run_id,
+                        &turn_id,
+                        DomainEvent::ExternalOutcomeQueryCompleted {
+                            query_call_ref: query_call_ref.clone(),
+                            call_ref: command.payload.call_ref.clone(),
+                            operation_ref,
+                            status: output.status,
+                            source_revision_ref: source_revision_ref.clone(),
+                            source_content_hash: source_payload.content_hash.clone(),
+                        },
+                    ),
+                ];
+                if let Some(resolution) = output.status.resolution() {
+                    terminal_events.push(self.proposal(
+                        &command.scope,
+                        &command.payload.run_id,
+                        &turn_id,
+                        DomainEvent::ExternalOutcomeResolved {
+                            call_ref: command.payload.call_ref.clone(),
+                            resolution,
+                            source_revision_ref,
+                            source_content_hash: source_payload.content_hash.clone(),
+                            resolved_by: ActorRef::Tool {
+                                resource_ref: request.tool_name,
+                            },
+                        },
+                    ));
+                }
+                let terminal_command = self.worker_command(
+                    &command.scope,
+                    &command.payload.run_id,
+                    "external_outcome_query_completed",
+                );
+                let receipt = self.ledger.commit_command(
+                    "worker.external_outcome_query_completed",
+                    RUNTIME_PRINCIPAL,
+                    &terminal_command,
+                    terminal_events,
+                )?;
+                self.finish_external_outcome_query_success(
+                    &diagnostic_id,
+                    &receipt,
+                    source_payload.payload_ref,
+                    source_payload.content_hash,
+                )?;
+                self.external_outcome(&command.payload.run_id, &command.payload.call_ref)
+            }
+            Err(error) => {
+                let (error_code, stable_code, safe_summary, returned_error) =
+                    map_outcome_query_error(error, &command.payload.call_ref);
+                let serialized = SerializedError {
+                    code: error_code.clone(),
+                    safe_summary: safe_summary.clone(),
+                    context: DiagnosticContext {
+                        thread_id: match &command.scope {
+                            EventScope::Thread(thread_id) => Some(thread_id.clone()),
+                            EventScope::Profile(_)
+                            | EventScope::Workspace(_)
+                            | EventScope::Session(_) => None,
+                        },
+                        run_id: Some(command.payload.run_id.clone()),
+                        turn_id: Some(turn_id.clone()),
+                        call_ref: Some(query_call_ref.clone()),
+                        command_id: Some(command.command_id.clone()),
+                        resource_refs: vec![operation_ref.to_string()],
+                        ..DiagnosticContext::default()
+                    },
+                };
+                let terminal_command =
+                    self.worker_command(&command.scope, &command.payload.run_id, &stable_code);
+                let receipt = self.ledger.commit_command(
+                    "worker.external_outcome_query_failed",
+                    RUNTIME_PRINCIPAL,
+                    &terminal_command,
+                    vec![self.proposal(
+                        &command.scope,
+                        &command.payload.run_id,
+                        &turn_id,
+                        DomainEvent::ExternalOutcomeQueryFailed {
+                            query_call_ref,
+                            call_ref: command.payload.call_ref.clone(),
+                            operation_ref,
+                            tool_error_code: stable_code,
+                            error: serialized,
+                        },
+                    )],
+                )?;
+                self.finish_external_outcome_query_failure(
+                    &diagnostic_id,
+                    &receipt,
+                    error_code,
+                    &safe_summary,
+                    outcome.original_status,
+                )?;
+                Err(returned_error)
+            }
+        }
     }
 
     pub fn abandon_external_outcome(
@@ -633,6 +1032,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             ));
         }
         let predecessor_termination = predecessor_termination[0];
+        let mut resolved_outcomes = Vec::new();
         if predecessor_termination
             .external_side_effect_status
             .outcome_unknown()
@@ -656,17 +1056,15 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                         ));
                     }
                     ExternalOutcomeDisposition::Resolved {
-                        resolution: ExternalOutcomeResolution::Applied,
-                        ..
-                    } => {
-                        return Err(EngineError::ContinuationRequiresExternalResultAdoption(
-                            command.payload.predecessor_run_id.clone(),
-                        ));
-                    }
-                    ExternalOutcomeDisposition::Resolved {
-                        resolution: ExternalOutcomeResolution::KnownNotApplied,
-                        ..
-                    } => {}
+                        resolution,
+                        source_revision_ref,
+                        source_content_hash,
+                    } => resolved_outcomes.push((
+                        outcome.call_ref,
+                        resolution,
+                        source_revision_ref,
+                        source_content_hash,
+                    )),
                 }
             }
         }
@@ -737,11 +1135,152 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 )
             })?;
 
+        let run_id = RunId::generate();
+        let turn_id = TurnId::generate();
+        let model_call_ref = CallRef::generate();
+        let mut model_inputs = vec![ModelInput {
+            role: ModelInputRole::User,
+            content: input_text,
+            content_hash: input_content_hash.clone(),
+        }];
+        let mut lineage_nodes = vec![root_node.clone()];
+        let mut lineage_edges = Vec::new();
+        let mut continuation_lineage_events = Vec::new();
+        let mut applied_source_nodes = Vec::new();
+        for (call_ref, resolution, source_revision_ref, source_content_hash) in &resolved_outcomes {
+            if *resolution != ExternalOutcomeResolution::Applied {
+                continue;
+            }
+            let (payload_ref, content_length) = predecessor_events
+                .iter()
+                .find_map(|event| match &event.event {
+                    DomainEvent::SourceCaptured {
+                        source_revision_ref: captured_ref,
+                        payload_ref,
+                        content_hash,
+                        content_code_point_length,
+                        ..
+                    } if captured_ref == source_revision_ref
+                        && content_hash == source_content_hash =>
+                    {
+                        Some((payload_ref.clone(), *content_code_point_length))
+                    }
+                    _ => None,
+                })
+                .ok_or(EngineError::ExternalOutcomeSourceReferenceInvalid)?;
+            let source_bytes = self.payloads.open(
+                &payload_ref,
+                &command.payload.session_id,
+                PayloadPurpose::Source,
+            )?;
+            let source_text = String::from_utf8(source_bytes)
+                .map_err(|_| EngineError::ExternalOutcomeSourceInvalidUtf8)?;
+            if Sha256Digest::hash_bytes(source_text.as_bytes()) != *source_content_hash
+                || source_text.chars().count() as u64 != content_length
+            {
+                return Err(EngineError::ExternalOutcomeSourceReferenceInvalid);
+            }
+            let source_subject =
+                TraceRef::parse(source_revision_ref.as_str()).map_err(EngineError::identifier)?;
+            let source_node = predecessor_events
+                .iter()
+                .find_map(|event| match &event.event {
+                    DomainEvent::LineageNodeCreated(node)
+                        if node.kind == LineageNodeKind::CapturedSource
+                            && node.subject_ref == source_subject
+                            && node.content_hash == *source_content_hash
+                            && node.content_code_point_length == Some(content_length) =>
+                    {
+                        Some(node.clone())
+                    }
+                    _ => None,
+                })
+                .ok_or(EngineError::ExternalOutcomeSourceReferenceInvalid)?;
+            model_inputs.push(ModelInput {
+                role: ModelInputRole::Tool,
+                content: source_text,
+                content_hash: source_content_hash.clone(),
+            });
+            lineage_nodes.push(source_node.clone());
+            applied_source_nodes.push((call_ref.clone(), source_node));
+        }
+
+        let input_context_node = if applied_source_nodes.is_empty() {
+            root_node
+        } else {
+            let combined_value = serde_json::json!({
+                "inputs": model_inputs.iter().map(|input| serde_json::json!({
+                    "role": input.role,
+                    "contentHash": input.content_hash,
+                })).collect::<Vec<_>>()
+            });
+            let combined_text =
+                serde_json::to_string(&combined_value).map_err(EngineError::serialization)?;
+            let combined_event_id = EventId::generate();
+            let combined_trace_id = TraceEventId::generate();
+            let combined_node = LineageNode {
+                node_id: LineageNodeId::generate(),
+                kind: LineageNodeKind::InputContribution,
+                subject_ref: TraceRef::parse(model_call_ref.as_str())
+                    .map_err(EngineError::identifier)?,
+                content_hash: Sha256Digest::hash_bytes(combined_text.as_bytes()),
+                content_code_point_length: Some(combined_text.chars().count() as u64),
+                schema_ref: None,
+                producer_trace_event_id: Some(combined_trace_id.clone()),
+                created_by_event_id: combined_event_id.clone(),
+                created_at: self.now(),
+            };
+            continuation_lineage_events.push(self.proposal_with_id(
+                combined_event_id,
+                &command.scope,
+                &run_id,
+                &turn_id,
+                Vec::new(),
+                DomainEvent::LineageNodeCreated(combined_node.clone()),
+            ));
+            for parent_node in
+                std::iter::once(&root_node).chain(applied_source_nodes.iter().map(|(_, node)| node))
+            {
+                let edge_event_id = EventId::generate();
+                let edge = DerivationEdge {
+                    edge_id: DerivationEdgeId::generate(),
+                    child_node_id: combined_node.node_id.clone(),
+                    parent_node_id: parent_node.node_id.clone(),
+                    relation: DerivationRelation::CombinedFrom,
+                    mappings: vec![LineageMapping {
+                        child_selector: LineageSelector::Whole,
+                        parent_selector: LineageSelector::Whole,
+                    }],
+                    producer_trace_event_id: combined_trace_id.clone(),
+                    created_by_event_id: edge_event_id.clone(),
+                };
+                continuation_lineage_events.push(self.proposal_with_id(
+                    edge_event_id,
+                    &command.scope,
+                    &run_id,
+                    &turn_id,
+                    Vec::new(),
+                    DomainEvent::DerivationEdgeCreated(edge.clone()),
+                ));
+                lineage_edges.push(edge);
+            }
+            lineage_nodes.push(combined_node.clone());
+            combined_node
+        };
+
         let continuation = ContinuationRef {
             reason: ContinuationReason::RuntimeRecovery,
             predecessor_run_id: command.payload.predecessor_run_id.clone(),
             adopted_checkpoint_ref: None,
             adopted_message_ids: vec![input_message_id.clone()],
+            adopted_source_revision_refs: resolved_outcomes
+                .iter()
+                .map(|(_, _, source_revision_ref, _)| source_revision_ref.clone())
+                .collect(),
+            adopted_call_refs: resolved_outcomes
+                .iter()
+                .map(|(call_ref, _, _, _)| call_ref.clone())
+                .collect(),
             created_by: ActorRef::User {
                 subject_id: USER_PRINCIPAL.to_owned(),
             },
@@ -754,9 +1293,6 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             continuation: Some(continuation),
         };
         let snapshot_hash = snapshot.digest().map_err(EngineError::serialization)?;
-        let run_id = RunId::generate();
-        let turn_id = TurnId::generate();
-        let model_call_ref = CallRef::generate();
         let model_context = normalize_model_context(
             diagnostic_context,
             &command.scope,
@@ -775,7 +1311,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             attempt: 1,
             payload: None,
         })?;
-        let initial_events = vec![
+        let mut initial_events = vec![
             self.proposal(
                 &command.scope,
                 &run_id,
@@ -797,6 +1333,9 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                     snapshot_hash: snapshot_hash.clone(),
                 },
             ),
+        ];
+        initial_events.append(&mut continuation_lineage_events);
+        initial_events.extend([
             self.proposal(
                 &command.scope,
                 &run_id,
@@ -813,7 +1352,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                     call_ref: model_call_ref.clone(),
                 },
             ),
-        ];
+        ]);
         if let Err(error) =
             self.ledger
                 .commit_command(CONTINUE_METHOD, USER_PRINCIPAL, command, initial_events)
@@ -834,9 +1373,10 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             run_id,
             turn_id,
             model_call_ref,
-            root_node,
-            text: input_text,
-            input_content_hash,
+            lineage_nodes,
+            lineage_edges,
+            input_context_node,
+            model_inputs,
             snapshot_hash,
             model_context,
             model_diagnostic_id,
@@ -1013,9 +1553,14 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             run_id,
             turn_id,
             model_call_ref,
-            root_node,
-            text: command.payload.text.clone(),
-            input_content_hash,
+            lineage_nodes: vec![root_node.clone()],
+            lineage_edges: Vec::new(),
+            input_context_node: root_node,
+            model_inputs: vec![ModelInput {
+                role: ModelInputRole::User,
+                content: command.payload.text.clone(),
+                content_hash: input_content_hash,
+            }],
             snapshot_hash,
             model_context,
             model_diagnostic_id,
@@ -1035,9 +1580,10 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             run_id,
             turn_id,
             model_call_ref,
-            root_node,
-            text,
-            input_content_hash,
+            lineage_nodes,
+            lineage_edges,
+            input_context_node,
+            model_inputs,
             snapshot_hash,
             model_context,
             model_diagnostic_id,
@@ -1047,11 +1593,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             run_id: run_id.clone(),
             turn_id: turn_id.clone(),
             snapshot_hash,
-            inputs: vec![ModelInput {
-                role: ModelInputRole::User,
-                content: text.clone(),
-                content_hash: input_content_hash,
-            }],
+            inputs: model_inputs.clone(),
         };
         let invocation = self.invoke_model_stream(
             &scope,
@@ -1113,9 +1655,9 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                         &run_id,
                         &turn_id,
                         &model_call_ref,
-                        vec![root_node.clone()],
-                        Vec::new(),
-                        root_node.node_id.clone(),
+                        lineage_nodes.clone(),
+                        lineage_edges.clone(),
+                        input_context_node.node_id.clone(),
                         ExternalSideEffectStatus::none(self.now()),
                         &response.provider_request_id,
                         content,
@@ -1167,8 +1709,10 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 &run_id,
                 &turn_id,
                 &model_call_ref,
-                &root_node,
-                &text,
+                &lineage_nodes,
+                &lineage_edges,
+                &input_context_node,
+                &model_inputs,
                 provider_request_id,
                 tool_name,
                 arguments,
@@ -1596,6 +2140,41 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
 
         let mut recovered = Vec::new();
         for (run_id, run_events) in events_by_run {
+            let open_outcome_queries = Self::active_outcome_queries(&run_events)?;
+            if !open_outcome_queries.is_empty() {
+                let scope = run_events
+                    .first()
+                    .map(|event| event.scope.clone())
+                    .ok_or(EngineError::CommittedRunMissing)?;
+                let turn_id = run_turn_id(&run_events)?;
+                let mut aborted_queries = Vec::new();
+                let mut proposals = Vec::new();
+                for (query_call_ref, (call_ref, operation_ref)) in open_outcome_queries {
+                    let event_id = EventId::generate();
+                    proposals.push(self.proposal_with_id(
+                        event_id.clone(),
+                        &scope,
+                        &run_id,
+                        &turn_id,
+                        Vec::new(),
+                        DomainEvent::ExternalOutcomeQueryAborted {
+                            query_call_ref: query_call_ref.clone(),
+                            call_ref: call_ref.clone(),
+                            operation_ref,
+                            reason_code: "RUNTIME_RESTART".to_owned(),
+                        },
+                    ));
+                    aborted_queries.push((query_call_ref, call_ref, event_id));
+                }
+                let command = self.worker_command(&scope, &run_id, "outcome_query_restart");
+                self.ledger.commit_command(
+                    "recovery.abort_outcome_queries",
+                    RUNTIME_PRINCIPAL,
+                    &command,
+                    proposals,
+                )?;
+                self.finish_recovered_outcome_query_diagnostics(&run_id, &aborted_queries)?;
+            }
             let started = run_events
                 .iter()
                 .any(|event| matches!(event.event, DomainEvent::RunStarted { .. }));
@@ -1712,6 +2291,86 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         Ok(recovered)
     }
 
+    fn active_outcome_queries(
+        events: &[EventEnvelope],
+    ) -> Result<BTreeMap<CallRef, (CallRef, ExternalOperationRef)>, EngineError> {
+        let mut active = BTreeMap::new();
+        for event in events {
+            match &event.event {
+                DomainEvent::ExternalOutcomeQueryStarted {
+                    query_call_ref,
+                    call_ref,
+                    operation_ref,
+                    ..
+                } => {
+                    if active
+                        .insert(
+                            query_call_ref.clone(),
+                            (call_ref.clone(), operation_ref.clone()),
+                        )
+                        .is_some()
+                    {
+                        return Err(EngineError::RecoveryOutcomeQueryStateInvalid);
+                    }
+                }
+                DomainEvent::ExternalOutcomeQueryCompleted { query_call_ref, .. }
+                | DomainEvent::ExternalOutcomeQueryFailed { query_call_ref, .. }
+                | DomainEvent::ExternalOutcomeQueryAborted { query_call_ref, .. } => {
+                    match active.remove(query_call_ref) {
+                        Some(_) => {}
+                        None => return Err(EngineError::RecoveryOutcomeQueryStateInvalid),
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(active)
+    }
+
+    fn finish_recovered_outcome_query_diagnostics(
+        &self,
+        run_id: &RunId,
+        aborted_queries: &[(CallRef, CallRef, EventId)],
+    ) -> Result<(), EngineError> {
+        let started = self.diagnostics.query(&DiagnosticQuery {
+            run_id: Some(run_id.clone()),
+            operation_kind: Some(OperationKind::ExternalOutcomeQuery),
+            status: Some(DiagnosticStatus::Started),
+            ..DiagnosticQuery::default()
+        })?;
+        for diagnostic in started {
+            let query_call_ref = diagnostic
+                .call_ref
+                .as_ref()
+                .ok_or(EngineError::DiagnosticRecordMissingCallRef)?;
+            let (_, original_call_ref, event_id) = aborted_queries
+                .iter()
+                .find(|(query_ref, _, _)| query_ref == query_call_ref)
+                .ok_or(EngineError::RecoveryOutcomeQueryStateInvalid)?;
+            let original_status = self
+                .external_outcome(run_id, original_call_ref)?
+                .original_status;
+            self.diagnostics.finish(
+                &diagnostic.diagnostic_id,
+                TerminalDiagnostic {
+                    status: DiagnosticStatus::Abandoned,
+                    ended_at: self.now().max(diagnostic.started_at),
+                    ledger_event_refs: vec![event_id.clone()],
+                    outcome: DiagnosticOutcome::default(),
+                    failure: Some(DiagnosticFailure {
+                        error_code: ErrorCode::RuntimeRestartInterrupted,
+                        failure_class: FailureClass::Runtime,
+                        safe_summary: "runtime restart interrupted the outcome query".to_owned(),
+                        cause_diagnostic_id: None,
+                        provider_error_ref: None,
+                        external_side_effect_status: original_status,
+                    }),
+                },
+            )?;
+        }
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn execute_tool_turn(
         &self,
@@ -1720,8 +2379,10 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         run_id: &RunId,
         turn_id: &TurnId,
         first_model_call_ref: &CallRef,
-        root_node: &LineageNode,
-        user_text: &str,
+        input_nodes: &[LineageNode],
+        input_edges: &[DerivationEdge],
+        input_context_node: &LineageNode,
+        model_inputs: &[ModelInput],
         provider_request_id: String,
         tool_name: String,
         arguments: serde_json::Value,
@@ -1822,6 +2483,12 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 return Ok(());
             }
         };
+        let operation_ref = matches!(
+            descriptor.effect_class,
+            ToolEffectClass::IdempotentExternalMutation
+                | ToolEffectClass::NonIdempotentExternalMutation
+        )
+        .then(ExternalOperationRef::generate);
 
         let intent_value = serde_json::json!({
             "tool": tool_name,
@@ -1848,7 +2515,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         let intent_edge = DerivationEdge {
             edge_id: DerivationEdgeId::generate(),
             child_node_id: intent_node.node_id.clone(),
-            parent_node_id: root_node.node_id.clone(),
+            parent_node_id: input_context_node.node_id.clone(),
             relation: DerivationRelation::DerivedFrom,
             mappings: vec![LineageMapping {
                 child_selector: LineageSelector::Whole,
@@ -1900,6 +2567,9 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                     tool_name: descriptor.name.clone(),
                     argument_hash: argument_hash.clone(),
                     effect_class: descriptor.effect_class,
+                    operation_ref: operation_ref.clone(),
+                    idempotency_key_hash: idempotency_key_hash.clone(),
+                    outcome_query_support: descriptor.outcome_query_support,
                 },
             ),
         ];
@@ -1938,6 +2608,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             arguments: intent_value["arguments"].clone(),
             argument_hash,
             idempotency_key_hash: idempotency_key_hash.clone(),
+            operation_ref: operation_ref.clone(),
         };
         let tool_result = self.tools.execute(&tool_request, &tool_cancellation);
         let _owner = self
@@ -1958,6 +2629,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 &tool_call_ref,
                 descriptor.effect_class,
                 idempotency_key_hash,
+                operation_ref,
                 tool_result,
                 &stop_request,
             )?;
@@ -1976,9 +2648,10 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                     ErrorCode::ToolExecutionFailed,
                     &failure.stable_code,
                     &failure.safe_summary,
-                    self.side_effect_status(
+                    self.side_effect_status_with_operation(
                         failure.external_effect_state,
                         Some(idempotency_key_hash),
+                        operation_ref,
                     ),
                     Vec::new(),
                 )?;
@@ -2003,9 +2676,10 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                     ErrorCode::InternalInvariantViolation,
                     "TOOL_VALIDATION_CHANGED",
                     "tool validation changed after dispatch was committed",
-                    self.side_effect_status(
+                    self.side_effect_status_with_operation(
                         ExternalEffectState::OutcomeUnknown,
                         Some(idempotency_key_hash),
+                        operation_ref,
                     ),
                     Vec::new(),
                 )?;
@@ -2054,7 +2728,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             created_by_event_id: observation_edge_event_id.clone(),
         };
         let second_model_call_ref = CallRef::generate();
-        let side_effect_status = self.side_effect_status(
+        let side_effect_status = self.side_effect_status_with_operation(
             match descriptor.effect_class {
                 ToolEffectClass::ReadOnly => ExternalEffectState::NotApplicable,
                 ToolEffectClass::LocalMutation
@@ -2062,6 +2736,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 | ToolEffectClass::NonIdempotentExternalMutation => ExternalEffectState::Applied,
             },
             Some(idempotency_key_hash),
+            operation_ref,
         );
         let completed_events = vec![
             self.proposal_with_id(
@@ -2141,18 +2816,15 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             run_id: run_id.clone(),
             turn_id: turn_id.clone(),
             snapshot_hash: self.run_snapshot_hash(run_id)?,
-            inputs: vec![
-                ModelInput {
-                    role: ModelInputRole::User,
-                    content: user_text.to_owned(),
-                    content_hash: root_node.content_hash.clone(),
-                },
-                ModelInput {
+            inputs: model_inputs
+                .iter()
+                .cloned()
+                .chain([ModelInput {
                     role: ModelInputRole::Tool,
                     content: output_text,
                     content_hash: output_payload.content_hash,
-                },
-            ],
+                }])
+                .collect(),
         };
         let invocation = self.invoke_model_stream(
             scope,
@@ -2211,8 +2883,16 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                         run_id,
                         turn_id,
                         &second_model_call_ref,
-                        vec![root_node.clone(), intent_node, observation_node.clone()],
-                        vec![intent_edge, observation_edge],
+                        input_nodes
+                            .iter()
+                            .cloned()
+                            .chain([intent_node, observation_node.clone()])
+                            .collect(),
+                        input_edges
+                            .iter()
+                            .cloned()
+                            .chain([intent_edge, observation_edge])
+                            .collect(),
                         observation_node.node_id,
                         side_effect_status,
                         &response.provider_request_id,
@@ -2281,6 +2961,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         tool_call_ref: &CallRef,
         effect_class: ToolEffectClass,
         idempotency_key_hash: Sha256Digest,
+        operation_ref: Option<ExternalOperationRef>,
         tool_result: Result<arcwise_contracts::ToolOutput, ToolDispatchError>,
         stop_request: &StopRequestState,
     ) -> Result<(), EngineError> {
@@ -2295,7 +2976,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                     "application/json",
                     output_text.as_bytes(),
                 )?;
-                let status = self.side_effect_status(
+                let status = self.side_effect_status_with_operation(
                     match effect_class {
                         ToolEffectClass::ReadOnly => ExternalEffectState::NotApplicable,
                         ToolEffectClass::LocalMutation
@@ -2305,6 +2986,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                         }
                     },
                     Some(idempotency_key_hash),
+                    operation_ref,
                 );
                 (
                     DomainEvent::ToolCallCompleted {
@@ -2318,8 +3000,11 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 )
             }
             Err(ToolDispatchError::Execution(failure)) => {
-                let mut status = self
-                    .side_effect_status(failure.external_effect_state, Some(idempotency_key_hash));
+                let mut status = self.side_effect_status_with_operation(
+                    failure.external_effect_state,
+                    Some(idempotency_key_hash),
+                    operation_ref,
+                );
                 status.reason_code = Some(failure.stable_code.clone());
                 (
                     DomainEvent::ToolCallAborted {
@@ -2337,9 +3022,10 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 | ToolDispatchError::ArgumentHashMismatch,
             ) => {
                 let stable_code = "TOOL_VALIDATION_CHANGED_DURING_CANCELLATION";
-                let mut status = self.side_effect_status(
+                let mut status = self.side_effect_status_with_operation(
                     ExternalEffectState::OutcomeUnknown,
                     Some(idempotency_key_hash),
+                    operation_ref,
                 );
                 status.reason_code = Some(stable_code.to_owned());
                 (
@@ -2472,9 +3158,18 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         state: ExternalEffectState,
         idempotency_key_hash: Option<Sha256Digest>,
     ) -> ExternalSideEffectStatus {
+        self.side_effect_status_with_operation(state, idempotency_key_hash, None)
+    }
+
+    fn side_effect_status_with_operation(
+        &self,
+        state: ExternalEffectState,
+        idempotency_key_hash: Option<Sha256Digest>,
+        operation_ref: Option<ExternalOperationRef>,
+    ) -> ExternalSideEffectStatus {
         ExternalSideEffectStatus {
             state,
-            operation_ref: None,
+            operation_ref,
             idempotency_key_hash,
             receipt_ref: None,
             reason_code: None,
@@ -3114,6 +3809,14 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         Ok(())
     }
 
+    fn cancellation_is_active(&self, run_id: &RunId) -> Result<bool, EngineError> {
+        Ok(self
+            .active_cancellations
+            .lock()
+            .map_err(|_| EngineError::ControlStateCorrupt)?
+            .contains_key(run_id))
+    }
+
     fn remove_cancellation(&self, run_id: &RunId) -> Result<(), EngineError> {
         let removed = self
             .active_cancellations
@@ -3148,6 +3851,65 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             .into_iter()
             .find(|outcome| &outcome.call_ref == call_ref)
             .ok_or_else(|| EngineError::UnknownExternalOutcomeCall(call_ref.clone()))
+    }
+
+    fn external_outcome_query_command_result(
+        &self,
+        command: &CommandEnvelope<QueryExternalOutcomeCommand>,
+    ) -> Result<ExternalOutcomeView, EngineError> {
+        let events = self.run_events(&command.payload.run_id)?;
+        let query_call_ref = events
+            .iter()
+            .find_map(|event| match &event.event {
+                DomainEvent::ExternalOutcomeQueryStarted {
+                    query_call_ref,
+                    call_ref,
+                    ..
+                } if event.causation_command_id.as_ref() == Some(&command.command_id)
+                    && call_ref == &command.payload.call_ref =>
+                {
+                    Some(query_call_ref.clone())
+                }
+                _ => None,
+            })
+            .ok_or_else(|| {
+                EngineError::ExternalOutcomeQueryAttemptIncomplete(command.payload.call_ref.clone())
+            })?;
+        for event in events.iter().rev() {
+            match &event.event {
+                DomainEvent::ExternalOutcomeQueryCompleted {
+                    query_call_ref: completed,
+                    ..
+                } if completed == &query_call_ref => {
+                    return self
+                        .external_outcome(&command.payload.run_id, &command.payload.call_ref);
+                }
+                DomainEvent::ExternalOutcomeQueryFailed {
+                    query_call_ref: failed,
+                    tool_error_code,
+                    error,
+                    ..
+                } if failed == &query_call_ref => {
+                    return Err(EngineError::ExternalOutcomeQueryFailed {
+                        call_ref: command.payload.call_ref.clone(),
+                        stable_code: tool_error_code.clone(),
+                        safe_summary: error.safe_summary.clone(),
+                    });
+                }
+                DomainEvent::ExternalOutcomeQueryAborted {
+                    query_call_ref: aborted,
+                    ..
+                } if aborted == &query_call_ref => {
+                    return Err(EngineError::ExternalOutcomeQueryAttemptInterrupted(
+                        command.payload.call_ref.clone(),
+                    ));
+                }
+                _ => {}
+            }
+        }
+        Err(EngineError::ExternalOutcomeQueryAttemptIncomplete(
+            command.payload.call_ref.clone(),
+        ))
     }
 
     fn validate_external_outcome_scope(
@@ -3240,6 +4002,103 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 payload: None,
             })
             .map_err(EngineError::from)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn start_external_outcome_query_diagnostic(
+        &self,
+        scope: &EventScope,
+        run_id: &RunId,
+        turn_id: &TurnId,
+        query_call_ref: &CallRef,
+        original_call_ref: &CallRef,
+        operation_ref: &ExternalOperationRef,
+        command_id: &CommandId,
+        attempt: u32,
+    ) -> Result<DiagnosticId, EngineError> {
+        let thread_id = match scope {
+            EventScope::Thread(thread_id) => thread_id.clone(),
+            EventScope::Profile(_) | EventScope::Workspace(_) | EventScope::Session(_) => {
+                return Err(EngineError::ExternalOutcomeRequiresThreadScope);
+            }
+        };
+        self.diagnostics
+            .start(NewOperationDiagnostic {
+                context: DiagnosticContext {
+                    trace_id: Some(TraceId::generate()),
+                    thread_id: Some(thread_id),
+                    run_id: Some(run_id.clone()),
+                    turn_id: Some(turn_id.clone()),
+                    call_ref: Some(query_call_ref.clone()),
+                    command_id: Some(command_id.clone()),
+                    resource_refs: vec![original_call_ref.to_string(), operation_ref.to_string()],
+                    ..DiagnosticContext::default()
+                },
+                parent_diagnostic_id: None,
+                operation_kind: OperationKind::ExternalOutcomeQuery,
+                stage: OperationStage::ExternalCall,
+                resource_refs: vec![
+                    query_call_ref.to_string(),
+                    original_call_ref.to_string(),
+                    operation_ref.to_string(),
+                ],
+                started_at: self.now(),
+                attempt,
+                payload: None,
+            })
+            .map_err(EngineError::from)
+    }
+
+    fn finish_external_outcome_query_success(
+        &self,
+        diagnostic_id: &DiagnosticId,
+        receipt: &CommitReceipt,
+        payload_ref: arcwise_contracts::PayloadRef,
+        output_hash: Sha256Digest,
+    ) -> Result<(), EngineError> {
+        self.diagnostics.finish(
+            diagnostic_id,
+            TerminalDiagnostic {
+                status: DiagnosticStatus::Succeeded,
+                ended_at: self.now(),
+                ledger_event_refs: receipt.event_ids.clone(),
+                outcome: DiagnosticOutcome {
+                    output_payload_ref: Some(payload_ref),
+                    output_hash: Some(output_hash),
+                    ..DiagnosticOutcome::default()
+                },
+                failure: None,
+            },
+        )?;
+        Ok(())
+    }
+
+    fn finish_external_outcome_query_failure(
+        &self,
+        diagnostic_id: &DiagnosticId,
+        receipt: &CommitReceipt,
+        error_code: ErrorCode,
+        safe_summary: &str,
+        external_side_effect_status: ExternalSideEffectStatus,
+    ) -> Result<(), EngineError> {
+        self.diagnostics.finish(
+            diagnostic_id,
+            TerminalDiagnostic {
+                status: DiagnosticStatus::Failed,
+                ended_at: self.now(),
+                ledger_event_refs: receipt.event_ids.clone(),
+                outcome: DiagnosticOutcome::default(),
+                failure: Some(DiagnosticFailure {
+                    error_code,
+                    failure_class: FailureClass::Tool,
+                    safe_summary: safe_summary.to_owned(),
+                    cause_diagnostic_id: None,
+                    provider_error_ref: None,
+                    external_side_effect_status,
+                }),
+            },
+        )?;
+        Ok(())
     }
 
     fn finish_external_outcome_diagnostic(
@@ -3400,8 +4259,17 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         let mut active_effect = None;
         for event in events {
             match &event.event {
-                DomainEvent::ToolCallStarted { effect_class, .. } => {
-                    active_effect = Some(*effect_class);
+                DomainEvent::ToolCallStarted {
+                    effect_class,
+                    operation_ref,
+                    idempotency_key_hash,
+                    ..
+                } => {
+                    active_effect = Some((
+                        *effect_class,
+                        operation_ref.clone(),
+                        idempotency_key_hash.clone(),
+                    ));
                 }
                 DomainEvent::ToolCallCompleted {
                     side_effect_status, ..
@@ -3419,14 +4287,20 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             }
         }
         match active_effect {
-            Some(ToolEffectClass::ReadOnly) => {
+            Some((ToolEffectClass::ReadOnly, _, _)) => {
                 self.side_effect_status(ExternalEffectState::NotApplicable, None)
             }
-            Some(
+            Some((
                 ToolEffectClass::LocalMutation
                 | ToolEffectClass::IdempotentExternalMutation
                 | ToolEffectClass::NonIdempotentExternalMutation,
-            ) => self.side_effect_status(ExternalEffectState::OutcomeUnknown, None),
+                operation_ref,
+                idempotency_key_hash,
+            )) => self.side_effect_status_with_operation(
+                ExternalEffectState::OutcomeUnknown,
+                Some(idempotency_key_hash),
+                operation_ref,
+            ),
             None => status,
         }
     }
@@ -4272,6 +5146,47 @@ struct WorkerResultCommand {
     result_code: String,
 }
 
+fn map_outcome_query_error(
+    error: ToolOutcomeQueryDispatchError,
+    call_ref: &CallRef,
+) -> (ErrorCode, String, String, EngineError) {
+    let (error_code, stable_code, safe_summary) = match error {
+        ToolOutcomeQueryDispatchError::Unsupported(_) => (
+            ErrorCode::ExternalOutcomeQueryUnsupported,
+            "TOOL_OUTCOME_QUERY_UNSUPPORTED".to_owned(),
+            "tool does not support operation status queries".to_owned(),
+        ),
+        ToolOutcomeQueryDispatchError::TimedOut => (
+            ErrorCode::ExternalOutcomeQueryTimedOut,
+            "TOOL_OUTCOME_QUERY_TIMEOUT".to_owned(),
+            "tool operation status query timed out".to_owned(),
+        ),
+        ToolOutcomeQueryDispatchError::Query(failure) => (
+            ErrorCode::ExternalOutcomeQueryFailed,
+            failure.stable_code,
+            failure.safe_summary,
+        ),
+        ToolOutcomeQueryDispatchError::UnknownTool(_)
+        | ToolOutcomeQueryDispatchError::WorkerStartFailed
+        | ToolOutcomeQueryDispatchError::WorkerDisconnected => (
+            ErrorCode::ExternalOutcomeQueryFailed,
+            "TOOL_OUTCOME_QUERY_UNAVAILABLE".to_owned(),
+            "tool operation status query is unavailable".to_owned(),
+        ),
+        ToolOutcomeQueryDispatchError::InvalidTimeout => (
+            ErrorCode::InternalInvariantViolation,
+            "TOOL_OUTCOME_QUERY_TIMEOUT_INVALID".to_owned(),
+            "tool operation status query timeout is invalid".to_owned(),
+        ),
+    };
+    let returned = EngineError::ExternalOutcomeQueryFailed {
+        call_ref: call_ref.clone(),
+        stable_code: stable_code.clone(),
+        safe_summary: safe_summary.clone(),
+    };
+    (error_code, stable_code, safe_summary, returned)
+}
+
 #[derive(Debug, Error)]
 pub enum EngineError {
     #[error(transparent)]
@@ -4321,6 +5236,8 @@ pub enum EngineError {
     ExternalOutcomeSourceEmpty,
     #[error("external outcome Source hash does not match its content")]
     ExternalOutcomeSourceHashMismatch,
+    #[error("external outcome Source is not valid UTF-8")]
+    ExternalOutcomeSourceInvalidUtf8,
     #[error("external outcome Source is too large")]
     ExternalOutcomeSourceTooLarge,
     #[error("external outcome Source payload or lineage reference is invalid")]
@@ -4335,10 +5252,32 @@ pub enum EngineError {
     UnknownExternalOutcomeCall(CallRef),
     #[error("external outcome call {0} was already handled")]
     ExternalOutcomeAlreadyHandled(CallRef),
+    #[error("external outcome call {0} does not support provider status queries")]
+    ExternalOutcomeQueryUnsupported(CallRef),
+    #[error("external outcome call {0} has no persisted external operation reference")]
+    ExternalOutcomeOperationRefMissing(CallRef),
+    #[error("external outcome call {0} has inconsistent external operation references")]
+    ExternalOutcomeOperationRefMismatch(CallRef),
+    #[error("external outcome query attempt count exceeded the public limit")]
+    ExternalOutcomeQueryAttemptOverflow,
+    #[error("run {0} already has an active external outcome query")]
+    ExternalOutcomeQueryAlreadyActive(RunId),
+    #[error("external outcome query for call {0} was committed without a terminal result")]
+    ExternalOutcomeQueryAttemptIncomplete(CallRef),
+    #[error("external outcome query for call {0} was interrupted by runtime restart")]
+    ExternalOutcomeQueryAttemptInterrupted(CallRef),
+    #[error("external outcome query for call {call_ref} failed ({stable_code}): {safe_summary}")]
+    ExternalOutcomeQueryFailed {
+        call_ref: CallRef,
+        stable_code: String,
+        safe_summary: String,
+    },
     #[error("external outcome ledger event has no preceding outcome_unknown call")]
     ExternalOutcomeEventWithoutUnknownCall,
     #[error("external outcome ledger contains duplicate outcome_unknown call terminals")]
     DuplicateUnknownExternalOutcome,
+    #[error("external outcome query ledger lifecycle or Source linkage is invalid")]
+    ExternalOutcomeQueryLedgerInvalid,
     #[error("run {0} was not terminated by runtime recovery")]
     PredecessorIsNotRecoveryEligible(RunId),
     #[error("run {0} has no recoverable user input")]
@@ -4363,6 +5302,8 @@ pub enum EngineError {
     StreamMessageMissing,
     #[error("recovery cannot run while this runtime still owns active workers")]
     RecoveryWhileWorkersActive,
+    #[error("external outcome query lifecycle is invalid during recovery")]
+    RecoveryOutcomeQueryStateInvalid,
     #[error("run {0} already has an active cancellation token")]
     ActiveCancellationAlreadyRegistered(RunId),
     #[error("run {0} has no active cancellation token")]

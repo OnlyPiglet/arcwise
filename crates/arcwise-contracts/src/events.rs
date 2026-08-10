@@ -3,10 +3,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     ActorRef, CallRef, CheckpointRef, ClientInstanceId, CommandId, DerivationEdge, EventId,
-    ExternalOutcomeResolution, ExternalSideEffectStatus, IdempotencyKey, LineageNode, MessageId,
-    PayloadRef, ProfileId, RequestId, RunId, RunSnapshot, RunStatus, RunTermination,
-    SerializedError, SessionId, Sha256Digest, SourceRevisionRef, ThreadId, Timestamp,
-    ToolEffectClass, TurnId, UserActionId, WorkspaceId,
+    ExternalOperationRef, ExternalOutcomeResolution, ExternalSideEffectStatus, IdempotencyKey,
+    LineageNode, MessageId, PayloadRef, ProfileId, RequestId, RunId, RunSnapshot, RunStatus,
+    RunTermination, SerializedError, SessionId, Sha256Digest, SourceRevisionRef, ThreadId,
+    Timestamp, ToolEffectClass, ToolOutcomeQueryStatus, ToolOutcomeQuerySupport, TurnId,
+    UserActionId, WorkspaceId,
 };
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
@@ -78,6 +79,7 @@ pub enum UserActionKind {
     ContinueRun,
     ResolveExternalOutcome,
     AbandonExternalOutcome,
+    QueryExternalOutcome,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
@@ -140,6 +142,9 @@ pub enum DomainEvent {
         tool_name: String,
         argument_hash: Sha256Digest,
         effect_class: ToolEffectClass,
+        operation_ref: Option<ExternalOperationRef>,
+        idempotency_key_hash: Sha256Digest,
+        outcome_query_support: ToolOutcomeQuerySupport,
     },
     ToolCallCompleted {
         call_ref: CallRef,
@@ -187,6 +192,35 @@ pub enum DomainEvent {
         call_ref: CallRef,
         reason_code: String,
         abandoned_by: ActorRef,
+    },
+    ExternalOutcomeQueryStarted {
+        query_call_ref: CallRef,
+        call_ref: CallRef,
+        operation_ref: ExternalOperationRef,
+        tool_name: String,
+        attempt: u32,
+        timeout_millis: u64,
+    },
+    ExternalOutcomeQueryCompleted {
+        query_call_ref: CallRef,
+        call_ref: CallRef,
+        operation_ref: ExternalOperationRef,
+        status: ToolOutcomeQueryStatus,
+        source_revision_ref: SourceRevisionRef,
+        source_content_hash: Sha256Digest,
+    },
+    ExternalOutcomeQueryFailed {
+        query_call_ref: CallRef,
+        call_ref: CallRef,
+        operation_ref: ExternalOperationRef,
+        tool_error_code: String,
+        error: SerializedError,
+    },
+    ExternalOutcomeQueryAborted {
+        query_call_ref: CallRef,
+        call_ref: CallRef,
+        operation_ref: ExternalOperationRef,
+        reason_code: String,
     },
     MessageStarted {
         message_id: MessageId,

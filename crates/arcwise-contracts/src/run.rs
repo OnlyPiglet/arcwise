@@ -20,6 +20,10 @@ pub struct ContinuationRef {
     pub predecessor_run_id: RunId,
     pub adopted_checkpoint_ref: Option<CheckpointRef>,
     pub adopted_message_ids: Vec<MessageId>,
+    #[serde(default)]
+    pub adopted_source_revision_refs: Vec<SourceRevisionRef>,
+    #[serde(default)]
+    pub adopted_call_refs: Vec<CallRef>,
     pub created_by: ActorRef,
 }
 

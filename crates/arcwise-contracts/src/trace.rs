@@ -27,6 +27,10 @@ pub enum DomainEventKind {
     SourceCaptured,
     ExternalOutcomeResolved,
     ExternalOutcomeAbandoned,
+    ExternalOutcomeQueryStarted,
+    ExternalOutcomeQueryCompleted,
+    ExternalOutcomeQueryFailed,
+    ExternalOutcomeQueryAborted,
     MessageStarted,
     MessageDelta,
     MessageEnded,
@@ -62,6 +66,16 @@ impl DomainEvent {
             Self::SourceCaptured { .. } => DomainEventKind::SourceCaptured,
             Self::ExternalOutcomeResolved { .. } => DomainEventKind::ExternalOutcomeResolved,
             Self::ExternalOutcomeAbandoned { .. } => DomainEventKind::ExternalOutcomeAbandoned,
+            Self::ExternalOutcomeQueryStarted { .. } => {
+                DomainEventKind::ExternalOutcomeQueryStarted
+            }
+            Self::ExternalOutcomeQueryCompleted { .. } => {
+                DomainEventKind::ExternalOutcomeQueryCompleted
+            }
+            Self::ExternalOutcomeQueryFailed { .. } => DomainEventKind::ExternalOutcomeQueryFailed,
+            Self::ExternalOutcomeQueryAborted { .. } => {
+                DomainEventKind::ExternalOutcomeQueryAborted
+            }
             Self::MessageStarted { .. } => DomainEventKind::MessageStarted,
             Self::MessageDelta { .. } => DomainEventKind::MessageDelta,
             Self::MessageEnded { .. } => DomainEventKind::MessageEnded,

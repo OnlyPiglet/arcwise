@@ -8,12 +8,15 @@ use std::time::Duration;
 use arcwise_contracts::{
     AbandonExternalOutcomeCommand, CallRef, ClientInstanceId, CommandEnvelope, CommandId,
     ContinuationReason, ContinueRunCommand, DiagnosticQuery, DiagnosticStatus, DomainEvent,
-    DomainEventKind, EventScope, ExternalEffectState, ExternalOutcomeDisposition,
-    ExternalOutcomeResolution, ExternalOutcomeSourceInput, IdempotencyKey, ModelDirective,
-    ModelFailure, ModelRequest, ModelResponse, ModelStreamEvent, ModelUsage, OperationKind,
-    PayloadPurpose, RequestId, ResolveExternalOutcomeCommand, RunId, RunStatus, RunTerminationKind,
-    SessionId, Sha256Digest, SubmitTextCommand, ThreadId, ToolDescriptor, ToolEffectClass,
-    ToolFailure, ToolOutput, ToolRequest,
+    DomainEventKind, EventScope, ExternalEffectState, ExternalOperationRef,
+    ExternalOutcomeDisposition, ExternalOutcomeResolution, ExternalOutcomeSourceInput,
+    IdempotencyKey, LineageNodeKind, ModelDirective, ModelFailure, ModelInputRole, ModelRequest,
+    ModelResponse, ModelStreamEvent, ModelUsage, OperationKind, PayloadPurpose,
+    QueryExternalOutcomeCommand, RequestId, ResolveExternalOutcomeCommand, RunId, RunStatus,
+    RunTerminationKind, SessionId, Sha256Digest, SubmitTextCommand, ThreadId, ToolDescriptor,
+    ToolEffectClass, ToolFailure, ToolOutcomeQueryFailure, ToolOutcomeQueryOutput,
+    ToolOutcomeQueryRequest, ToolOutcomeQueryStatus, ToolOutcomeQuerySupport, ToolOutput,
+    ToolRequest,
 };
 use arcwise_providers::{CancellationToken, ModelEventStream, ModelProvider, ScriptedProvider};
 use arcwise_runtime::{
@@ -465,6 +468,26 @@ fn recovery_marks_dispatched_mutating_tool_unknown_and_rejects_late_success() {
         unknown[0].disposition,
         ExternalOutcomeDisposition::Unresolved
     );
+    let unsupported_query = recovery_engine
+        .query_external_outcome(&generated_query_command(
+            &command,
+            run_id.clone(),
+            tool_call_ref.clone(),
+        ))
+        .into_error();
+    assert!(matches!(
+        unsupported_query,
+        EngineError::ExternalOutcomeQueryUnsupported(call_ref) if call_ref == tool_call_ref
+    ));
+    assert_eq!(
+        ledger
+            .replay(None, 300)
+            .into_valid()
+            .iter()
+            .filter(|event| matches!(event.event, DomainEvent::ExternalOutcomeQueryStarted { .. }))
+            .count(),
+        0
+    );
 
     let abandon_command =
         generated_abandon_command(&command, run_id.clone(), tool_call_ref.clone());
@@ -642,6 +665,381 @@ fn recovery_marks_dispatched_mutating_tool_unknown_and_rejects_late_success() {
         event_count(&events, &run_id, RecoveryEventKind::Published),
         0
     );
+}
+
+#[test]
+fn provider_status_query_adopts_applied_result_without_replaying_the_external_action() {
+    let directory = tempfile::tempdir().into_valid();
+    let ledger = Arc::new(SqliteLedger::open_in_memory().into_valid());
+    let keys = Arc::new(InMemoryKeyStore::new());
+    let payloads =
+        Arc::new(ProtectedPayloadStore::new(directory.path(), ledger.clone(), keys).into_valid());
+    let active_provider = Arc::new(ScriptedProvider::new(vec![Ok(ModelResponse {
+        provider_request_id: "provider-queryable-tool".to_owned(),
+        directive: ModelDirective::ToolCall {
+            tool_name: "external.queryable_write".to_owned(),
+            arguments: json!({"value": 11}),
+        },
+        usage: ModelUsage::default(),
+    })]));
+    let (started_tx, started_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let tool = Arc::new(QueryableRecoveryTool::new(started_tx, release_rx));
+    let mut active_registry = ToolRegistry::new();
+    active_registry.register(tool.clone()).into_valid();
+    let diagnostics = Arc::new(DiagnosticStore::open_in_memory().into_valid());
+    let active_engine = Arc::new(
+        Engine::new(
+            ledger.clone(),
+            payloads.clone(),
+            active_provider,
+            b"policy".to_vec(),
+            diagnostics.clone(),
+        )
+        .with_tools(Arc::new(active_registry)),
+    );
+    let command = generated_submit_command("perform the recoverable write");
+    let worker_engine = active_engine.clone();
+    let worker_command = command.clone();
+    let worker = std::thread::spawn(move || worker_engine.submit_text(&worker_command));
+
+    let (run_id, tool_call_ref, dispatched_operation_ref) =
+        started_rx.recv_timeout(Duration::from_secs(5)).into_valid();
+    let started_event = ledger
+        .replay(None, 300)
+        .into_valid()
+        .into_iter()
+        .find_map(|event| match event.event {
+            DomainEvent::ToolCallStarted {
+                call_ref,
+                operation_ref,
+                outcome_query_support,
+                ..
+            } if call_ref == tool_call_ref => Some((operation_ref, outcome_query_support)),
+            _ => None,
+        })
+        .into_present();
+    assert_eq!(started_event.0, Some(dispatched_operation_ref.clone()));
+    assert_eq!(started_event.1, ToolOutcomeQuerySupport::OperationStatus);
+
+    let continuation_provider = Arc::new(RecordingFinalProvider::new());
+    let mut recovery_registry = ToolRegistry::new();
+    recovery_registry.register(tool.clone()).into_valid();
+    let recovery_engine = Engine::new(
+        ledger.clone(),
+        payloads,
+        continuation_provider.clone(),
+        b"policy".to_vec(),
+        diagnostics.clone(),
+    )
+    .with_tools(Arc::new(recovery_registry));
+    let recovered = recovery_engine.recover_incomplete_runs().into_valid();
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(
+        recovered[0]
+            .termination
+            .external_side_effect_status
+            .operation_ref
+            .as_ref(),
+        Some(&dispatched_operation_ref)
+    );
+    release_tx.send(()).into_valid();
+    let late = worker.join().into_valid().into_valid();
+    assert_eq!(late.termination, recovered[0].termination);
+    assert_eq!(tool.request_count(), 1);
+
+    let query_command = generated_query_command(&command, run_id.clone(), tool_call_ref.clone());
+    let resolved = recovery_engine
+        .query_external_outcome(&query_command)
+        .into_valid();
+    let (source_revision_ref, source_hash) = match &resolved.disposition {
+        ExternalOutcomeDisposition::Resolved {
+            resolution: ExternalOutcomeResolution::Applied,
+            source_revision_ref,
+            source_content_hash,
+        } => (source_revision_ref.clone(), source_content_hash.clone()),
+        other => {
+            eprintln!("expected an applied resolution, got {other:?}");
+            std::process::abort();
+        }
+    };
+    assert_eq!(tool.query_count(), 1);
+    assert_eq!(tool.queried_operation_ref(), Some(dispatched_operation_ref));
+    assert_eq!(
+        recovery_engine
+            .query_external_outcome(&query_command)
+            .into_valid(),
+        resolved
+    );
+    assert_eq!(tool.query_count(), 1);
+
+    let continued = recovery_engine
+        .continue_run(&generated_continue_command(&command, run_id.clone()))
+        .into_valid();
+    assert_eq!(
+        continued.termination.kind,
+        RunTerminationKind::NormalCompletion
+    );
+    assert_eq!(tool.request_count(), 1);
+    let model_request = continuation_provider.request().into_present();
+    assert_eq!(model_request.inputs.len(), 2);
+    assert_eq!(model_request.inputs[0].role, ModelInputRole::User);
+    assert_eq!(model_request.inputs[1].role, ModelInputRole::Tool);
+    assert_eq!(model_request.inputs[1].content_hash, source_hash);
+    assert_eq!(
+        model_request.inputs[1].content,
+        r#"{"providerReceipt":"receipt-applied-11","result":{"value":11}}"#
+    );
+
+    let events = ledger.replay(None, 600).into_valid();
+    let continuation = events
+        .iter()
+        .find_map(|event| match &event.event {
+            DomainEvent::RunSnapshotResolved { snapshot, .. }
+                if event.run_id.as_ref() == Some(&continued.run_id) =>
+            {
+                snapshot.continuation.as_ref()
+            }
+            _ => None,
+        })
+        .into_present();
+    assert_eq!(
+        continuation.adopted_source_revision_refs,
+        vec![source_revision_ref]
+    );
+    assert_eq!(continuation.adopted_call_refs, vec![tool_call_ref]);
+    let combined_node = events
+        .iter()
+        .find_map(|event| match &event.event {
+            DomainEvent::LineageNodeCreated(node)
+                if event.run_id.as_ref() == Some(&continued.run_id)
+                    && node.kind == LineageNodeKind::InputContribution =>
+            {
+                Some(node)
+            }
+            _ => None,
+        })
+        .into_present();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(
+                &event.event,
+                DomainEvent::DerivationEdgeCreated(edge)
+                    if edge.child_node_id == combined_node.node_id
+            ))
+            .count(),
+        2
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(
+                event.event,
+                DomainEvent::ExternalOutcomeQueryStarted { .. }
+                    | DomainEvent::ExternalOutcomeQueryCompleted { .. }
+            ))
+            .count(),
+        2
+    );
+    let query_diagnostics = diagnostics
+        .query(&DiagnosticQuery {
+            run_id: Some(run_id),
+            operation_kind: Some(OperationKind::ExternalOutcomeQuery),
+            ..DiagnosticQuery::default()
+        })
+        .into_valid();
+    assert_eq!(query_diagnostics.len(), 1);
+    assert_eq!(query_diagnostics[0].status, DiagnosticStatus::Succeeded);
+}
+
+#[test]
+fn provider_status_query_failure_is_persisted_and_keeps_the_outcome_unresolved() {
+    let directory = tempfile::tempdir().into_valid();
+    let ledger = Arc::new(SqliteLedger::open_in_memory().into_valid());
+    let keys = Arc::new(InMemoryKeyStore::new());
+    let payloads =
+        Arc::new(ProtectedPayloadStore::new(directory.path(), ledger.clone(), keys).into_valid());
+    let provider = Arc::new(ScriptedProvider::new(vec![Ok(ModelResponse {
+        provider_request_id: "provider-query-failure-tool".to_owned(),
+        directive: ModelDirective::ToolCall {
+            tool_name: "external.query_failure".to_owned(),
+            arguments: json!({"value": 12}),
+        },
+        usage: ModelUsage::default(),
+    })]));
+    let tool = Arc::new(ImmediateUnknownQueryableTool);
+    let mut registry = ToolRegistry::new();
+    registry.register(tool.clone()).into_valid();
+    let diagnostics = Arc::new(DiagnosticStore::open_in_memory().into_valid());
+    let engine = Engine::new(
+        ledger.clone(),
+        payloads,
+        provider,
+        b"policy".to_vec(),
+        diagnostics.clone(),
+    )
+    .with_tools(Arc::new(registry));
+    let command = generated_submit_command("perform an uncertain write");
+    let outcome = engine.submit_text(&command).into_valid();
+    let call_ref = outcome
+        .termination
+        .affected_call_refs
+        .last()
+        .cloned()
+        .into_present();
+    let operation_ref = outcome
+        .termination
+        .external_side_effect_status
+        .operation_ref
+        .clone()
+        .into_present();
+
+    let query_command = generated_query_command(&command, outcome.run_id.clone(), call_ref.clone());
+    let query_error = engine.query_external_outcome(&query_command).into_error();
+    assert!(matches!(
+        query_error,
+        EngineError::ExternalOutcomeQueryFailed {
+            call_ref: failed_call,
+            stable_code,
+            ..
+        } if failed_call == call_ref && stable_code == "PROVIDER_STATUS_UNAVAILABLE"
+    ));
+    assert_eq!(
+        engine.external_outcomes(&outcome.run_id).into_valid()[0].disposition,
+        ExternalOutcomeDisposition::Unresolved
+    );
+    let events = ledger.replay(None, 300).into_valid();
+    let query_events = events
+        .iter()
+        .filter_map(|event| match &event.event {
+            DomainEvent::ExternalOutcomeQueryStarted { operation_ref, .. }
+            | DomainEvent::ExternalOutcomeQueryFailed { operation_ref, .. } => Some(operation_ref),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(query_events, vec![&operation_ref, &operation_ref]);
+    let query_diagnostics = diagnostics
+        .query(&DiagnosticQuery {
+            run_id: Some(outcome.run_id),
+            operation_kind: Some(OperationKind::ExternalOutcomeQuery),
+            ..DiagnosticQuery::default()
+        })
+        .into_valid();
+    assert_eq!(query_diagnostics.len(), 1);
+    assert_eq!(query_diagnostics[0].status, DiagnosticStatus::Failed);
+    assert_eq!(
+        query_diagnostics[0]
+            .failure
+            .as_ref()
+            .map(|failure| failure.external_side_effect_status.operation_ref.as_ref()),
+        Some(Some(&operation_ref))
+    );
+    assert!(matches!(
+        engine.query_external_outcome(&query_command).into_error(),
+        EngineError::ExternalOutcomeQueryFailed { stable_code, .. }
+            if stable_code == "PROVIDER_STATUS_UNAVAILABLE"
+    ));
+}
+
+#[test]
+fn recovery_aborts_an_open_status_query_and_rejects_its_late_result() {
+    let directory = tempfile::tempdir().into_valid();
+    let ledger = Arc::new(SqliteLedger::open_in_memory().into_valid());
+    let keys = Arc::new(InMemoryKeyStore::new());
+    let payloads =
+        Arc::new(ProtectedPayloadStore::new(directory.path(), ledger.clone(), keys).into_valid());
+    let provider = Arc::new(ScriptedProvider::new(vec![Ok(ModelResponse {
+        provider_request_id: "provider-blocking-query-tool".to_owned(),
+        directive: ModelDirective::ToolCall {
+            tool_name: "external.blocking_status".to_owned(),
+            arguments: json!({"value": 13}),
+        },
+        usage: ModelUsage::default(),
+    })]));
+    let (query_started_tx, query_started_rx) = mpsc::channel();
+    let (query_release_tx, query_release_rx) = mpsc::channel();
+    let tool = Arc::new(BlockingStatusQueryTool::new(
+        query_started_tx,
+        query_release_rx,
+    ));
+    let mut registry = ToolRegistry::new();
+    registry.register(tool.clone()).into_valid();
+    let diagnostics = Arc::new(DiagnosticStore::open_in_memory().into_valid());
+    let engine = Arc::new(
+        Engine::new(
+            ledger.clone(),
+            payloads.clone(),
+            provider,
+            b"policy".to_vec(),
+            diagnostics.clone(),
+        )
+        .with_tools(Arc::new(registry)),
+    );
+    let command = generated_submit_command("perform a write before status recovery");
+    let outcome = engine.submit_text(&command).into_valid();
+    let call_ref = outcome
+        .termination
+        .affected_call_refs
+        .last()
+        .cloned()
+        .into_present();
+    let query_command = generated_query_command(&command, outcome.run_id.clone(), call_ref.clone());
+    let worker_engine = engine.clone();
+    let worker_command = query_command.clone();
+    let worker = std::thread::spawn(move || worker_engine.query_external_outcome(&worker_command));
+    query_started_rx
+        .recv_timeout(Duration::from_secs(5))
+        .into_valid();
+
+    let recovery_engine = Engine::new(
+        ledger.clone(),
+        payloads,
+        Arc::new(ScriptedProvider::new(Vec::new())),
+        b"policy".to_vec(),
+        diagnostics.clone(),
+    );
+    assert!(
+        recovery_engine
+            .recover_incomplete_runs()
+            .into_valid()
+            .is_empty()
+    );
+    query_release_tx.send(()).into_valid();
+    assert!(matches!(
+        worker.join().into_valid().into_error(),
+        EngineError::ExternalOutcomeQueryAttemptInterrupted(interrupted)
+            if interrupted == call_ref
+    ));
+
+    let events = ledger.replay(None, 300).into_valid();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event.event, DomainEvent::ExternalOutcomeQueryAborted { .. }))
+            .count(),
+        1
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(
+                event.event,
+                DomainEvent::ExternalOutcomeQueryCompleted { .. }
+                    | DomainEvent::ExternalOutcomeQueryFailed { .. }
+            ))
+            .count(),
+        0
+    );
+    let query_diagnostics = diagnostics
+        .query(&DiagnosticQuery {
+            run_id: Some(outcome.run_id),
+            operation_kind: Some(OperationKind::ExternalOutcomeQuery),
+            ..DiagnosticQuery::default()
+        })
+        .into_valid();
+    assert_eq!(query_diagnostics.len(), 1);
+    assert_eq!(query_diagnostics[0].status, DiagnosticStatus::Abandoned);
 }
 
 #[test]
@@ -843,6 +1241,272 @@ struct RecoveryBlockingTool {
     request_count: AtomicUsize,
 }
 
+#[derive(Debug)]
+struct QueryableRecoveryTool {
+    started: Mutex<mpsc::Sender<(RunId, CallRef, ExternalOperationRef)>>,
+    release: Mutex<mpsc::Receiver<()>>,
+    request_count: AtomicUsize,
+    query_count: AtomicUsize,
+    queried_operation_ref: Mutex<Option<ExternalOperationRef>>,
+}
+
+impl QueryableRecoveryTool {
+    fn new(
+        started: mpsc::Sender<(RunId, CallRef, ExternalOperationRef)>,
+        release: mpsc::Receiver<()>,
+    ) -> Self {
+        Self {
+            started: Mutex::new(started),
+            release: Mutex::new(release),
+            request_count: AtomicUsize::new(0),
+            query_count: AtomicUsize::new(0),
+            queried_operation_ref: Mutex::new(None),
+        }
+    }
+
+    fn request_count(&self) -> usize {
+        self.request_count.load(Ordering::Relaxed)
+    }
+
+    fn query_count(&self) -> usize {
+        self.query_count.load(Ordering::Relaxed)
+    }
+
+    fn queried_operation_ref(&self) -> Option<ExternalOperationRef> {
+        self.queried_operation_ref
+            .lock()
+            .map(|value| value.clone())
+            .unwrap_or(None)
+    }
+}
+
+impl ToolExecutor for QueryableRecoveryTool {
+    fn descriptor(&self) -> ToolDescriptor {
+        ToolDescriptor {
+            name: "external.queryable_write".to_owned(),
+            argument_schema: json!({
+                "type": "object",
+                "properties": {"value": {"type": "integer"}},
+                "required": ["value"],
+                "additionalProperties": false
+            }),
+            effect_class: ToolEffectClass::IdempotentExternalMutation,
+            outcome_query_support: ToolOutcomeQuerySupport::OperationStatus,
+        }
+    }
+
+    fn execute(
+        &self,
+        request: &ToolRequest,
+        _cancellation: &CancellationToken,
+    ) -> Result<ToolOutput, ToolFailure> {
+        self.request_count.fetch_add(1, Ordering::Relaxed);
+        let operation_ref = request
+            .operation_ref
+            .clone()
+            .ok_or_else(|| test_tool_state_failure(()))?;
+        self.started
+            .lock()
+            .map_err(test_tool_state_failure)?
+            .send((
+                request.run_id.clone(),
+                request.call_ref.clone(),
+                operation_ref,
+            ))
+            .map_err(|_| test_tool_state_failure(()))?;
+        self.release
+            .lock()
+            .map_err(test_tool_state_failure)?
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(|_| test_tool_state_failure(()))?;
+        Ok(ToolOutput {
+            content: json!({"status": "late success"}),
+        })
+    }
+
+    fn query_outcome(
+        &self,
+        request: &ToolOutcomeQueryRequest,
+        _cancellation: &CancellationToken,
+    ) -> Result<ToolOutcomeQueryOutput, ToolOutcomeQueryFailure> {
+        self.query_count.fetch_add(1, Ordering::Relaxed);
+        let mut observed =
+            self.queried_operation_ref
+                .lock()
+                .map_err(|_| ToolOutcomeQueryFailure {
+                    stable_code: "TEST_QUERY_STATE_UNAVAILABLE".to_owned(),
+                    safe_summary: "test query state is unavailable".to_owned(),
+                    retryable: false,
+                })?;
+        *observed = Some(request.operation_ref.clone());
+        Ok(ToolOutcomeQueryOutput {
+            status: ToolOutcomeQueryStatus::Applied,
+            content: json!({
+                "providerReceipt": "receipt-applied-11",
+                "result": {"value": 11}
+            }),
+        })
+    }
+}
+
+#[derive(Debug)]
+struct ImmediateUnknownQueryableTool;
+
+impl ToolExecutor for ImmediateUnknownQueryableTool {
+    fn descriptor(&self) -> ToolDescriptor {
+        ToolDescriptor {
+            name: "external.query_failure".to_owned(),
+            argument_schema: json!({
+                "type": "object",
+                "properties": {"value": {"type": "integer"}},
+                "required": ["value"],
+                "additionalProperties": false
+            }),
+            effect_class: ToolEffectClass::IdempotentExternalMutation,
+            outcome_query_support: ToolOutcomeQuerySupport::OperationStatus,
+        }
+    }
+
+    fn execute(
+        &self,
+        _request: &ToolRequest,
+        _cancellation: &CancellationToken,
+    ) -> Result<ToolOutput, ToolFailure> {
+        Err(ToolFailure {
+            stable_code: "WRITE_RESPONSE_LOST".to_owned(),
+            safe_summary: "write response was lost after dispatch".to_owned(),
+            external_effect_state: ExternalEffectState::OutcomeUnknown,
+            retryable: false,
+        })
+    }
+
+    fn query_outcome(
+        &self,
+        _request: &ToolOutcomeQueryRequest,
+        _cancellation: &CancellationToken,
+    ) -> Result<ToolOutcomeQueryOutput, ToolOutcomeQueryFailure> {
+        Err(ToolOutcomeQueryFailure {
+            stable_code: "PROVIDER_STATUS_UNAVAILABLE".to_owned(),
+            safe_summary: "provider operation status is unavailable".to_owned(),
+            retryable: true,
+        })
+    }
+}
+
+#[derive(Debug)]
+struct BlockingStatusQueryTool {
+    query_started: Mutex<mpsc::Sender<()>>,
+    query_release: Mutex<mpsc::Receiver<()>>,
+}
+
+impl BlockingStatusQueryTool {
+    fn new(query_started: mpsc::Sender<()>, query_release: mpsc::Receiver<()>) -> Self {
+        Self {
+            query_started: Mutex::new(query_started),
+            query_release: Mutex::new(query_release),
+        }
+    }
+}
+
+impl ToolExecutor for BlockingStatusQueryTool {
+    fn descriptor(&self) -> ToolDescriptor {
+        ToolDescriptor {
+            name: "external.blocking_status".to_owned(),
+            argument_schema: json!({
+                "type": "object",
+                "properties": {"value": {"type": "integer"}},
+                "required": ["value"],
+                "additionalProperties": false
+            }),
+            effect_class: ToolEffectClass::IdempotentExternalMutation,
+            outcome_query_support: ToolOutcomeQuerySupport::OperationStatus,
+        }
+    }
+
+    fn execute(
+        &self,
+        _request: &ToolRequest,
+        _cancellation: &CancellationToken,
+    ) -> Result<ToolOutput, ToolFailure> {
+        Err(ToolFailure {
+            stable_code: "WRITE_RESPONSE_LOST".to_owned(),
+            safe_summary: "write response was lost after dispatch".to_owned(),
+            external_effect_state: ExternalEffectState::OutcomeUnknown,
+            retryable: false,
+        })
+    }
+
+    fn query_outcome(
+        &self,
+        _request: &ToolOutcomeQueryRequest,
+        _cancellation: &CancellationToken,
+    ) -> Result<ToolOutcomeQueryOutput, ToolOutcomeQueryFailure> {
+        self.query_started
+            .lock()
+            .map_err(test_query_state_failure)?
+            .send(())
+            .map_err(|_| test_query_state_failure(()))?;
+        self.query_release
+            .lock()
+            .map_err(test_query_state_failure)?
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(|_| test_query_state_failure(()))?;
+        Ok(ToolOutcomeQueryOutput {
+            status: ToolOutcomeQueryStatus::Pending,
+            content: json!({"status": "late pending"}),
+        })
+    }
+}
+
+fn test_query_state_failure<T>(_error: T) -> ToolOutcomeQueryFailure {
+    ToolOutcomeQueryFailure {
+        stable_code: "TEST_QUERY_STATE_UNAVAILABLE".to_owned(),
+        safe_summary: "test query state is unavailable".to_owned(),
+        retryable: false,
+    }
+}
+
+#[derive(Debug)]
+struct RecordingFinalProvider {
+    request: Mutex<Option<ModelRequest>>,
+}
+
+impl RecordingFinalProvider {
+    fn new() -> Self {
+        Self {
+            request: Mutex::new(None),
+        }
+    }
+
+    fn request(&self) -> Option<ModelRequest> {
+        self.request
+            .lock()
+            .map(|value| value.clone())
+            .unwrap_or(None)
+    }
+}
+
+impl ModelProvider for RecordingFinalProvider {
+    fn complete(
+        &self,
+        request: &ModelRequest,
+        _cancellation: &CancellationToken,
+    ) -> Result<ModelResponse, ModelFailure> {
+        let mut observed = self.request.lock().map_err(test_model_state_failure)?;
+        if observed.is_some() {
+            return Err(test_model_state_failure(()));
+        }
+        *observed = Some(request.clone());
+        Ok(ModelResponse {
+            provider_request_id: "provider-after-applied-query".to_owned(),
+            directive: ModelDirective::FinalText {
+                content: "continued with the verified applied result".to_owned(),
+            },
+            usage: ModelUsage::default(),
+        })
+    }
+}
+
 impl RecoveryBlockingTool {
     fn new(started: mpsc::Sender<(RunId, CallRef)>, release: mpsc::Receiver<()>) -> Self {
         Self {
@@ -868,6 +1532,7 @@ impl ToolExecutor for RecoveryBlockingTool {
                 "additionalProperties": false
             }),
             effect_class: ToolEffectClass::IdempotentExternalMutation,
+            outcome_query_support: ToolOutcomeQuerySupport::Unsupported,
         }
     }
 
@@ -887,6 +1552,18 @@ impl ToolExecutor for RecoveryBlockingTool {
             .map_err(|_| test_tool_state_failure(()))?;
         Ok(ToolOutput {
             content: json!({"status": "late success"}),
+        })
+    }
+
+    fn query_outcome(
+        &self,
+        _request: &ToolOutcomeQueryRequest,
+        _cancellation: &CancellationToken,
+    ) -> Result<ToolOutcomeQueryOutput, ToolOutcomeQueryFailure> {
+        Err(ToolOutcomeQueryFailure {
+            stable_code: "TEST_QUERY_UNSUPPORTED".to_owned(),
+            safe_summary: "test tool does not support outcome queries".to_owned(),
+            retryable: false,
         })
     }
 }
@@ -1029,6 +1706,27 @@ fn generated_abandon_command(
             run_id,
             call_ref,
             reason_code: "USER_WILL_VERIFY_LATER".to_owned(),
+        },
+    }
+}
+
+fn generated_query_command(
+    submit: &CommandEnvelope<SubmitTextCommand>,
+    run_id: RunId,
+    call_ref: CallRef,
+) -> CommandEnvelope<QueryExternalOutcomeCommand> {
+    CommandEnvelope {
+        request_id: RequestId::generate(),
+        command_id: CommandId::generate(),
+        idempotency_key: IdempotencyKey::generate(),
+        client_instance_id: submit.client_instance_id.clone(),
+        scope: submit.scope.clone(),
+        expected_scope_sequence: None,
+        session_control_lease: None,
+        payload: QueryExternalOutcomeCommand {
+            session_id: submit.payload.session_id.clone(),
+            run_id,
+            call_ref,
         },
     }
 }

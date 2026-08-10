@@ -83,6 +83,8 @@ fn run_snapshot_digest_covers_the_recovery_predecessor_and_checkpoint() {
             predecessor_run_id: RunId::parse("run-interrupted").into_valid(),
             adopted_checkpoint_ref: Some(CheckpointRef::parse("checkpoint-durable").into_valid()),
             adopted_message_ids: vec![MessageId::parse("message-original-input").into_valid()],
+            adopted_source_revision_refs: Vec::new(),
+            adopted_call_refs: Vec::new(),
             created_by: ActorRef::User {
                 subject_id: "local-user".to_owned(),
             },

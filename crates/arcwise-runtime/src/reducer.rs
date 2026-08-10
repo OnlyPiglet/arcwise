@@ -115,6 +115,10 @@ impl RunProjection {
             | DomainEvent::SourceCaptured { .. }
             | DomainEvent::ExternalOutcomeResolved { .. }
             | DomainEvent::ExternalOutcomeAbandoned { .. }
+            | DomainEvent::ExternalOutcomeQueryStarted { .. }
+            | DomainEvent::ExternalOutcomeQueryCompleted { .. }
+            | DomainEvent::ExternalOutcomeQueryFailed { .. }
+            | DomainEvent::ExternalOutcomeQueryAborted { .. }
             | DomainEvent::MessageStarted { .. }
             | DomainEvent::MessageDelta { .. }
             | DomainEvent::MessageEnded { .. }

@@ -10,7 +10,8 @@ use arcwise_contracts::{
     EventScope, ExternalEffectState, IdempotencyKey, ModelDirective, ModelFailure, ModelRequest,
     ModelResponse, ModelUsage, RequestId, RunId, RunStatus, RunTerminationKind, SessionId,
     StopRunCommand, SubmitTextCommand, ThreadId, ToolDescriptor, ToolEffectClass, ToolFailure,
-    ToolRequest,
+    ToolOutcomeQueryFailure, ToolOutcomeQueryOutput, ToolOutcomeQueryRequest,
+    ToolOutcomeQuerySupport, ToolRequest,
 };
 use arcwise_providers::{CancellationToken, ModelProvider};
 use arcwise_runtime::{Engine, InMemoryKeyStore, ProtectedPayloadStore, SqliteLedger};
@@ -293,6 +294,7 @@ impl ToolExecutor for CancellableTool {
                 "additionalProperties": false
             }),
             effect_class: ToolEffectClass::IdempotentExternalMutation,
+            outcome_query_support: ToolOutcomeQuerySupport::Unsupported,
         }
     }
 
@@ -325,6 +327,18 @@ impl ToolExecutor for CancellableTool {
             stable_code: "TOOL_CANCELLED_OUTCOME_UNKNOWN".to_owned(),
             safe_summary: "tool stopped without a confirmed external outcome".to_owned(),
             external_effect_state: ExternalEffectState::OutcomeUnknown,
+            retryable: false,
+        })
+    }
+
+    fn query_outcome(
+        &self,
+        _request: &ToolOutcomeQueryRequest,
+        _cancellation: &CancellationToken,
+    ) -> Result<ToolOutcomeQueryOutput, ToolOutcomeQueryFailure> {
+        Err(ToolOutcomeQueryFailure {
+            stable_code: "TEST_QUERY_UNSUPPORTED".to_owned(),
+            safe_summary: "test tool does not support outcome queries".to_owned(),
             retryable: false,
         })
     }

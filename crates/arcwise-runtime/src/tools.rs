@@ -4,11 +4,15 @@ use std::{
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
+        mpsc,
     },
+    time::Duration,
 };
 
 use arcwise_contracts::{
-    Sha256Digest, ToolDescriptor, ToolEffectClass, ToolFailure, ToolOutput, ToolRequest,
+    Sha256Digest, ToolDescriptor, ToolEffectClass, ToolFailure, ToolOutcomeQueryFailure,
+    ToolOutcomeQueryOutput, ToolOutcomeQueryRequest, ToolOutcomeQuerySupport, ToolOutput,
+    ToolRequest,
 };
 use arcwise_providers::CancellationToken;
 use thiserror::Error;
@@ -20,6 +24,12 @@ pub trait ToolExecutor: Send + Sync {
         request: &ToolRequest,
         cancellation: &CancellationToken,
     ) -> Result<ToolOutput, ToolFailure>;
+
+    fn query_outcome(
+        &self,
+        request: &ToolOutcomeQueryRequest,
+        cancellation: &CancellationToken,
+    ) -> Result<ToolOutcomeQueryOutput, ToolOutcomeQueryFailure>;
 }
 
 struct RegisteredTool {
@@ -46,6 +56,15 @@ impl ToolRegistry {
     ) -> Result<(), ToolRegistryError> {
         let descriptor = executor.descriptor();
         validate_tool_name(&descriptor.name)?;
+        if descriptor.outcome_query_support == ToolOutcomeQuerySupport::OperationStatus
+            && !matches!(
+                descriptor.effect_class,
+                ToolEffectClass::IdempotentExternalMutation
+                    | ToolEffectClass::NonIdempotentExternalMutation
+            )
+        {
+            return Err(ToolRegistryError::InvalidOutcomeQueryDeclaration);
+        }
         if self.tools.contains_key(&descriptor.name) {
             return Err(ToolRegistryError::DuplicateTool(descriptor.name));
         }
@@ -101,6 +120,53 @@ impl ToolRegistry {
             .execute(request, cancellation)
             .map_err(ToolDispatchError::Execution)
     }
+
+    pub fn query_outcome(
+        &self,
+        request: &ToolOutcomeQueryRequest,
+        timeout: Duration,
+        cancellation: &CancellationToken,
+    ) -> Result<ToolOutcomeQueryOutput, ToolOutcomeQueryDispatchError> {
+        let registered = self
+            .tools
+            .get(&request.tool_name)
+            .ok_or_else(|| ToolOutcomeQueryDispatchError::UnknownTool(request.tool_name.clone()))?;
+        if registered.descriptor.outcome_query_support != ToolOutcomeQuerySupport::OperationStatus {
+            return Err(ToolOutcomeQueryDispatchError::Unsupported(
+                request.tool_name.clone(),
+            ));
+        }
+        if timeout.is_zero()
+            || request.timeout_millis
+                != u64::try_from(timeout.as_millis())
+                    .map_err(|_| ToolOutcomeQueryDispatchError::InvalidTimeout)?
+        {
+            return Err(ToolOutcomeQueryDispatchError::InvalidTimeout);
+        }
+
+        let executor = registered.executor.clone();
+        let request = request.clone();
+        let worker_cancellation = cancellation.clone();
+        let (sender, receiver) = mpsc::sync_channel(1);
+        std::thread::Builder::new()
+            .name("arcwise-tool-outcome-query".to_owned())
+            .spawn(move || {
+                let result = executor.query_outcome(&request, &worker_cancellation);
+                let _ignored = sender.send(result);
+            })
+            .map_err(|_| ToolOutcomeQueryDispatchError::WorkerStartFailed)?;
+        match receiver.recv_timeout(timeout) {
+            Ok(Ok(output)) => Ok(output),
+            Ok(Err(failure)) => Err(ToolOutcomeQueryDispatchError::Query(failure)),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                cancellation.cancel();
+                Err(ToolOutcomeQueryDispatchError::TimedOut)
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                Err(ToolOutcomeQueryDispatchError::WorkerDisconnected)
+            }
+        }
+    }
 }
 
 impl Default for ToolRegistry {
@@ -138,6 +204,7 @@ impl ScriptedTool {
                 name: name.into(),
                 argument_schema,
                 effect_class,
+                outcome_query_support: ToolOutcomeQuerySupport::Unsupported,
             },
             responses: Mutex::new(responses.into()),
             request_count: AtomicUsize::new(0),
@@ -184,6 +251,18 @@ impl ToolExecutor for ScriptedTool {
             })
         })
     }
+
+    fn query_outcome(
+        &self,
+        _request: &ToolOutcomeQueryRequest,
+        _cancellation: &CancellationToken,
+    ) -> Result<ToolOutcomeQueryOutput, ToolOutcomeQueryFailure> {
+        Err(ToolOutcomeQueryFailure {
+            stable_code: "TOOL_OUTCOME_QUERY_UNSUPPORTED".to_owned(),
+            safe_summary: "tool does not support operation status queries".to_owned(),
+            retryable: false,
+        })
+    }
 }
 
 fn validate_tool_name(name: &str) -> Result<(), ToolRegistryError> {
@@ -206,6 +285,8 @@ pub enum ToolRegistryError {
     DuplicateTool(String),
     #[error("tool argument schema is invalid: {0}")]
     InvalidSchema(String),
+    #[error("operation-status queries are only valid for external mutation tools")]
+    InvalidOutcomeQueryDeclaration,
 }
 
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
@@ -218,4 +299,94 @@ pub enum ToolDispatchError {
     ArgumentHashMismatch,
     #[error("tool execution failed: {0:?}")]
     Execution(ToolFailure),
+}
+
+#[derive(Clone, Debug, Error, PartialEq, Eq)]
+pub enum ToolOutcomeQueryDispatchError {
+    #[error("tool {0} is not registered")]
+    UnknownTool(String),
+    #[error("tool {0} does not support operation status queries")]
+    Unsupported(String),
+    #[error("tool outcome query timeout is invalid")]
+    InvalidTimeout,
+    #[error("tool outcome query worker could not start")]
+    WorkerStartFailed,
+    #[error("tool outcome query timed out")]
+    TimedOut,
+    #[error("tool outcome query worker disconnected")]
+    WorkerDisconnected,
+    #[error("tool outcome query failed: {0:?}")]
+    Query(ToolOutcomeQueryFailure),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use arcwise_contracts::{
+        CallRef, ExternalOperationRef, RunId, Sha256Digest, ToolOutcomeQueryStatus,
+    };
+
+    #[derive(Debug)]
+    struct BlockingQueryTool;
+
+    impl ToolExecutor for BlockingQueryTool {
+        fn descriptor(&self) -> ToolDescriptor {
+            ToolDescriptor {
+                name: "external.blocking_query".to_owned(),
+                argument_schema: serde_json::json!({"type": "object"}),
+                effect_class: ToolEffectClass::IdempotentExternalMutation,
+                outcome_query_support: ToolOutcomeQuerySupport::OperationStatus,
+            }
+        }
+
+        fn execute(
+            &self,
+            _request: &ToolRequest,
+            _cancellation: &CancellationToken,
+        ) -> Result<ToolOutput, ToolFailure> {
+            Err(ToolFailure {
+                stable_code: "NOT_USED".to_owned(),
+                safe_summary: "execution is not used by this test".to_owned(),
+                external_effect_state: arcwise_contracts::ExternalEffectState::NotDispatched,
+                retryable: false,
+            })
+        }
+
+        fn query_outcome(
+            &self,
+            _request: &ToolOutcomeQueryRequest,
+            cancellation: &CancellationToken,
+        ) -> Result<ToolOutcomeQueryOutput, ToolOutcomeQueryFailure> {
+            cancellation
+                .wait_cancelled()
+                .map_err(|_| ToolOutcomeQueryFailure {
+                    stable_code: "CANCELLATION_STATE_CORRUPT".to_owned(),
+                    safe_summary: "query cancellation state is unavailable".to_owned(),
+                    retryable: false,
+                })?;
+            Ok(ToolOutcomeQueryOutput {
+                status: ToolOutcomeQueryStatus::Pending,
+                content: serde_json::json!({"status": "late"}),
+            })
+        }
+    }
+
+    #[test]
+    fn operation_status_query_enforces_the_runtime_timeout() {
+        let mut registry = ToolRegistry::new();
+        let registration = registry.register(Arc::new(BlockingQueryTool));
+        assert!(registration.is_ok(), "test tool registration failed");
+        let request = ToolOutcomeQueryRequest {
+            query_call_ref: CallRef::generate(),
+            original_call_ref: CallRef::generate(),
+            run_id: RunId::generate(),
+            snapshot_hash: Sha256Digest::hash_bytes(b"snapshot"),
+            tool_name: "external.blocking_query".to_owned(),
+            operation_ref: ExternalOperationRef::generate(),
+            timeout_millis: 10,
+        };
+        let cancellation = CancellationToken::new();
+        let result = registry.query_outcome(&request, Duration::from_millis(10), &cancellation);
+        assert_eq!(result, Err(ToolOutcomeQueryDispatchError::TimedOut));
+    }
 }

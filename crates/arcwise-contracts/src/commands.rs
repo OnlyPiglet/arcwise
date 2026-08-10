@@ -48,3 +48,11 @@ pub struct AbandonExternalOutcomeCommand {
     pub call_ref: CallRef,
     pub reason_code: String,
 }
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueryExternalOutcomeCommand {
+    pub session_id: SessionId,
+    pub run_id: RunId,
+    pub call_ref: CallRef,
+}

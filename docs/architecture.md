@@ -1,6 +1,6 @@
 # Arcwise 双版本模块架构
 
-状态：Draft v3.28（架构层、组件分工与交付门禁已确认）
+状态：Draft v3.29（架构层、组件分工与交付门禁已确认）
 日期：2026-08-10
 架构单一事实源：本文档
 已确认组件分工：`CO1-CO48`
@@ -1543,6 +1543,25 @@ pub enum ToolEffectClass {
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum ToolOutcomeQuerySupport {
+    Unsupported,
+    OperationStatus,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolOutcomeQueryRequest {
+    pub query_call_ref: CallRef,
+    pub original_call_ref: CallRef,
+    pub run_id: RunId,
+    pub snapshot_hash: Sha256Digest,
+    pub tool_name: String,
+    pub operation_ref: ExternalOperationRef,
+    pub timeout_millis: u64,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ExternalEffectState {
     NotApplicable,
     NotDispatched,
@@ -1577,7 +1596,9 @@ pub struct ToolAttemptRecord {
 }
 ```
 
-`ToolEffectClass` 由 Tool manifest、参数和 Runtime policy 在 dispatch 前共同解析并写入 call revision，Tool 或模型不能自行把写操作声明为只读。稳定 idempotency key 从逻辑 ToolCall ID、call revision、operation scope 和 Run Snapshot 派生，同一逻辑操作的安全 retry 复用该 key；改变参数或范围必须创建新 call revision 和新 key。每个 attempt 仍使用不同 attempt ID。
+`ToolEffectClass` 由 Tool manifest、参数和 Runtime policy 在 dispatch 前共同解析并写入 call revision，Tool 或模型不能自行把写操作声明为只读。稳定 idempotency key 从逻辑 ToolCall ID、call revision、operation scope 和 Run Snapshot 派生，同一逻辑操作的安全 retry 复用该 key；改变参数或范围必须创建新 call revision 和新 key。每个 attempt 仍使用不同 attempt ID。外部 mutation 的 `ExternalOperationRef` 必须与 `ToolCallStarted` 一起先提交，再作为同一个值传给 Tool；进程退出后不得重新生成一个 operation ID 冒充原操作。
+
+Tool manifest 通过 `ToolOutcomeQuerySupport` 明确声明是否支持只读 operation-status 查询。只有 external mutation 可以声明 `OperationStatus`；`Unsupported` 是可查询的能力事实，不是 provider failure，更不能解释成 `known_not_applied`。Runtime 只把原 Tool 名称、原 call、已提交的 `operation_ref`、原 snapshot hash 和固定 timeout 传给 `query_outcome`，不允许查询时换 Tool、改 operation ID 或重放原 mutation。
 
 Tool terminal failure event 必须保留 Tool 返回的稳定错误码、映射后的公共 `ErrorCode`、安全摘要和真实副作用状态；原始 stderr、响应正文或 credential 只能进入受权限与 retention 约束的诊断 payload，不能写入普通 Ledger 字段。
 
@@ -1612,7 +1633,11 @@ Tool terminal failure event 必须保留 Tool 返回的稳定错误码、映射�
 
 Phase 0 已实现第一条用户确认的 recovery continuation：`ContinueRunCommand` 只接受已由恢复扫描终止、与命令处于同一 Thread、且不存在未处理 `outcome_unknown` 的 predecessor。Runtime 从受保护 payload store 重新读取并校验原始 User Message 的正文 hash、Unicode 长度和 CapturedSource lineage，创建新的 Run/Turn/ModelCall、新的 `RunSnapshotResolved` 和 `RunStarted`，并在 snapshot 内保存 `RuntimeRecovery`、predecessor 和采用的 Message；旧 Run 不追加第二个 start 或 termination。当前 provider-independent 路径诚实地从已封存原始输入重新执行，因此不把旧的 partial stream checkpoint 标成已采用；旧 checkpoint 仍保留在 predecessor termination 中。公共 projection v3 直接暴露 snapshot/hash/continuation，跨 Run 的 outcome lineage 从全 Ledger 节点解析，客户端不能自行拼接 predecessor 关系。
 
-Phase 0 也已实现 Ledger 本地状态查询、人工 Source 补录和放弃处理：`external_outcomes` 从原 Tool terminal 与后续事件确定性返回 `Unresolved | Abandoned | Resolved`；`tool.outcome.abandon` 记录用户动作和稳定原因，但旧 Tool/Run 的 `outcome_unknown` 事实不被改写；`tool.outcome.resolve` 只接受 `Applied | KnownNotApplied`、同一 Session、非空 Source 正文及匹配 hash，把正文以 `PayloadPurpose::Source` 加密保存，并在同一领域 transaction 提交 `SourceCaptured`、CapturedSource lineage root 和 resolution event。查询重新核对 Source revision、payload purpose/hash 和 lineage root，未知或不一致的引用是硬错误。命令幂等，错误 hash、跨 Session、错误 Thread/call、非未知 Run 或重复处理在写事件前失败；成功路径有独立诊断并关联 committed event IDs。`KnownNotApplied` 证明旧动作未发生后才允许从原输入继续；`Applied` 仍阻止当前简化 continuation，直到后续切片能把 exact Source revision 和已执行结果纳入新 Run Snapshot/Model Context，放弃状态也要求创建与旧动作无自动重放关系的 fresh Run。调用原 Tool/provider 的 operation-status 查询、采用 provider 可验证 checkpoint，以及 Applied 结果采用仍属于后续切片，相关完整 E2E 场景保持 `incomplete`。
+Phase 0 已实现 Ledger 本地状态查询、人工 Source 补录和放弃处理：`external_outcomes` 从原 Tool terminal 与后续事件确定性返回 `Unresolved | Abandoned | Resolved`；`tool.outcome.abandon` 记录用户动作和稳定原因，但旧 Tool/Run 的 `outcome_unknown` 事实不被改写；`tool.outcome.resolve` 只接受 `Applied | KnownNotApplied`、同一 Session、非空 Source 正文及匹配 hash，把正文以 `PayloadPurpose::Source` 加密保存，并在同一领域 transaction 提交 `SourceCaptured`、CapturedSource lineage root 和 resolution event。读取 projection 时重新核对 Source revision、payload purpose/hash、lineage root、query lifecycle 和 operation ID；未知或不一致的引用是硬错误。命令幂等，错误 hash、跨 Session、错误 Thread/call、非未知 Run 或重复处理在写事件前失败；成功路径有独立诊断并关联 committed event IDs。
+
+同一切片现在也实现了原 Tool/provider 的 operation-status 查询和 `Applied` 结果接纳。外部 mutation 在 dispatch 前生成并持久化 `operation_ref`；只有原 Tool 声明 `OperationStatus` 时，`tool.outcome.query` 才创建独立 query call，提交 `ExternalOutcomeQueryStarted` 后执行带固定 timeout 的只读查询，并以 `Completed | Failed | Aborted` 恰好闭合。查询超时会触发 cancellation 并保留 unresolved；Runtime 重启会从 Ledger 找出未闭合查询写入 `Aborted`，迟到 worker 不能再追加结果。`Applied | KnownNotApplied` 查询响应先以 `PayloadPurpose::Source` 加密封存并建立 CapturedSource lineage，再提交 resolution；`Pending` 只保存查询 Source，仍保持 unresolved。
+
+`KnownNotApplied` 证明旧动作未发生后允许从原输入继续。`Applied` continuation 不重放旧 mutation：新 Snapshot 固定 adopted call 和 exact Source revision，Model Context 把外部结果作为独立 Tool 输入，新的 `InputContribution` 通过两条 `CombinedFrom` edge 同时连接原 UserInput 与已执行结果，后续输出保留两条 lineage。放弃状态仍要求创建与旧动作无自动重放关系的 fresh Run。采用 provider 可验证的部分执行 checkpoint、完整 attempt/retry policy 和完整 `E2E-REC-002` 证据仍属于后续切片，因此该总场景保持 `incomplete`。
 
 ### 9.3 HITL、暂停与恢复
 

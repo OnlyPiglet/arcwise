@@ -272,7 +272,7 @@ Tool 的网络请求、付款、消息发送、远端写入或宿主文件修改
 规则：
 
 - 支持 provider idempotency key 时，传入稳定 `tool_call_id` 或显式 operation key；
-- Tool intent 在调用外部系统前持久化；
+- Tool intent、稳定 `operation_ref`、idempotency key hash 和查询支持声明在调用外部系统前持久化；
 - 成功结果和 provider operation ID 在推进 Run 前持久化；
 - 不支持幂等的危险操作必须经过 HITL；
 - 连接中断且无法查询 provider 状态时进入 `outcome_unknown`；
@@ -284,6 +284,8 @@ Tool 的网络请求、付款、消息发送、远端写入或宿主文件修改
 1. 通过 Tool/provider 支持的查询能力核对外部实际状态；
 2. 补录实际结果及其 Source，并重新经过 output schema、permission 和 provenance 校验；
 3. 确认放弃当前 Run，再创建新 Run。
+
+状态查询只能调用原 Tool/provider 的只读 `query_outcome` 合同，并使用原 `operation_ref`。不支持查询是明确能力状态，不能伪装成查询失败或 `known_not_applied`。每次查询先持久化独立 query call、attempt 和 timeout，再以 completed、failed 或 aborted 闭合；超时保持 unresolved，Runtime 重启会中止未闭合查询，迟到结果不得写回。确认 `Applied` 的响应先封存为 Source；continuation Snapshot 固定原 call 和 Source revision，把结果作为独立 Tool 输入采用，并同时保留 UserInput 与结果 Source lineage，不得重放旧 mutation。
 
 结果未解决前不得自动恢复依赖步骤或重新执行同一外部动作。客户端默认显示易懂摘要，并允许展开每个 Model/Tool attempt；完整事件、稳定错误码和关联 ID 进入诊断视图与授权导出。
 
@@ -481,6 +483,8 @@ EXTERNAL_OPERATION_OUTCOME_UNKNOWN
 - started without terminal 能明确成为 aborted、failed 或 outcome_unknown；
 - Tool 外部副作用响应丢失时不自动重试；
 - 缺少 receipt、helper 退出或超时都不会被猜成 Tool 成功/失败/未执行，而是保持 `outcome_unknown` 直到得到可验证结果；
+- operation-status 查询严格复用 dispatch 前提交的 operation ID；成功、失败、超时和重启中断都有闭合事件，重复 command 不重复查询；
+- `Applied` 结果通过 Source 和新 continuation Snapshot 进入 Model Context，旧外部动作调用次数保持不变；
 - Model/Tool 每个 attempt 恰有一个终态，最终成功不覆盖前序失败；
 - Ledger corruption 阻止展示伪造的正常摘要。
 - helper 断开立即停止 mutation、capture 和 playback；有界重启不会自动 resume/continue active Run，重连先 replay 再恢复操作；
