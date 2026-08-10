@@ -1,5 +1,8 @@
+use std::collections::BTreeMap;
+
 use arcwise_contracts::{
-    DomainEvent, RunId, RunSnapshot, RunStatus, RunTermination, Sha256Digest, ThreadId, TurnId,
+    CallRef, DomainEvent, RunId, RunSnapshot, RunStatus, RunTermination, Sha256Digest, ThreadId,
+    ToolAttemptId, TurnId,
 };
 use thiserror::Error;
 
@@ -12,6 +15,8 @@ pub struct RunProjection {
     snapshot: Option<RunSnapshot>,
     status: RunStatus,
     termination: Option<RunTermination>,
+    active_tool_attempts: BTreeMap<CallRef, (ToolAttemptId, u32)>,
+    last_tool_attempts: BTreeMap<CallRef, u32>,
 }
 
 impl RunProjection {
@@ -25,6 +30,8 @@ impl RunProjection {
             snapshot: None,
             status: RunStatus::Queued,
             termination: None,
+            active_tool_attempts: BTreeMap::new(),
+            last_tool_attempts: BTreeMap::new(),
         }
     }
 
@@ -94,11 +101,62 @@ impl RunProjection {
                 if self.termination.is_some() {
                     return Err(ReducerError::RunAlreadyTerminal(self.run_id.clone()));
                 }
+                if !self.active_tool_attempts.is_empty() {
+                    return Err(ReducerError::RunTerminatedWithActiveToolAttempt(
+                        self.run_id.clone(),
+                    ));
+                }
                 termination
                     .validate()
                     .map_err(|error| ReducerError::InvalidTermination(error.to_string()))?;
                 self.status = termination.terminal_status;
                 self.termination = Some(termination.clone());
+            }
+            DomainEvent::ToolAttemptStarted {
+                call_ref,
+                attempt_id,
+                attempt,
+                ..
+            } => {
+                let expected = self
+                    .last_tool_attempts
+                    .get(call_ref)
+                    .copied()
+                    .unwrap_or(0)
+                    .saturating_add(1);
+                if *attempt == 0
+                    || *attempt != expected
+                    || self.active_tool_attempts.contains_key(call_ref)
+                {
+                    return Err(ReducerError::InvalidToolAttemptStart(call_ref.clone()));
+                }
+                self.active_tool_attempts
+                    .insert(call_ref.clone(), (attempt_id.clone(), *attempt));
+            }
+            DomainEvent::ToolAttemptCompleted {
+                call_ref,
+                attempt_id,
+                attempt,
+                ..
+            }
+            | DomainEvent::ToolAttemptFailed {
+                call_ref,
+                attempt_id,
+                attempt,
+                ..
+            }
+            | DomainEvent::ToolAttemptAborted {
+                call_ref,
+                attempt_id,
+                attempt,
+                ..
+            } => {
+                if self.active_tool_attempts.get(call_ref) != Some(&(attempt_id.clone(), *attempt))
+                {
+                    return Err(ReducerError::InvalidToolAttemptTerminal(call_ref.clone()));
+                }
+                self.active_tool_attempts.remove(call_ref);
+                self.last_tool_attempts.insert(call_ref.clone(), *attempt);
             }
             DomainEvent::UserActionRecorded { .. }
             | DomainEvent::UserMessageRecorded { .. }
@@ -121,6 +179,7 @@ impl RunProjection {
             | DomainEvent::ExternalOutcomeQueryAborted { .. }
             | DomainEvent::MessageStarted { .. }
             | DomainEvent::MessageDelta { .. }
+            | DomainEvent::ModelRecoveryCheckpointVerified { .. }
             | DomainEvent::MessageEnded { .. }
             | DomainEvent::MessageAborted { .. }
             | DomainEvent::LineageNodeCreated(_)
@@ -222,4 +281,10 @@ pub enum ReducerError {
     TerminalStatusRequiresTermination(RunStatus),
     #[error("run termination is invalid: {0}")]
     InvalidTermination(String),
+    #[error("Tool call {0} has an invalid attempt start")]
+    InvalidToolAttemptStart(CallRef),
+    #[error("Tool call {0} has an invalid attempt terminal")]
+    InvalidToolAttemptTerminal(CallRef),
+    #[error("run {0} terminated with an active Tool attempt")]
+    RunTerminatedWithActiveToolAttempt(RunId),
 }

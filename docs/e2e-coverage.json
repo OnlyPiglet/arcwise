@@ -227,15 +227,16 @@
       "id": "E2E-REC-002",
       "phase": "phase-0",
       "activation": "required",
-      "implementationStatus": "incomplete",
+      "implementationStatus": "passing",
       "requirements": ["SES-015", "SES-025", "RUN-015", "RUN-020", "REC-003", "REC-005", "REC-006"],
       "executionProfile": "runtime-hermetic",
       "testTargets": [
         {"package": "arcwise-runtime", "testTarget": "e2e_recovery", "testFunction": "recovery_aborts_model_wait_and_rejects_the_late_worker_result"},
+        {"package": "arcwise-runtime", "testTarget": "e2e_recovery", "testFunction": "recovery_adopts_only_a_provider_verified_stream_checkpoint"},
         {"package": "arcwise-runtime", "testTarget": "e2e_recovery", "testFunction": "user_confirmed_recovery_creates_a_new_run_snapshot_with_a_predecessor_link"},
         {"package": "arcwise-runtime", "testTarget": "e2e_recovery", "testFunction": "recovery_marks_dispatched_mutating_tool_unknown_and_rejects_late_success"}
       ],
-      "evidenceBundle": null
+      "evidenceBundle": "docs/e2e-evidence/aggregate/E2E-REC-002.json"
     },
     {
       "id": "E2E-REC-003",

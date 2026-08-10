@@ -1,7 +1,9 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{CallRef, ExternalEffectState, ExternalOperationRef, RunId, Sha256Digest, TurnId};
+use crate::{
+    CallRef, ExternalEffectState, ExternalOperationRef, RunId, Sha256Digest, ToolAttemptId, TurnId,
+};
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -34,6 +36,8 @@ pub struct ToolDescriptor {
 #[serde(rename_all = "camelCase")]
 pub struct ToolRequest {
     pub call_ref: CallRef,
+    pub attempt_id: ToolAttemptId,
+    pub attempt: u32,
     pub run_id: RunId,
     pub turn_id: TurnId,
     pub snapshot_hash: Sha256Digest,

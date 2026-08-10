@@ -1,6 +1,6 @@
 # Arcwise 双版本模块架构
 
-状态：Draft v3.29（架构层、组件分工与交付门禁已确认）
+状态：Draft v3.30（架构层、组件分工与交付门禁已确认）
 日期：2026-08-10
 架构单一事实源：本文档
 已确认组件分工：`CO1-CO48`
@@ -1613,6 +1613,8 @@ Tool terminal failure event 必须保留 Tool 返回的稳定错误码、映射�
 
 状态改变型外部动作在 dispatch 后连接中断、provider 不支持幂等或实际结果无法查询时直接进入 `outcome_unknown`。不得自动 retry、换 provider/model、改参数、创建新 ToolCall revision 或用新 call ID 绕过阻塞。达到 retry 上限后当前 call/Run 按 typed policy 停止并等待用户创建新 Run 或放弃，不能无限后台重试。
 
+当前 Runtime 已实现 Tool 的有限重试合同。`RunSnapshot` 固定 `ResolvedRetryPolicy`，默认只允许一次尝试；策略显式列出最大尝试次数、可重试稳定错误码和每次等待时间。一个逻辑 Tool call 只写一次 `tool.call.started`，每次实际 dispatch 分别写带独立 `ToolAttemptId` 的 `tool.attempt.started -> completed | failed | aborted`。重试复用原 call ref、snapshot hash、参数 hash、operation ref 和 idempotency key；任一字段变化都不是 retry。只有 Tool 返回 `retryable`、错误码在 snapshot 白名单内、次数未超限并且上一尝试为 `not_applicable | not_dispatched | known_not_applied` 时才可能继续；`outcome_unknown` 和 `applied` 一律不重试。恢复扫描会先关闭活动 attempt，再关闭逻辑 call 和 Run；两次 attempt 之间崩溃时保留上一终态，不把未 dispatch 的等待期猜成外部结果未知。模型调用的有限 retry、deadline 和 token/cost budget 联合裁决仍留在 Phase 1，不能借用 Tool policy 自动重试模型。
+
 #### 9.2.3 恢复、继续与增加预算
 
 `run.resume` 只恢复仍处于持久 `paused_waiting_*` 的同一 Run，例如进程重启前已经完整提交的 PendingInteraction；它验证相同 snapshot、checkpoint、interaction consumption 和无外部结果不确定后继续，不创建第二次 call。
@@ -1629,15 +1631,15 @@ Tool terminal failure event 必须保留 Tool 返回的稳定错误码、映射�
 
 恢复状态全部来自 Canonical Event Ledger、可校验 checkpoint 和确定性 projection，不建立独立 recovery database、恢复日志真相或客户端 shadow state。Events 负责 replay 事实并发现未闭合对象；Session 负责验证 checkpoint、Thread 水位与 continuation eligibility；Runtime 负责给中断的旧 Run 生成恰好一个符合已知事实的 `RunTermination`，以及在用户明确继续后创建新 Run。无法证明 Tool 或其他外部副作用成功、失败或未发生时，终态必须保留 `outcome_unknown`；恢复代码不得根据超时、进程退出或缺少 receipt 猜测结果。
 
-恢复 owner 对每个未闭合 Run 在一个 transaction 中先写活动 Model/Tool call 的 aborted terminal event，再写 `run.recovery_aborted` 和唯一的 `RuntimeFailure/Aborted` termination。`run.recovery_aborted` 固定稳定 reason code 与 interrupted call refs；写 Tool 已 dispatch 但没有可信 receipt 时，Tool aborted event 与 Run termination 都记录 `outcome_unknown`。恢复完成后到达的旧 worker result 必须在 owner 接纳前发现 Run 已 terminal 并丢弃，不能追加 call success、Observation、第二次模型请求、Artifact 或另一个 termination。
+恢复 owner 对每个未闭合 Run 在一个 transaction 中先写活动 Model/Tool attempt 和逻辑 call 的 aborted terminal event，再写 `run.recovery_aborted` 和唯一的 `RuntimeFailure/Aborted` termination。`run.recovery_aborted` 固定稳定 reason code 与 interrupted call refs；写 Tool 已 dispatch 但没有可信 receipt 时，Tool attempt、Tool call 和 Run termination 都记录 `outcome_unknown`。恢复完成后到达的旧 worker result 必须在 owner 接纳前发现 Run 已 terminal 并丢弃，不能追加 call success、Observation、第二次模型请求、Artifact 或另一个 termination。
 
-Phase 0 已实现第一条用户确认的 recovery continuation：`ContinueRunCommand` 只接受已由恢复扫描终止、与命令处于同一 Thread、且不存在未处理 `outcome_unknown` 的 predecessor。Runtime 从受保护 payload store 重新读取并校验原始 User Message 的正文 hash、Unicode 长度和 CapturedSource lineage，创建新的 Run/Turn/ModelCall、新的 `RunSnapshotResolved` 和 `RunStarted`，并在 snapshot 内保存 `RuntimeRecovery`、predecessor 和采用的 Message；旧 Run 不追加第二个 start 或 termination。当前 provider-independent 路径诚实地从已封存原始输入重新执行，因此不把旧的 partial stream checkpoint 标成已采用；旧 checkpoint 仍保留在 predecessor termination 中。公共 projection v3 直接暴露 snapshot/hash/continuation，跨 Run 的 outcome lineage 从全 Ledger 节点解析，客户端不能自行拼接 predecessor 关系。
+Phase 0 已实现用户确认的 recovery continuation：`ContinueRunCommand` 只接受已由恢复扫描终止、与命令处于同一 Thread、且不存在未处理 `outcome_unknown` 的 predecessor。Runtime 从受保护 payload store 重新读取并校验原始 User Message 的正文 hash、Unicode 长度和 CapturedSource lineage，创建新的 Run/Turn/ModelCall、新的 `RunSnapshotResolved` 和 `RunStarted`，并在 snapshot 内保存 `RuntimeRecovery`、predecessor 和采用的 Message；旧 Run 不追加第二个 start 或 termination。普通 durable delta 只是可查看的中断草稿，不自动成为继续位置。provider 必须在原 stream 中提交稳定 `ProviderCheckpointRef`、累计内容 hash 和 Unicode code point 长度；Runtime 刷新并复核所有 delta、hash chain、range、provider request、Message lifecycle 与 ModelGeneration lineage 后才写 `model.recovery_checkpoint.verified`。用户继续时，新 Snapshot 固定该 checkpoint，精确重建的文字作为独立 Assistant 输入；任何 payload、hash、长度、call 或 lineage 不一致都会在 provider request 前硬失败。没有已验证 checkpoint 时仍诚实地从原始输入重新执行。公共 projection v3 直接暴露 snapshot/hash/continuation，跨 Run 的 outcome lineage 从全 Ledger 节点解析，客户端不能自行拼接 predecessor 关系。
 
 Phase 0 已实现 Ledger 本地状态查询、人工 Source 补录和放弃处理：`external_outcomes` 从原 Tool terminal 与后续事件确定性返回 `Unresolved | Abandoned | Resolved`；`tool.outcome.abandon` 记录用户动作和稳定原因，但旧 Tool/Run 的 `outcome_unknown` 事实不被改写；`tool.outcome.resolve` 只接受 `Applied | KnownNotApplied`、同一 Session、非空 Source 正文及匹配 hash，把正文以 `PayloadPurpose::Source` 加密保存，并在同一领域 transaction 提交 `SourceCaptured`、CapturedSource lineage root 和 resolution event。读取 projection 时重新核对 Source revision、payload purpose/hash、lineage root、query lifecycle 和 operation ID；未知或不一致的引用是硬错误。命令幂等，错误 hash、跨 Session、错误 Thread/call、非未知 Run 或重复处理在写事件前失败；成功路径有独立诊断并关联 committed event IDs。
 
 同一切片现在也实现了原 Tool/provider 的 operation-status 查询和 `Applied` 结果接纳。外部 mutation 在 dispatch 前生成并持久化 `operation_ref`；只有原 Tool 声明 `OperationStatus` 时，`tool.outcome.query` 才创建独立 query call，提交 `ExternalOutcomeQueryStarted` 后执行带固定 timeout 的只读查询，并以 `Completed | Failed | Aborted` 恰好闭合。查询超时会触发 cancellation 并保留 unresolved；Runtime 重启会从 Ledger 找出未闭合查询写入 `Aborted`，迟到 worker 不能再追加结果。`Applied | KnownNotApplied` 查询响应先以 `PayloadPurpose::Source` 加密封存并建立 CapturedSource lineage，再提交 resolution；`Pending` 只保存查询 Source，仍保持 unresolved。
 
-`KnownNotApplied` 证明旧动作未发生后允许从原输入继续。`Applied` continuation 不重放旧 mutation：新 Snapshot 固定 adopted call 和 exact Source revision，Model Context 把外部结果作为独立 Tool 输入，新的 `InputContribution` 通过两条 `CombinedFrom` edge 同时连接原 UserInput 与已执行结果，后续输出保留两条 lineage。放弃状态仍要求创建与旧动作无自动重放关系的 fresh Run。采用 provider 可验证的部分执行 checkpoint、完整 attempt/retry policy 和完整 `E2E-REC-002` 证据仍属于后续切片，因此该总场景保持 `incomplete`。
+`KnownNotApplied` 证明旧动作未发生后允许从原输入继续。`Applied` continuation 不重放旧 mutation：新 Snapshot 固定 adopted call 和 exact Source revision，Model Context 把外部结果作为独立 Tool 输入，新的 `InputContribution` 同时连接原 UserInput、已执行结果和已验证 checkpoint，后续输出保留完整 lineage。放弃状态仍要求创建与旧动作无自动重放关系的 fresh Run。`E2E-REC-002` 覆盖模型/Tool 边界崩溃、唯一终态、迟到结果拒绝、checkpoint 精确采用、未知外部结果阻塞、状态查询/补录/放弃和 continuation 幂等，并保留机器可读 Ledger、Trace、结构化诊断与 JUnit 证据。
 
 ### 9.3 HITL、暂停与恢复
 
@@ -3231,6 +3233,7 @@ input.contribution.recorded
 message.started
 message.preview.delta
 message.delta
+model.recovery_checkpoint.verified
 message.ended
 message.aborted
 thread.context.read
@@ -3809,7 +3812,7 @@ Arcwise 将端到端自动化作为纵向切片和发布的强制门禁。规范
 - 建立 4-crate Rust 2024 workspace，pin toolchain/Cargo.lock，启用 lint；
 - 在 `arcwise-contracts` 定义首条闭环实际使用的 ID、command、event 和 typed error；
 - 在 `arcwise-runtime` 内实现 E/T/C/S/L/V 六个 module、单 owner reducer 和 SQLite append-only ledger；
-- 接入一个支持显式 cancellation token 的 OpenAI-compatible LLM provider；provider 使用 SSE `start -> delta* -> end`，Runtime 负责 Unicode-safe durable delta；不实现重试、fallback 或 provider catalog；
+- 接入一个支持显式 cancellation token 的 OpenAI-compatible LLM provider；provider 使用 SSE `start -> delta* -> end`，Runtime 负责 Unicode-safe durable delta；Tool 可使用 Snapshot 固定的有限安全重试，模型重试、fallback 和 provider catalog 暂不实现；
 - TUI 使用真实全屏进程入口和进程内 Runtime 提交文本，显示 Run 状态、最终文本、Tool 结果、范围来源和显式错误；PTY 场景验证 Unicode 输入、resize、命令搜索、退出恢复和持久 Ledger/diagnostic 结果；
 - 定义最小 `LineageNode`、`DerivationEdge` 和 selector mapping；最终文本的每个范围至少映射到 UserInput、ModelGeneration 或 ToolObservation origin，并能通过 `lineage.ancestors` 递归到合法 root；引用未知 origin、出现 cycle 或 root closure 不完整时拒绝发布；
 - 用确定性 fake provider 完成端到端测试。
@@ -3819,7 +3822,7 @@ Arcwise 将端到端自动化作为纵向切片和发布的强制门禁。规范
 
 ### Phase 1：让单 Agent 闭环可靠
 
-- 完成流式 backpressure、timeout、取消和 provider protocol failure 矩阵，并增加预算与显式 retry attempt events；
+- 完成流式 backpressure、timeout、取消和 provider protocol failure 矩阵，并在已有 Tool attempt events 上增加模型有限重试、deadline 与 token/cost budget 联合裁决；
 - 增加多 ToolCall 的一对一 call/result 关联，不用单个 Step 覆盖多个结果；
 - 增加 `allow/deny/ask`、持久 PendingInteraction 和 checkpoint resume；
 - 增加最小 Artifact sealing，以及 deliverable validation/publish 状态；

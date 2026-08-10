@@ -19,6 +19,10 @@ pub enum DomainEventKind {
     ModelCallFailed,
     ModelCallAborted,
     ToolCallStarted,
+    ToolAttemptStarted,
+    ToolAttemptCompleted,
+    ToolAttemptFailed,
+    ToolAttemptAborted,
     ToolCallCompleted,
     ToolCallFailed,
     ToolCallAborted,
@@ -33,6 +37,7 @@ pub enum DomainEventKind {
     ExternalOutcomeQueryAborted,
     MessageStarted,
     MessageDelta,
+    ModelRecoveryCheckpointVerified,
     MessageEnded,
     MessageAborted,
     LineageNodeCreated,
@@ -58,6 +63,10 @@ impl DomainEvent {
             Self::ModelCallFailed { .. } => DomainEventKind::ModelCallFailed,
             Self::ModelCallAborted { .. } => DomainEventKind::ModelCallAborted,
             Self::ToolCallStarted { .. } => DomainEventKind::ToolCallStarted,
+            Self::ToolAttemptStarted { .. } => DomainEventKind::ToolAttemptStarted,
+            Self::ToolAttemptCompleted { .. } => DomainEventKind::ToolAttemptCompleted,
+            Self::ToolAttemptFailed { .. } => DomainEventKind::ToolAttemptFailed,
+            Self::ToolAttemptAborted { .. } => DomainEventKind::ToolAttemptAborted,
             Self::ToolCallCompleted { .. } => DomainEventKind::ToolCallCompleted,
             Self::ToolCallFailed { .. } => DomainEventKind::ToolCallFailed,
             Self::ToolCallAborted { .. } => DomainEventKind::ToolCallAborted,
@@ -78,6 +87,9 @@ impl DomainEvent {
             }
             Self::MessageStarted { .. } => DomainEventKind::MessageStarted,
             Self::MessageDelta { .. } => DomainEventKind::MessageDelta,
+            Self::ModelRecoveryCheckpointVerified { .. } => {
+                DomainEventKind::ModelRecoveryCheckpointVerified
+            }
             Self::MessageEnded { .. } => DomainEventKind::MessageEnded,
             Self::MessageAborted { .. } => DomainEventKind::MessageAborted,
             Self::LineageNodeCreated(_) => DomainEventKind::LineageNodeCreated,

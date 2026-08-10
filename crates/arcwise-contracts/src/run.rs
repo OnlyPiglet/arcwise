@@ -34,6 +34,7 @@ pub struct RunSnapshot {
     pub base_agent_policy_hash: Sha256Digest,
     pub input_message_id: MessageId,
     pub input_content_hash: Sha256Digest,
+    pub retry_policy: ResolvedRetryPolicy,
     pub continuation: Option<ContinuationRef>,
 }
 
@@ -41,6 +42,98 @@ impl RunSnapshot {
     pub fn digest(&self) -> Result<Sha256Digest, serde_json::Error> {
         serde_json::to_vec(self).map(|bytes| Sha256Digest::hash_bytes(&bytes))
     }
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolvedRetryPolicy {
+    pub max_tool_attempts: u32,
+    pub retryable_tool_error_codes: Vec<String>,
+    pub tool_backoff_millis: Vec<u64>,
+}
+
+impl ResolvedRetryPolicy {
+    pub fn new(
+        max_tool_attempts: u32,
+        mut retryable_tool_error_codes: Vec<String>,
+        tool_backoff_millis: Vec<u64>,
+    ) -> Result<Self, RetryPolicyError> {
+        retryable_tool_error_codes.sort();
+        retryable_tool_error_codes.dedup();
+        let policy = Self {
+            max_tool_attempts,
+            retryable_tool_error_codes,
+            tool_backoff_millis,
+        };
+        policy.validate()?;
+        Ok(policy)
+    }
+
+    #[must_use]
+    pub fn no_retries() -> Self {
+        Self {
+            max_tool_attempts: 1,
+            retryable_tool_error_codes: Vec::new(),
+            tool_backoff_millis: Vec::new(),
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), RetryPolicyError> {
+        if !(1..=10).contains(&self.max_tool_attempts) {
+            return Err(RetryPolicyError::AttemptLimitInvalid);
+        }
+        if self.tool_backoff_millis.len() != self.max_tool_attempts.saturating_sub(1) as usize
+            || self.tool_backoff_millis.iter().any(|delay| *delay > 60_000)
+        {
+            return Err(RetryPolicyError::BackoffInvalid);
+        }
+        if self.retryable_tool_error_codes.iter().any(|code| {
+            code.is_empty()
+                || code.len() > 128
+                || !code
+                    .bytes()
+                    .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
+        }) || self
+            .retryable_tool_error_codes
+            .windows(2)
+            .any(|pair| pair[0] >= pair[1])
+        {
+            return Err(RetryPolicyError::ErrorCodeInvalid);
+        }
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn allows_tool_retry(&self, stable_code: &str, completed_attempt: u32) -> bool {
+        completed_attempt < self.max_tool_attempts
+            && self
+                .retryable_tool_error_codes
+                .binary_search_by(|candidate| candidate.as_str().cmp(stable_code))
+                .is_ok()
+    }
+
+    #[must_use]
+    pub fn backoff_after(&self, completed_attempt: u32) -> Option<u64> {
+        let index = completed_attempt.checked_sub(1)? as usize;
+        self.tool_backoff_millis.get(index).copied()
+    }
+}
+
+impl Default for ResolvedRetryPolicy {
+    fn default() -> Self {
+        Self::no_retries()
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Error, JsonSchema, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RetryPolicyError {
+    #[error("Tool retry attempt limit must be between one and ten")]
+    AttemptLimitInvalid,
+    #[error("Tool retry backoff count or duration is invalid")]
+    BackoffInvalid,
+    #[error("Tool retry error code must be a sorted stable uppercase code")]
+    ErrorCodeInvalid,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]

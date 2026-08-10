@@ -112,6 +112,7 @@ fn a_run_projection_rejects_snapshot_activation_hash_mismatch() {
         base_agent_policy_hash: Sha256Digest::hash_bytes(b"policy"),
         input_message_id: MessageId::parse("message-snapshot").into_valid(),
         input_content_hash: Sha256Digest::hash_bytes(b"input"),
+        retry_policy: arcwise_contracts::ResolvedRetryPolicy::no_retries(),
         continuation: None,
     };
     let snapshot_hash = snapshot.digest().into_valid();

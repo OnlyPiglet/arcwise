@@ -4,10 +4,10 @@ use serde::{Deserialize, Serialize};
 use crate::{
     ActorRef, CallRef, CheckpointRef, ClientInstanceId, CommandId, DerivationEdge, EventId,
     ExternalOperationRef, ExternalOutcomeResolution, ExternalSideEffectStatus, IdempotencyKey,
-    LineageNode, MessageId, PayloadRef, ProfileId, RequestId, RunId, RunSnapshot, RunStatus,
-    RunTermination, SerializedError, SessionId, Sha256Digest, SourceRevisionRef, ThreadId,
-    Timestamp, ToolEffectClass, ToolOutcomeQueryStatus, ToolOutcomeQuerySupport, TurnId,
-    UserActionId, WorkspaceId,
+    LineageNode, LineageNodeId, MessageId, PayloadRef, ProfileId, ProviderCheckpointRef, RequestId,
+    RunId, RunSnapshot, RunStatus, RunTermination, SerializedError, SessionId, Sha256Digest,
+    SourceRevisionRef, ThreadId, Timestamp, ToolAttemptId, ToolEffectClass, ToolOutcomeQueryStatus,
+    ToolOutcomeQuerySupport, TurnId, UserActionId, WorkspaceId,
 };
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
@@ -146,6 +146,38 @@ pub enum DomainEvent {
         idempotency_key_hash: Sha256Digest,
         outcome_query_support: ToolOutcomeQuerySupport,
     },
+    ToolAttemptStarted {
+        call_ref: CallRef,
+        attempt_id: ToolAttemptId,
+        attempt: u32,
+        snapshot_hash: Sha256Digest,
+        argument_hash: Sha256Digest,
+        effect_class: ToolEffectClass,
+        operation_ref: Option<ExternalOperationRef>,
+        idempotency_key_hash: Sha256Digest,
+    },
+    ToolAttemptCompleted {
+        call_ref: CallRef,
+        attempt_id: ToolAttemptId,
+        attempt: u32,
+        side_effect_status: ExternalSideEffectStatus,
+    },
+    ToolAttemptFailed {
+        call_ref: CallRef,
+        attempt_id: ToolAttemptId,
+        attempt: u32,
+        tool_error_code: String,
+        error: SerializedError,
+        side_effect_status: ExternalSideEffectStatus,
+        retry_scheduled: bool,
+    },
+    ToolAttemptAborted {
+        call_ref: CallRef,
+        attempt_id: ToolAttemptId,
+        attempt: u32,
+        reason_code: String,
+        side_effect_status: ExternalSideEffectStatus,
+    },
     ToolCallCompleted {
         call_ref: CallRef,
         payload_ref: PayloadRef,
@@ -241,6 +273,17 @@ pub enum DomainEvent {
         code_point_end: u64,
         previous_delta_hash: Option<Sha256Digest>,
         checkpoint_ref: CheckpointRef,
+    },
+    ModelRecoveryCheckpointVerified {
+        call_ref: CallRef,
+        message_id: MessageId,
+        checkpoint_ref: CheckpointRef,
+        provider_request_id: String,
+        provider_checkpoint_ref: ProviderCheckpointRef,
+        cumulative_content_hash: Sha256Digest,
+        content_code_point_length: u64,
+        delta_count: u64,
+        lineage_node_id: LineageNodeId,
     },
     MessageEnded {
         message_id: MessageId,

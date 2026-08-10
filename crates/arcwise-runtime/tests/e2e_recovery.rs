@@ -1,3 +1,4 @@
+use std::fs;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicUsize, Ordering},
@@ -12,9 +13,9 @@ use arcwise_contracts::{
     ExternalOutcomeDisposition, ExternalOutcomeResolution, ExternalOutcomeSourceInput,
     IdempotencyKey, LineageNodeKind, ModelDirective, ModelFailure, ModelInputRole, ModelRequest,
     ModelResponse, ModelStreamEvent, ModelUsage, OperationKind, PayloadPurpose,
-    QueryExternalOutcomeCommand, RequestId, ResolveExternalOutcomeCommand, RunId, RunStatus,
-    RunTerminationKind, SessionId, Sha256Digest, SubmitTextCommand, ThreadId, ToolDescriptor,
-    ToolEffectClass, ToolFailure, ToolOutcomeQueryFailure, ToolOutcomeQueryOutput,
+    ProviderCheckpointRef, QueryExternalOutcomeCommand, RequestId, ResolveExternalOutcomeCommand,
+    RunId, RunStatus, RunTerminationKind, SessionId, Sha256Digest, SubmitTextCommand, ThreadId,
+    ToolDescriptor, ToolEffectClass, ToolFailure, ToolOutcomeQueryFailure, ToolOutcomeQueryOutput,
     ToolOutcomeQueryRequest, ToolOutcomeQueryStatus, ToolOutcomeQuerySupport, ToolOutput,
     ToolRequest,
 };
@@ -23,6 +24,7 @@ use arcwise_runtime::{
     DiagnosticStore, Engine, EngineError, InMemoryKeyStore, ProtectedPayloadStore, SqliteLedger,
     ToolExecutor, ToolRegistry, build_projection, build_run_trace,
 };
+use serde::Serialize;
 use serde_json::json;
 
 #[test]
@@ -198,7 +200,7 @@ fn user_confirmed_recovery_creates_a_new_run_snapshot_with_a_predecessor_link() 
         payloads,
         continuation_provider.clone(),
         b"policy".to_vec(),
-        diagnostics,
+        diagnostics.clone(),
     );
     let recovered = recovery_engine.recover_incomplete_runs().into_valid();
     assert_eq!(recovered.len(), 1);
@@ -265,7 +267,7 @@ fn user_confirmed_recovery_creates_a_new_run_snapshot_with_a_predecessor_link() 
 }
 
 #[test]
-fn recovery_aborts_an_open_stream_at_its_last_durable_checkpoint() {
+fn recovery_adopts_only_a_provider_verified_stream_checkpoint() {
     let directory = tempfile::tempdir().into_valid();
     let ledger = Arc::new(SqliteLedger::open_in_memory().into_valid());
     let keys = Arc::new(InMemoryKeyStore::new());
@@ -305,19 +307,13 @@ fn recovery_aborts_an_open_stream_at_its_last_durable_checkpoint() {
         0
     );
 
-    let continuation_provider = Arc::new(ScriptedProvider::new(vec![Ok(ModelResponse {
-        provider_request_id: "provider-after-open-stream-recovery".to_owned(),
-        directive: ModelDirective::FinalText {
-            content: "fresh answer after restart".to_owned(),
-        },
-        usage: ModelUsage::default(),
-    })]));
+    let continuation_provider = Arc::new(RecordingFinalProvider::new());
     let recovery_engine = Engine::new(
         ledger.clone(),
         payloads,
         continuation_provider.clone(),
         b"policy".to_vec(),
-        diagnostics,
+        diagnostics.clone(),
     );
     let recovered = recovery_engine.recover_incomplete_runs().into_valid();
 
@@ -344,7 +340,7 @@ fn recovery_aborts_an_open_stream_at_its_last_durable_checkpoint() {
         .continue_run(&generated_continue_command(&command, run_id.clone()))
         .into_valid();
     assert_ne!(continued.run_id, run_id);
-    assert_eq!(continuation_provider.request_count(), 1);
+    assert!(continuation_provider.request().is_some());
     let after_continuation = ledger.replay(None, 500).into_valid();
     let continuation = after_continuation
         .iter()
@@ -358,7 +354,34 @@ fn recovery_aborts_an_open_stream_at_its_last_durable_checkpoint() {
         })
         .into_present();
     assert_eq!(continuation.predecessor_run_id, run_id);
-    assert_eq!(continuation.adopted_checkpoint_ref, None);
+    assert_eq!(continuation.adopted_checkpoint_ref, last_checkpoint);
+    let request = continuation_provider.request().into_present();
+    assert_eq!(request.inputs.len(), 2);
+    assert_eq!(request.inputs[0].role, ModelInputRole::User);
+    assert_eq!(request.inputs[0].content, "recover open stream");
+    assert_eq!(request.inputs[1].role, ModelInputRole::Assistant);
+    assert_eq!(request.inputs[1].content, "可恢复🙂".repeat(20));
+    assert_eq!(
+        request.inputs[1].content_hash,
+        Sha256Digest::hash_bytes(request.inputs[1].content.as_bytes())
+    );
+    assert!(after_continuation.iter().any(|event| matches!(
+        &event.event,
+        DomainEvent::ModelRecoveryCheckpointVerified {
+            checkpoint_ref,
+            provider_checkpoint_ref,
+            ..
+        } if Some(checkpoint_ref) == last_checkpoint.as_ref()
+            && provider_checkpoint_ref.as_str() == "provider-checkpoint-recovery-1"
+    )));
+    write_recovery_evidence(
+        &after_continuation,
+        &diagnostics,
+        &run_id,
+        &continued.run_id,
+        continuation.adopted_checkpoint_ref.as_ref(),
+    )
+    .into_valid();
 }
 
 #[test]
@@ -422,6 +445,15 @@ fn recovery_marks_dispatched_mutating_tool_unknown_and_rejects_late_success() {
     assert_eq!(
         recovered[0].termination.external_side_effect_status.state,
         ExternalEffectState::OutcomeUnknown
+    );
+    assert_eq!(
+        ledger
+            .replay(None, 300)
+            .into_valid()
+            .iter()
+            .filter(|event| matches!(event.event, DomainEvent::ToolAttemptAborted { .. }))
+            .count(),
+        1
     );
     let tool_diagnostics = diagnostics
         .query(&DiagnosticQuery {
@@ -1216,6 +1248,18 @@ impl ModelEventStream for RecoveryModelEventStream {
                     content: "可恢复🙂".repeat(20),
                 }))
             }
+            2 => {
+                self.step = 3;
+                let content = "可恢复🙂".repeat(20);
+                Ok(Some(ModelStreamEvent::RecoveryCheckpoint {
+                    provider_checkpoint_ref: ProviderCheckpointRef::parse(
+                        "provider-checkpoint-recovery-1",
+                    )
+                    .into_valid(),
+                    cumulative_content_hash: Sha256Digest::hash_bytes(content.as_bytes()),
+                    content_code_point_length: content.chars().count() as u64,
+                }))
+            }
             _ => {
                 self.durable
                     .send(self.run_id.clone())
@@ -1806,4 +1850,91 @@ impl<T> IntoPresent<T> for Option<T> {
             }
         }
     }
+}
+
+fn write_recovery_evidence(
+    events: &[arcwise_contracts::EventEnvelope],
+    diagnostics: &DiagnosticStore,
+    predecessor_run_id: &RunId,
+    continuation_run_id: &RunId,
+    adopted_checkpoint_ref: Option<&arcwise_contracts::CheckpointRef>,
+) -> Result<(), String> {
+    let Some(directory) = std::env::var_os("ARCWISE_E2E_EVIDENCE_DIR") else {
+        return Ok(());
+    };
+    if std::env::var("ARCWISE_E2E_SCENARIO").ok().as_deref() != Some("E2E-REC-002") {
+        return Ok(());
+    }
+    let directory = std::path::PathBuf::from(directory);
+    fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+    let predecessor_trace = build_run_trace(events, predecessor_run_id)
+        .map_err(|error| format!("could not build predecessor trace: {error}"))?;
+    let continuation_trace = build_run_trace(events, continuation_run_id)
+        .map_err(|error| format!("could not build continuation trace: {error}"))?;
+    let diagnostic_records = diagnostics
+        .query(&DiagnosticQuery::default())
+        .map_err(|error| format!("could not query recovery diagnostics: {error}"))?;
+    let predecessor_termination_count = termination_count(events, predecessor_run_id);
+    let continuation_termination_count = termination_count(events, continuation_run_id);
+    let ledger = RecoveryLedgerEvidence {
+        scenario_id: "E2E-REC-002",
+        ledger_event_count: events.len(),
+        predecessor_run_id,
+        continuation_run_id,
+        predecessor_termination_count,
+        continuation_termination_count,
+        adopted_checkpoint_ref,
+    };
+    let trace = RecoveryTraceEvidence {
+        scenario_id: "E2E-REC-002",
+        trace_event_count: predecessor_trace.events.len() + continuation_trace.events.len(),
+        predecessor: predecessor_trace,
+        continuation: continuation_trace,
+    };
+    let structured_log = RecoveryDiagnosticEvidence {
+        scenario_id: "E2E-REC-002",
+        structured_log_record_count: diagnostic_records.len(),
+        records: diagnostic_records,
+    };
+    write_json(directory.join("E2E-REC-002.json"), &ledger)?;
+    write_json(directory.join("trace-E2E-REC-002.json"), &trace)?;
+    write_json(
+        directory.join("structured-log-E2E-REC-002.json"),
+        &structured_log,
+    )?;
+    Ok(())
+}
+
+fn write_json(path: std::path::PathBuf, value: &impl Serialize) -> Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(value).map_err(|error| error.to_string())?;
+    fs::write(path, bytes).map_err(|error| error.to_string())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RecoveryLedgerEvidence<'a> {
+    scenario_id: &'static str,
+    ledger_event_count: usize,
+    predecessor_run_id: &'a RunId,
+    continuation_run_id: &'a RunId,
+    predecessor_termination_count: usize,
+    continuation_termination_count: usize,
+    adopted_checkpoint_ref: Option<&'a arcwise_contracts::CheckpointRef>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RecoveryTraceEvidence {
+    scenario_id: &'static str,
+    trace_event_count: usize,
+    predecessor: arcwise_contracts::RunTraceSummary,
+    continuation: arcwise_contracts::RunTraceSummary,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RecoveryDiagnosticEvidence {
+    scenario_id: &'static str,
+    structured_log_record_count: usize,
+    records: Vec<arcwise_contracts::OperationDiagnostic>,
 }

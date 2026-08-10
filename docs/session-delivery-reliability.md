@@ -252,9 +252,9 @@ Runtime 启动时：
 2. 从 Ledger 重建所有非终态对象；
 3. 重建 queued plan；未激活的 queued Run 保持排队或明确 blocked，不标成 active；
 4. 对 `message.started` 后没有合法 end 的 Message 追加 `message.aborted`；
-5. Runtime 根据 replay 得到的最后已知事实，对 active execution 中断的旧 Run 追加恰好一个 typed termination，不能把它改回 running，也不能把 helper/进程退出猜成用户停止、正常完成或 Tool 失败；
+5. Runtime 根据 replay 得到的最后已知事实，先关闭活动 Model/Tool attempt 和逻辑 call，再对 active execution 中断的旧 Run 追加恰好一个 typed termination，不能把它改回 running，也不能把 helper/进程退出猜成用户停止、正常完成或 Tool 失败；
 6. 仅对已经完整提交 checkpoint 的 waiting `PendingInteraction` 恢复同一个 Run，响应仍只能消费一次；
-7. Session 仅在旧 Run checkpoint 完整、Thread 水位和输入 hash 可验证且外部副作用明确为 none/known 时返回 eligible；用户明确继续后，Runtime 创建带 predecessor、checkpoint 和新 `RunSnapshot` 的 recovery continuation Run，不自动执行，也不复用旧 `run_id`；
+7. Session 仅在旧 Run checkpoint 完整、Thread 水位和输入 hash 可验证且外部副作用明确为 none/known 时返回 eligible；普通 durable delta 不是可采用 checkpoint，模型服务还必须提交稳定 checkpoint ref、累计正文 hash 和 Unicode 长度，Runtime 复核 delta chain、range 和 lineage 后才能采用；用户明确继续后，Runtime 创建带 predecessor、checkpoint 和新 `RunSnapshot` 的 recovery continuation Run，不自动执行，也不复用旧 `run_id`；
 8. 对无法从 provider receipt、operation-status contract 或用户补录的可验证结果确定的外部副作用记录 `outcome_unknown`，禁止自动重试、续跑或激活依赖它的 queued Run；缺少成功回执不等于失败，进程退出也不等于未执行；
 9. 清理未导入 staging，但保留审计记录；
 10. 在恢复完成前，会话摘要显示 `recovering`，不能显示 `running` 或 `completed`。
@@ -485,7 +485,9 @@ EXTERNAL_OPERATION_OUTCOME_UNKNOWN
 - 缺少 receipt、helper 退出或超时都不会被猜成 Tool 成功/失败/未执行，而是保持 `outcome_unknown` 直到得到可验证结果；
 - operation-status 查询严格复用 dispatch 前提交的 operation ID；成功、失败、超时和重启中断都有闭合事件，重复 command 不重复查询；
 - `Applied` 结果通过 Source 和新 continuation Snapshot 进入 Model Context，旧外部动作调用次数保持不变；
+- provider 已确认的模型 checkpoint 通过累计正文 hash、Unicode 长度、原 call/Message 和 lineage 复核后作为独立 Assistant 输入；未确认 delta 不采用；
 - Model/Tool 每个 attempt 恰有一个终态，最终成功不覆盖前序失败；
+- Tool 有限重试保持同一逻辑 call、参数 hash、operation ref 和 idempotency key；错误白名单、attempt 上限和 backoff 固定在 Snapshot，`outcome_unknown` 永远阻止 retry；
 - Ledger corruption 阻止展示伪造的正常摘要。
 - helper 断开立即停止 mutation、capture 和 playback；有界重启不会自动 resume/continue active Run，重连先 replay 再恢复操作；
 - 两个客户端并发 transfer/submit 时只有当前 generation 的命令可提交，旧 owner 草稿保留在本地且不会自动发送。

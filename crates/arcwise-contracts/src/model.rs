@@ -1,7 +1,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{CallRef, RunId, Sha256Digest, TurnId};
+use crate::{CallRef, ProviderCheckpointRef, RunId, Sha256Digest, TurnId};
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -60,9 +60,20 @@ pub struct ModelResponse {
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ModelStreamEvent {
-    Started { provider_request_id: String },
-    TextDelta { content: String },
-    Completed { response: ModelResponse },
+    Started {
+        provider_request_id: String,
+    },
+    TextDelta {
+        content: String,
+    },
+    RecoveryCheckpoint {
+        provider_checkpoint_ref: ProviderCheckpointRef,
+        cumulative_content_hash: Sha256Digest,
+        content_code_point_length: u64,
+    },
+    Completed {
+        response: ModelResponse,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]

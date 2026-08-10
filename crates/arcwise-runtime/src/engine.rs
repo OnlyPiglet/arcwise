@@ -18,11 +18,12 @@ use arcwise_contracts::{
     IdempotencyKey, LineageMapping, LineageNode, LineageNodeId, LineageNodeKind, LineageSelector,
     MessageContentType, MessageEndReason, MessageId, ModelDirective, ModelFailure, ModelInput,
     ModelInputRole, ModelRequest, ModelResponse, ModelStreamEvent, OperationKind, OperationStage,
-    PayloadPurpose, QueryExternalOutcomeCommand, RequestId, ResolveExternalOutcomeCommand, RunId,
-    RunSnapshot, RunStatus, RunTermination, RunTerminationKind, SerializedError, SessionId,
-    Sha256Digest, SourceRevisionRef, StopRunCommand, SubmitTextCommand, Timestamp, ToolEffectClass,
-    ToolOutcomeQueryRequest, ToolOutcomeQuerySupport, ToolRequest, TraceEventId, TraceId, TraceRef,
-    TurnId, UserActionId, UserActionKind,
+    PayloadPurpose, ProviderCheckpointRef, QueryExternalOutcomeCommand, RequestId,
+    ResolveExternalOutcomeCommand, ResolvedRetryPolicy, RunId, RunSnapshot, RunStatus,
+    RunTermination, RunTerminationKind, SerializedError, SessionId, Sha256Digest,
+    SourceRevisionRef, StopRunCommand, SubmitTextCommand, Timestamp, ToolAttemptId,
+    ToolEffectClass, ToolFailure, ToolOutcomeQueryRequest, ToolOutcomeQuerySupport, ToolRequest,
+    TraceEventId, TraceId, TraceRef, TurnId, UserActionId, UserActionKind,
 };
 use arcwise_providers::{CancellationToken, ModelProvider};
 use serde::Serialize;
@@ -110,6 +111,14 @@ struct PreparedTextRun {
     model_diagnostic_id: DiagnosticId,
 }
 
+struct VerifiedRecoveryCheckpoint {
+    checkpoint_ref: CheckpointRef,
+    content: String,
+    content_hash: Sha256Digest,
+    lineage_node: LineageNode,
+    lineage_edge: DerivationEdge,
+}
+
 struct ModelStreamAccumulator {
     provider_request_id: Option<String>,
     message: Option<StreamedMessageState>,
@@ -163,6 +172,7 @@ pub struct Engine<P: ModelProvider, K: KeyStore> {
     diagnostics: Arc<DiagnosticStore>,
     publication_validator: Arc<dyn PublicationValidator>,
     base_policy_hash: Sha256Digest,
+    retry_policy: ResolvedRetryPolicy,
     owner_lock: Mutex<()>,
     active_cancellations: Mutex<BTreeMap<RunId, CancellationToken>>,
     logical_clock: AtomicI64,
@@ -185,6 +195,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             diagnostics,
             publication_validator: Arc::new(StrictPublicationValidator),
             base_policy_hash: Sha256Digest::hash_bytes(&base_policy),
+            retry_policy: ResolvedRetryPolicy::no_retries(),
             owner_lock: Mutex::new(()),
             active_cancellations: Mutex::new(BTreeMap::new()),
             logical_clock: AtomicI64::new(1),
@@ -204,6 +215,17 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
     ) -> Self {
         self.publication_validator = publication_validator;
         self
+    }
+
+    pub fn with_retry_policy(
+        mut self,
+        retry_policy: ResolvedRetryPolicy,
+    ) -> Result<Self, EngineError> {
+        retry_policy
+            .validate()
+            .map_err(|error| EngineError::RetryPolicyInvalid(error.to_string()))?;
+        self.retry_policy = retry_policy;
+        Ok(self)
     }
 
     pub fn submit_text(
@@ -1146,8 +1168,28 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         let mut lineage_nodes = vec![root_node.clone()];
         let mut lineage_edges = Vec::new();
         let mut continuation_lineage_events = Vec::new();
-        let mut applied_source_nodes = Vec::new();
-        for (call_ref, resolution, source_revision_ref, source_content_hash) in &resolved_outcomes {
+        let verified_checkpoint = self.verified_recovery_checkpoint(
+            &predecessor_events,
+            &command.payload.session_id,
+            &command.payload.predecessor_run_id,
+            &root_node,
+        )?;
+        let adopted_checkpoint_ref = verified_checkpoint
+            .as_ref()
+            .map(|checkpoint| checkpoint.checkpoint_ref.clone());
+        let mut adopted_context_nodes = Vec::new();
+        if let Some(checkpoint) = verified_checkpoint {
+            model_inputs.push(ModelInput {
+                role: ModelInputRole::Assistant,
+                content: checkpoint.content,
+                content_hash: checkpoint.content_hash,
+            });
+            lineage_edges.push(checkpoint.lineage_edge);
+            lineage_nodes.push(checkpoint.lineage_node.clone());
+            adopted_context_nodes.push(checkpoint.lineage_node);
+        }
+        for (_call_ref, resolution, source_revision_ref, source_content_hash) in &resolved_outcomes
+        {
             if *resolution != ExternalOutcomeResolution::Applied {
                 continue;
             }
@@ -1202,10 +1244,10 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 content_hash: source_content_hash.clone(),
             });
             lineage_nodes.push(source_node.clone());
-            applied_source_nodes.push((call_ref.clone(), source_node));
+            adopted_context_nodes.push(source_node);
         }
 
-        let input_context_node = if applied_source_nodes.is_empty() {
+        let input_context_node = if adopted_context_nodes.is_empty() {
             root_node
         } else {
             let combined_value = serde_json::json!({
@@ -1238,9 +1280,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 Vec::new(),
                 DomainEvent::LineageNodeCreated(combined_node.clone()),
             ));
-            for parent_node in
-                std::iter::once(&root_node).chain(applied_source_nodes.iter().map(|(_, node)| node))
-            {
+            for parent_node in std::iter::once(&root_node).chain(adopted_context_nodes.iter()) {
                 let edge_event_id = EventId::generate();
                 let edge = DerivationEdge {
                     edge_id: DerivationEdgeId::generate(),
@@ -1271,7 +1311,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         let continuation = ContinuationRef {
             reason: ContinuationReason::RuntimeRecovery,
             predecessor_run_id: command.payload.predecessor_run_id.clone(),
-            adopted_checkpoint_ref: None,
+            adopted_checkpoint_ref,
             adopted_message_ids: vec![input_message_id.clone()],
             adopted_source_revision_refs: resolved_outcomes
                 .iter()
@@ -1290,6 +1330,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             base_agent_policy_hash: self.base_policy_hash.clone(),
             input_message_id,
             input_content_hash: input_content_hash.clone(),
+            retry_policy: self.retry_policy.clone(),
             continuation: Some(continuation),
         };
         let snapshot_hash = snapshot.digest().map_err(EngineError::serialization)?;
@@ -1471,6 +1512,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             base_agent_policy_hash: self.base_policy_hash.clone(),
             input_message_id: user_message_id.clone(),
             input_content_hash: input_content_hash.clone(),
+            retry_policy: self.retry_policy.clone(),
             continuation: None,
         };
         let snapshot_hash = snapshot.digest().map_err(EngineError::serialization)?;
@@ -1601,6 +1643,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             &run_id,
             &turn_id,
             &model_call_ref,
+            &input_context_node,
             &model_request,
             &cancellation,
         )?;
@@ -1732,6 +1775,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         run_id: &RunId,
         turn_id: &TurnId,
         model_call_ref: &CallRef,
+        input_context_node: &LineageNode,
         request: &ModelRequest,
         cancellation: &CancellationToken,
     ) -> Result<ModelInvocationResult, EngineError> {
@@ -1838,6 +1882,62 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                         )? {
                             return Ok(cancelled_stream_result(&accumulator));
                         }
+                    }
+                }
+                ModelStreamEvent::RecoveryCheckpoint {
+                    provider_checkpoint_ref,
+                    cumulative_content_hash,
+                    content_code_point_length,
+                } => {
+                    if accumulator.provider_request_id.is_none()
+                        || accumulator.message.is_none()
+                        || accumulator.full_content.is_empty()
+                    {
+                        return Ok(stream_failure(
+                            &accumulator,
+                            "MODEL_RECOVERY_CHECKPOINT_SEQUENCE_INVALID",
+                            "model recovery checkpoint sequence is invalid",
+                            ErrorCode::ModelProtocolFailure,
+                        ));
+                    }
+                    if !accumulator.transient_buffer.is_empty() {
+                        let remaining = accumulator.transient_buffer.len();
+                        let segment = take_prefix(&mut accumulator.transient_buffer, remaining);
+                        if !self.commit_stream_message_delta(
+                            scope,
+                            session_id,
+                            run_id,
+                            turn_id,
+                            &mut accumulator,
+                            &segment,
+                        )? {
+                            return Ok(cancelled_stream_result(&accumulator));
+                        }
+                    }
+                    if Sha256Digest::hash_bytes(accumulator.durable_content.as_bytes())
+                        != cumulative_content_hash
+                        || accumulator.durable_content.chars().count() as u64
+                            != content_code_point_length
+                    {
+                        return Ok(stream_failure(
+                            &accumulator,
+                            "MODEL_RECOVERY_CHECKPOINT_CONTENT_MISMATCH",
+                            "model recovery checkpoint does not match durable stream content",
+                            ErrorCode::ModelProtocolFailure,
+                        ));
+                    }
+                    if !self.commit_stream_recovery_checkpoint(
+                        scope,
+                        run_id,
+                        turn_id,
+                        model_call_ref,
+                        input_context_node,
+                        &accumulator,
+                        provider_checkpoint_ref,
+                        cumulative_content_hash,
+                        content_code_point_length,
+                    )? {
+                        return Ok(cancelled_stream_result(&accumulator));
                     }
                 }
                 ModelStreamEvent::Completed { response } => {
@@ -2009,6 +2109,120 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         message.delta_count += 1;
         message.last_delta_hash = Some(payload.content_hash);
         message.last_checkpoint_ref = Some(checkpoint_ref);
+        Ok(true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn commit_stream_recovery_checkpoint(
+        &self,
+        scope: &EventScope,
+        run_id: &RunId,
+        turn_id: &TurnId,
+        model_call_ref: &CallRef,
+        input_context_node: &LineageNode,
+        accumulator: &ModelStreamAccumulator,
+        provider_checkpoint_ref: ProviderCheckpointRef,
+        cumulative_content_hash: Sha256Digest,
+        content_code_point_length: u64,
+    ) -> Result<bool, EngineError> {
+        let _owner = self
+            .owner_lock
+            .lock()
+            .map_err(|_| EngineError::OwnerStateCorrupt)?;
+        if self.run_termination(run_id)?.is_some() || self.stop_request(run_id)?.is_some() {
+            return Ok(false);
+        }
+        let provider_request_id = accumulator
+            .provider_request_id
+            .clone()
+            .ok_or(EngineError::StreamRecoveryCheckpointStateInvalid)?;
+        let message = accumulator
+            .message
+            .as_ref()
+            .ok_or(EngineError::StreamRecoveryCheckpointStateInvalid)?;
+        let checkpoint_ref = message
+            .last_checkpoint_ref
+            .clone()
+            .ok_or(EngineError::StreamRecoveryCheckpointStateInvalid)?;
+        if message.delta_count == 0 || content_code_point_length == 0 {
+            return Err(EngineError::StreamRecoveryCheckpointStateInvalid);
+        }
+
+        let checkpoint_event_id = EventId::generate();
+        let node_event_id = EventId::generate();
+        let edge_event_id = EventId::generate();
+        let trace_event_id = TraceEventId::generate();
+        let lineage_node = LineageNode {
+            node_id: LineageNodeId::generate(),
+            kind: LineageNodeKind::ModelGeneration,
+            subject_ref: TraceRef::parse(checkpoint_ref.as_str())
+                .map_err(EngineError::identifier)?,
+            content_hash: cumulative_content_hash.clone(),
+            content_code_point_length: Some(content_code_point_length),
+            schema_ref: None,
+            producer_trace_event_id: Some(trace_event_id.clone()),
+            created_by_event_id: node_event_id.clone(),
+            created_at: self.now(),
+        };
+        let lineage_edge = DerivationEdge {
+            edge_id: DerivationEdgeId::generate(),
+            child_node_id: lineage_node.node_id.clone(),
+            parent_node_id: input_context_node.node_id.clone(),
+            relation: DerivationRelation::DerivedFrom,
+            mappings: vec![LineageMapping {
+                child_selector: LineageSelector::Whole,
+                parent_selector: LineageSelector::Whole,
+            }],
+            producer_trace_event_id: trace_event_id,
+            created_by_event_id: edge_event_id.clone(),
+        };
+        let events = vec![
+            self.proposal_with_id(
+                checkpoint_event_id,
+                scope,
+                run_id,
+                turn_id,
+                Vec::new(),
+                DomainEvent::ModelRecoveryCheckpointVerified {
+                    call_ref: model_call_ref.clone(),
+                    message_id: message.message_id.clone(),
+                    checkpoint_ref,
+                    provider_request_id,
+                    provider_checkpoint_ref,
+                    cumulative_content_hash,
+                    content_code_point_length,
+                    delta_count: message.delta_count,
+                    lineage_node_id: lineage_node.node_id.clone(),
+                },
+            ),
+            self.proposal_with_id(
+                node_event_id,
+                scope,
+                run_id,
+                turn_id,
+                Vec::new(),
+                DomainEvent::LineageNodeCreated(lineage_node),
+            ),
+            self.proposal_with_id(
+                edge_event_id,
+                scope,
+                run_id,
+                turn_id,
+                Vec::new(),
+                DomainEvent::DerivationEdgeCreated(lineage_edge),
+            ),
+        ];
+        let command = self.worker_command(
+            scope,
+            run_id,
+            &format!("model_recovery_checkpoint_{}", message.delta_count),
+        );
+        self.ledger.commit_command(
+            "worker.model_recovery_checkpoint",
+            RUNTIME_PRINCIPAL,
+            &command,
+            events,
+        )?;
         Ok(true)
     }
 
@@ -2193,10 +2407,44 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 .find_map(|event| event.turn_id.clone())
                 .ok_or(EngineError::CommittedRunMissing)?;
             let active_calls = Self::active_calls(&run_events);
+            let active_tool_attempts = Self::active_tool_attempts(&run_events)?;
             let affected_call_refs: Vec<_> = active_calls.keys().cloned().collect();
             let side_effect_status = self.run_external_effect_status(&run_events);
             let active_message = Self::active_streamed_message(&run_events)?;
             let mut proposals = Vec::new();
+            for (
+                call_ref,
+                (attempt_id, attempt, effect_class, operation_ref, idempotency_key_hash),
+            ) in active_tool_attempts
+            {
+                let attempt_status = match effect_class {
+                    ToolEffectClass::ReadOnly => self.side_effect_status_with_operation(
+                        ExternalEffectState::NotApplicable,
+                        Some(idempotency_key_hash),
+                        operation_ref,
+                    ),
+                    ToolEffectClass::LocalMutation
+                    | ToolEffectClass::IdempotentExternalMutation
+                    | ToolEffectClass::NonIdempotentExternalMutation => self
+                        .side_effect_status_with_operation(
+                            ExternalEffectState::OutcomeUnknown,
+                            Some(idempotency_key_hash),
+                            operation_ref,
+                        ),
+                };
+                proposals.push(self.proposal(
+                    &scope,
+                    &run_id,
+                    &turn_id,
+                    DomainEvent::ToolAttemptAborted {
+                        call_ref,
+                        attempt_id,
+                        attempt,
+                        reason_code: "RUNTIME_RESTART".to_owned(),
+                        side_effect_status: attempt_status,
+                    },
+                ));
+            }
             for (call_ref, call_kind) in active_calls {
                 let event = match call_kind {
                     ActiveCallKind::Model => DomainEvent::ModelCallAborted {
@@ -2524,6 +2772,9 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             producer_trace_event_id: intent_trace_id,
             created_by_event_id: intent_edge_event_id.clone(),
         };
+        let snapshot_hash = self.run_snapshot_hash(run_id)?;
+        let mut attempt = 1_u32;
+        let mut attempt_id = ToolAttemptId::generate();
         let started_events = vec![
             self.proposal(
                 scope,
@@ -2572,8 +2823,23 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                     outcome_query_support: descriptor.outcome_query_support,
                 },
             ),
+            self.proposal(
+                scope,
+                run_id,
+                turn_id,
+                DomainEvent::ToolAttemptStarted {
+                    call_ref: tool_call_ref.clone(),
+                    attempt_id: attempt_id.clone(),
+                    attempt,
+                    snapshot_hash: snapshot_hash.clone(),
+                    argument_hash: argument_hash.clone(),
+                    effect_class: descriptor.effect_class,
+                    operation_ref: operation_ref.clone(),
+                    idempotency_key_hash: idempotency_key_hash.clone(),
+                },
+            ),
         ];
-        let tool_diagnostic_id = self.diagnostics.start(NewOperationDiagnostic {
+        let mut tool_diagnostic_id = self.diagnostics.start(NewOperationDiagnostic {
             context: child_diagnostic_context(
                 diagnostic_context,
                 &tool_call_ref,
@@ -2595,102 +2861,253 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             started_events,
         )?;
         self.finish_tool_validation_from_ledger(&validation_diagnostic_id, run_id, &tool_call_ref)?;
+        let retry_policy = self.run_retry_policy(run_id)?;
         let tool_cancellation = CancellationToken::new();
         self.register_cancellation(run_id, tool_cancellation.clone())?;
         drop(_owner);
 
-        let tool_request = ToolRequest {
-            call_ref: tool_call_ref.clone(),
-            run_id: run_id.clone(),
-            turn_id: turn_id.clone(),
-            snapshot_hash: self.run_snapshot_hash(run_id)?,
-            tool_name: descriptor.name.clone(),
-            arguments: intent_value["arguments"].clone(),
-            argument_hash,
-            idempotency_key_hash: idempotency_key_hash.clone(),
-            operation_ref: operation_ref.clone(),
+        let tool_output = loop {
+            let tool_request = ToolRequest {
+                call_ref: tool_call_ref.clone(),
+                attempt_id: attempt_id.clone(),
+                attempt,
+                run_id: run_id.clone(),
+                turn_id: turn_id.clone(),
+                snapshot_hash: snapshot_hash.clone(),
+                tool_name: descriptor.name.clone(),
+                arguments: intent_value["arguments"].clone(),
+                argument_hash: argument_hash.clone(),
+                idempotency_key_hash: idempotency_key_hash.clone(),
+                operation_ref: operation_ref.clone(),
+            };
+            let tool_result = self.tools.execute(&tool_request, &tool_cancellation);
+            let owner = self
+                .owner_lock
+                .lock()
+                .map_err(|_| EngineError::OwnerStateCorrupt)?;
+            if self.run_termination(run_id)?.is_some() {
+                self.remove_cancellation(run_id)?;
+                self.finish_tool_diagnostic_from_ledger(
+                    &tool_diagnostic_id,
+                    run_id,
+                    &tool_call_ref,
+                )?;
+                return Ok(());
+            }
+            if let Some(stop_request) = self.stop_request(run_id)? {
+                self.remove_cancellation(run_id)?;
+                self.commit_tool_cancelled(
+                    scope,
+                    session_id,
+                    run_id,
+                    turn_id,
+                    &tool_call_ref,
+                    &attempt_id,
+                    attempt,
+                    descriptor.effect_class,
+                    idempotency_key_hash,
+                    operation_ref,
+                    tool_result,
+                    &stop_request,
+                )?;
+                self.finish_tool_diagnostic_from_ledger(
+                    &tool_diagnostic_id,
+                    run_id,
+                    &tool_call_ref,
+                )?;
+                return Ok(());
+            }
+            match tool_result {
+                Ok(output) => {
+                    self.remove_cancellation(run_id)?;
+                    break output;
+                }
+                Err(ToolDispatchError::Execution(failure)) => {
+                    let mut side_effect_status = self.side_effect_status_with_operation(
+                        failure.external_effect_state,
+                        Some(idempotency_key_hash.clone()),
+                        operation_ref.clone(),
+                    );
+                    side_effect_status.reason_code = Some(failure.stable_code.clone());
+                    let retry_scheduled = tool_retry_is_safe(
+                        &retry_policy,
+                        descriptor.effect_class,
+                        &failure,
+                        attempt,
+                    );
+                    let attempt_failure = self.tool_attempt_failed_proposal(
+                        scope,
+                        run_id,
+                        turn_id,
+                        &tool_call_ref,
+                        &attempt_id,
+                        attempt,
+                        ErrorCode::ToolExecutionFailed,
+                        &failure.stable_code,
+                        &failure.safe_summary,
+                        side_effect_status.clone(),
+                        retry_scheduled,
+                    );
+                    if !retry_scheduled {
+                        self.remove_cancellation(run_id)?;
+                        self.commit_tool_failure(
+                            scope,
+                            run_id,
+                            turn_id,
+                            first_model_call_ref,
+                            &tool_call_ref,
+                            ErrorCode::ToolExecutionFailed,
+                            &failure.stable_code,
+                            &failure.safe_summary,
+                            side_effect_status,
+                            vec![attempt_failure],
+                        )?;
+                        self.finish_tool_diagnostic_from_ledger(
+                            &tool_diagnostic_id,
+                            run_id,
+                            &tool_call_ref,
+                        )?;
+                        return Ok(());
+                    }
+                    let command = self.worker_command(
+                        scope,
+                        run_id,
+                        &format!("tool_attempt_{attempt}_failed_retrying"),
+                    );
+                    let receipt = self.ledger.commit_command(
+                        "worker.tool_attempt_failed",
+                        RUNTIME_PRINCIPAL,
+                        &command,
+                        vec![attempt_failure],
+                    )?;
+                    self.finish_retryable_tool_attempt_diagnostic(
+                        &tool_diagnostic_id,
+                        &receipt,
+                        &failure.safe_summary,
+                        side_effect_status.clone(),
+                    )?;
+                    let backoff_millis = retry_policy.backoff_after(attempt).ok_or_else(|| {
+                        EngineError::RetryPolicyInvalid(
+                            "retry backoff is missing for the scheduled attempt".to_owned(),
+                        )
+                    })?;
+                    drop(owner);
+                    wait_for_retry_backoff(backoff_millis, &tool_cancellation);
+                    let next_owner = self
+                        .owner_lock
+                        .lock()
+                        .map_err(|_| EngineError::OwnerStateCorrupt)?;
+                    if let Some(stop_request) = self.stop_request(run_id)? {
+                        self.remove_cancellation(run_id)?;
+                        self.commit_tool_retry_wait_cancelled(
+                            scope,
+                            run_id,
+                            turn_id,
+                            &tool_call_ref,
+                            side_effect_status,
+                            &stop_request,
+                        )?;
+                        return Ok(());
+                    }
+                    if tool_cancellation.is_cancelled() {
+                        return Err(EngineError::ControlStateCorrupt);
+                    }
+                    attempt = attempt.checked_add(1).ok_or_else(|| {
+                        EngineError::RetryPolicyInvalid("Tool retry attempt overflowed".to_owned())
+                    })?;
+                    attempt_id = ToolAttemptId::generate();
+                    tool_diagnostic_id = self.diagnostics.start(NewOperationDiagnostic {
+                        context: child_diagnostic_context(
+                            diagnostic_context,
+                            &tool_call_ref,
+                            parent_diagnostic_id,
+                        ),
+                        parent_diagnostic_id: Some(parent_diagnostic_id.clone()),
+                        operation_kind: OperationKind::ToolExecution,
+                        stage: OperationStage::ExternalCall,
+                        resource_refs: vec![tool_call_ref.to_string(), attempt_id.to_string()],
+                        started_at: self.now(),
+                        attempt,
+                        payload: None,
+                    })?;
+                    let started = self.proposal(
+                        scope,
+                        run_id,
+                        turn_id,
+                        DomainEvent::ToolAttemptStarted {
+                            call_ref: tool_call_ref.clone(),
+                            attempt_id: attempt_id.clone(),
+                            attempt,
+                            snapshot_hash: snapshot_hash.clone(),
+                            argument_hash: argument_hash.clone(),
+                            effect_class: descriptor.effect_class,
+                            operation_ref: operation_ref.clone(),
+                            idempotency_key_hash: idempotency_key_hash.clone(),
+                        },
+                    );
+                    let command = self.worker_command(
+                        scope,
+                        run_id,
+                        &format!("tool_attempt_{attempt}_started"),
+                    );
+                    self.ledger.commit_command(
+                        "worker.tool_attempt_started",
+                        RUNTIME_PRINCIPAL,
+                        &command,
+                        vec![started],
+                    )?;
+                    drop(next_owner);
+                }
+                Err(
+                    ToolDispatchError::UnknownTool(_)
+                    | ToolDispatchError::ArgumentsInvalid
+                    | ToolDispatchError::ArgumentHashMismatch,
+                ) => {
+                    self.remove_cancellation(run_id)?;
+                    let mut side_effect_status = self.side_effect_status_with_operation(
+                        ExternalEffectState::OutcomeUnknown,
+                        Some(idempotency_key_hash.clone()),
+                        operation_ref.clone(),
+                    );
+                    side_effect_status.reason_code = Some("TOOL_VALIDATION_CHANGED".to_owned());
+                    let attempt_failure = self.tool_attempt_failed_proposal(
+                        scope,
+                        run_id,
+                        turn_id,
+                        &tool_call_ref,
+                        &attempt_id,
+                        attempt,
+                        ErrorCode::InternalInvariantViolation,
+                        "TOOL_VALIDATION_CHANGED",
+                        "tool validation changed after dispatch was committed",
+                        side_effect_status.clone(),
+                        false,
+                    );
+                    self.commit_tool_failure(
+                        scope,
+                        run_id,
+                        turn_id,
+                        first_model_call_ref,
+                        &tool_call_ref,
+                        ErrorCode::InternalInvariantViolation,
+                        "TOOL_VALIDATION_CHANGED",
+                        "tool validation changed after dispatch was committed",
+                        side_effect_status,
+                        vec![attempt_failure],
+                    )?;
+                    self.finish_tool_diagnostic_from_ledger(
+                        &tool_diagnostic_id,
+                        run_id,
+                        &tool_call_ref,
+                    )?;
+                    return Ok(());
+                }
+            }
         };
-        let tool_result = self.tools.execute(&tool_request, &tool_cancellation);
-        let _owner = self
+        let owner = self
             .owner_lock
             .lock()
             .map_err(|_| EngineError::OwnerStateCorrupt)?;
-        self.remove_cancellation(run_id)?;
-        if self.run_termination(run_id)?.is_some() {
-            self.finish_tool_diagnostic_from_ledger(&tool_diagnostic_id, run_id, &tool_call_ref)?;
-            return Ok(());
-        }
-        if let Some(stop_request) = self.stop_request(run_id)? {
-            self.commit_tool_cancelled(
-                scope,
-                session_id,
-                run_id,
-                turn_id,
-                &tool_call_ref,
-                descriptor.effect_class,
-                idempotency_key_hash,
-                operation_ref,
-                tool_result,
-                &stop_request,
-            )?;
-            self.finish_tool_diagnostic_from_ledger(&tool_diagnostic_id, run_id, &tool_call_ref)?;
-            return Ok(());
-        }
-        let tool_output = match tool_result {
-            Ok(output) => output,
-            Err(ToolDispatchError::Execution(failure)) => {
-                self.commit_tool_failure(
-                    scope,
-                    run_id,
-                    turn_id,
-                    first_model_call_ref,
-                    &tool_call_ref,
-                    ErrorCode::ToolExecutionFailed,
-                    &failure.stable_code,
-                    &failure.safe_summary,
-                    self.side_effect_status_with_operation(
-                        failure.external_effect_state,
-                        Some(idempotency_key_hash),
-                        operation_ref,
-                    ),
-                    Vec::new(),
-                )?;
-                self.finish_tool_diagnostic_from_ledger(
-                    &tool_diagnostic_id,
-                    run_id,
-                    &tool_call_ref,
-                )?;
-                return Ok(());
-            }
-            Err(
-                ToolDispatchError::UnknownTool(_)
-                | ToolDispatchError::ArgumentsInvalid
-                | ToolDispatchError::ArgumentHashMismatch,
-            ) => {
-                self.commit_tool_failure(
-                    scope,
-                    run_id,
-                    turn_id,
-                    first_model_call_ref,
-                    &tool_call_ref,
-                    ErrorCode::InternalInvariantViolation,
-                    "TOOL_VALIDATION_CHANGED",
-                    "tool validation changed after dispatch was committed",
-                    self.side_effect_status_with_operation(
-                        ExternalEffectState::OutcomeUnknown,
-                        Some(idempotency_key_hash),
-                        operation_ref,
-                    ),
-                    Vec::new(),
-                )?;
-                self.finish_tool_diagnostic_from_ledger(
-                    &tool_diagnostic_id,
-                    run_id,
-                    &tool_call_ref,
-                )?;
-                return Ok(());
-            }
-        };
 
         let output_text =
             serde_json::to_string(&tool_output.content).map_err(EngineError::serialization)?;
@@ -2739,6 +3156,17 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             operation_ref,
         );
         let completed_events = vec![
+            self.proposal(
+                scope,
+                run_id,
+                turn_id,
+                DomainEvent::ToolAttemptCompleted {
+                    call_ref: tool_call_ref.clone(),
+                    attempt_id,
+                    attempt,
+                    side_effect_status: side_effect_status.clone(),
+                },
+            ),
             self.proposal_with_id(
                 EventId::generate(),
                 scope,
@@ -2809,7 +3237,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         self.finish_tool_diagnostic_from_ledger(&tool_diagnostic_id, run_id, &tool_call_ref)?;
         let model_cancellation = CancellationToken::new();
         self.register_cancellation(run_id, model_cancellation.clone())?;
-        drop(_owner);
+        drop(owner);
 
         let second_request = ModelRequest {
             call_ref: second_model_call_ref.clone(),
@@ -2832,6 +3260,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             run_id,
             turn_id,
             &second_model_call_ref,
+            &observation_node,
             &second_request,
             &model_cancellation,
         )?;
@@ -2959,6 +3388,8 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         run_id: &RunId,
         turn_id: &TurnId,
         tool_call_ref: &CallRef,
+        attempt_id: &ToolAttemptId,
+        attempt: u32,
         effect_class: ToolEffectClass,
         idempotency_key_hash: Sha256Digest,
         operation_ref: Option<ExternalOperationRef>,
@@ -2966,7 +3397,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         stop_request: &StopRequestState,
     ) -> Result<(), EngineError> {
         let terminal_event_id = EventId::generate();
-        let (terminal_event, payload_refs, side_effect_status) = match tool_result {
+        let (terminal_event, attempt_event, payload_refs, side_effect_status) = match tool_result {
             Ok(output) => {
                 let output_text =
                     serde_json::to_string(&output.content).map_err(EngineError::serialization)?;
@@ -2995,6 +3426,12 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                         output_hash: output_payload.content_hash,
                         side_effect_status: status.clone(),
                     },
+                    DomainEvent::ToolAttemptCompleted {
+                        call_ref: tool_call_ref.clone(),
+                        attempt_id: attempt_id.clone(),
+                        attempt,
+                        side_effect_status: status.clone(),
+                    },
                     vec![output_payload.payload_ref],
                     status,
                 )
@@ -3010,6 +3447,13 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                     DomainEvent::ToolCallAborted {
                         call_ref: tool_call_ref.clone(),
                         tool_error_code: failure.stable_code,
+                        side_effect_status: status.clone(),
+                    },
+                    DomainEvent::ToolAttemptAborted {
+                        call_ref: tool_call_ref.clone(),
+                        attempt_id: attempt_id.clone(),
+                        attempt,
+                        reason_code: "USER_REQUESTED_STOP".to_owned(),
                         side_effect_status: status.clone(),
                     },
                     Vec::new(),
@@ -3034,6 +3478,13 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                         tool_error_code: stable_code.to_owned(),
                         side_effect_status: status.clone(),
                     },
+                    DomainEvent::ToolAttemptAborted {
+                        call_ref: tool_call_ref.clone(),
+                        attempt_id: attempt_id.clone(),
+                        attempt,
+                        reason_code: "USER_REQUESTED_STOP".to_owned(),
+                        side_effect_status: status.clone(),
+                    },
                     Vec::new(),
                     status,
                 )
@@ -3055,6 +3506,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             external_side_effect_status: side_effect_status,
         };
         let events = vec![
+            self.proposal(scope, run_id, turn_id, attempt_event),
             self.proposal_with_id(
                 terminal_event_id,
                 scope,
@@ -3075,6 +3527,135 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             "worker.tool_cancelled",
             RUNTIME_PRINCIPAL,
             &worker_command,
+            events,
+        )?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn tool_attempt_failed_proposal(
+        &self,
+        scope: &EventScope,
+        run_id: &RunId,
+        turn_id: &TurnId,
+        tool_call_ref: &CallRef,
+        attempt_id: &ToolAttemptId,
+        attempt: u32,
+        code: ErrorCode,
+        stable_code: &str,
+        safe_summary: &str,
+        side_effect_status: ExternalSideEffectStatus,
+        retry_scheduled: bool,
+    ) -> EventProposal {
+        self.proposal(
+            scope,
+            run_id,
+            turn_id,
+            DomainEvent::ToolAttemptFailed {
+                call_ref: tool_call_ref.clone(),
+                attempt_id: attempt_id.clone(),
+                attempt,
+                tool_error_code: stable_code.to_owned(),
+                error: SerializedError {
+                    code,
+                    safe_summary: safe_summary.to_owned(),
+                    context: DiagnosticContext {
+                        thread_id: match scope {
+                            EventScope::Thread(id) => Some(id.clone()),
+                            EventScope::Profile(_)
+                            | EventScope::Workspace(_)
+                            | EventScope::Session(_) => None,
+                        },
+                        run_id: Some(run_id.clone()),
+                        turn_id: Some(turn_id.clone()),
+                        call_ref: Some(tool_call_ref.clone()),
+                        resource_refs: vec![attempt_id.to_string()],
+                        ..DiagnosticContext::default()
+                    },
+                },
+                side_effect_status,
+                retry_scheduled,
+            },
+        )
+    }
+
+    fn finish_retryable_tool_attempt_diagnostic(
+        &self,
+        diagnostic_id: &DiagnosticId,
+        receipt: &CommitReceipt,
+        safe_summary: &str,
+        side_effect_status: ExternalSideEffectStatus,
+    ) -> Result<(), EngineError> {
+        let started_at = self.diagnostic_started_at(diagnostic_id)?;
+        self.diagnostics.finish(
+            diagnostic_id,
+            TerminalDiagnostic {
+                status: DiagnosticStatus::Failed,
+                ended_at: self.now().max(started_at),
+                ledger_event_refs: receipt.event_ids.clone(),
+                outcome: DiagnosticOutcome::default(),
+                failure: Some(DiagnosticFailure {
+                    error_code: ErrorCode::ToolExecutionFailed,
+                    failure_class: FailureClass::Tool,
+                    safe_summary: safe_summary.to_owned(),
+                    cause_diagnostic_id: None,
+                    provider_error_ref: None,
+                    external_side_effect_status: side_effect_status,
+                }),
+            },
+        )?;
+        Ok(())
+    }
+
+    fn commit_tool_retry_wait_cancelled(
+        &self,
+        scope: &EventScope,
+        run_id: &RunId,
+        turn_id: &TurnId,
+        tool_call_ref: &CallRef,
+        mut side_effect_status: ExternalSideEffectStatus,
+        stop_request: &StopRequestState,
+    ) -> Result<(), EngineError> {
+        side_effect_status.reason_code = Some("USER_STOP_DURING_RETRY_BACKOFF".to_owned());
+        let terminal_event_id = EventId::generate();
+        let termination = RunTermination {
+            kind: RunTerminationKind::UserRequestedStop,
+            terminal_status: RunStatus::Cancelled,
+            initiator: local_user_actor(),
+            requested_at: Some(stop_request.requested_at),
+            effective_at: self.now(),
+            last_committed_event_id: terminal_event_id.clone(),
+            last_checkpoint_ref: None,
+            error_ref: None,
+            affected_call_refs: stop_request.affected_call_refs.clone(),
+            partial_artifact_refs: Vec::new(),
+            external_side_effect_status: side_effect_status.clone(),
+        };
+        let events = vec![
+            self.proposal_with_id(
+                terminal_event_id,
+                scope,
+                run_id,
+                turn_id,
+                Vec::new(),
+                DomainEvent::ToolCallAborted {
+                    call_ref: tool_call_ref.clone(),
+                    tool_error_code: "USER_STOP_DURING_RETRY_BACKOFF".to_owned(),
+                    side_effect_status,
+                },
+            ),
+            self.proposal(
+                scope,
+                run_id,
+                turn_id,
+                DomainEvent::RunTerminated(termination),
+            ),
+        ];
+        let command = self.worker_command(scope, run_id, "USER_STOP_DURING_RETRY_BACKOFF");
+        self.ledger.commit_command(
+            "worker.tool_retry_wait_cancelled",
+            RUNTIME_PRINCIPAL,
+            &command,
             events,
         )?;
         Ok(())
@@ -4153,6 +4734,245 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         Ok(computed_hash)
     }
 
+    fn run_retry_policy(&self, run_id: &RunId) -> Result<ResolvedRetryPolicy, EngineError> {
+        let events = self.run_events(run_id)?;
+        let policy = events.iter().find_map(|event| match &event.event {
+            DomainEvent::RunSnapshotResolved { snapshot, .. } => {
+                Some(snapshot.retry_policy.clone())
+            }
+            _ => None,
+        });
+        let policy = policy.ok_or_else(|| EngineError::RunSnapshotMissing(run_id.clone()))?;
+        policy
+            .validate()
+            .map_err(|error| EngineError::RetryPolicyInvalid(error.to_string()))?;
+        Ok(policy)
+    }
+
+    fn verified_recovery_checkpoint(
+        &self,
+        events: &[EventEnvelope],
+        session_id: &SessionId,
+        predecessor_run_id: &RunId,
+        root_node: &LineageNode,
+    ) -> Result<Option<VerifiedRecoveryCheckpoint>, EngineError> {
+        let Some((
+            call_ref,
+            message_id,
+            checkpoint_ref,
+            provider_request_id,
+            cumulative_content_hash,
+            content_code_point_length,
+            delta_count,
+            lineage_node_id,
+        )) = events.iter().rev().find_map(|event| match &event.event {
+            DomainEvent::ModelRecoveryCheckpointVerified {
+                call_ref,
+                message_id,
+                checkpoint_ref,
+                provider_request_id,
+                cumulative_content_hash,
+                content_code_point_length,
+                delta_count,
+                lineage_node_id,
+                ..
+            } => Some((
+                call_ref,
+                message_id,
+                checkpoint_ref,
+                provider_request_id,
+                cumulative_content_hash,
+                *content_code_point_length,
+                *delta_count,
+                lineage_node_id,
+            )),
+            _ => None,
+        })
+        else {
+            return Ok(None);
+        };
+        if provider_request_id.is_empty() || content_code_point_length == 0 || delta_count == 0 {
+            return Err(EngineError::ContinuationCheckpointInvalid(
+                predecessor_run_id.clone(),
+            ));
+        }
+        let started = events.iter().find_map(|event| match &event.event {
+            DomainEvent::MessageStarted {
+                message_id: started_message_id,
+                model_call_ref,
+                stream_generation,
+                ..
+            } if started_message_id == message_id && model_call_ref == call_ref => {
+                Some(*stream_generation)
+            }
+            _ => None,
+        });
+        let Some(stream_generation) = started else {
+            return Err(EngineError::ContinuationCheckpointInvalid(
+                predecessor_run_id.clone(),
+            ));
+        };
+        let aborted = events.iter().find_map(|event| match &event.event {
+            DomainEvent::MessageAborted {
+                message_id: aborted_message_id,
+                stream_generation: aborted_generation,
+                delta_count: aborted_delta_count,
+                ..
+            } if aborted_message_id == message_id && *aborted_generation == stream_generation => {
+                Some(*aborted_delta_count)
+            }
+            _ => None,
+        });
+        if aborted.is_none_or(|aborted_delta_count| aborted_delta_count < delta_count)
+            || !events.iter().any(|event| {
+                matches!(
+                    &event.event,
+                    DomainEvent::ModelCallAborted {
+                        call_ref: aborted_call_ref,
+                        provider_request_id: aborted_provider_request_id,
+                        ..
+                    } if aborted_call_ref == call_ref
+                        && aborted_provider_request_id
+                            .as_ref()
+                            .is_none_or(|value| value == provider_request_id)
+                )
+            })
+        {
+            return Err(EngineError::ContinuationCheckpointInvalid(
+                predecessor_run_id.clone(),
+            ));
+        }
+
+        let mut content = String::new();
+        let mut expected_delta_index = 0_u64;
+        let mut previous_delta_hash = None;
+        let mut found = false;
+        for event in events {
+            let DomainEvent::MessageDelta {
+                message_id: delta_message_id,
+                stream_generation: delta_generation,
+                delta_index,
+                payload_ref,
+                delta_content_hash,
+                cumulative_content_hash: delta_cumulative_hash,
+                code_point_start,
+                code_point_end,
+                previous_delta_hash: recorded_previous_hash,
+                checkpoint_ref: delta_checkpoint_ref,
+            } = &event.event
+            else {
+                continue;
+            };
+            if delta_message_id != message_id || *delta_generation != stream_generation {
+                continue;
+            }
+            if *delta_index != expected_delta_index
+                || recorded_previous_hash != &previous_delta_hash
+                || *code_point_start != content.chars().count() as u64
+            {
+                return Err(EngineError::ContinuationCheckpointInvalid(
+                    predecessor_run_id.clone(),
+                ));
+            }
+            let delta_bytes =
+                self.payloads
+                    .open(payload_ref, session_id, PayloadPurpose::Message)?;
+            let delta_text = String::from_utf8(delta_bytes).map_err(|_| {
+                EngineError::ContinuationCheckpointInvalidUtf8(predecessor_run_id.clone())
+            })?;
+            if Sha256Digest::hash_bytes(delta_text.as_bytes()) != *delta_content_hash {
+                return Err(EngineError::ContinuationCheckpointHashMismatch(
+                    predecessor_run_id.clone(),
+                ));
+            }
+            content.push_str(&delta_text);
+            if *code_point_end != content.chars().count() as u64
+                || Sha256Digest::hash_bytes(content.as_bytes()) != *delta_cumulative_hash
+            {
+                return Err(EngineError::ContinuationCheckpointHashMismatch(
+                    predecessor_run_id.clone(),
+                ));
+            }
+            expected_delta_index += 1;
+            previous_delta_hash = Some(delta_content_hash.clone());
+            if delta_checkpoint_ref == checkpoint_ref {
+                found = true;
+                break;
+            }
+        }
+        if !found
+            || expected_delta_index != delta_count
+            || Sha256Digest::hash_bytes(content.as_bytes()) != *cumulative_content_hash
+            || content.chars().count() as u64 != content_code_point_length
+        {
+            return Err(EngineError::ContinuationCheckpointHashMismatch(
+                predecessor_run_id.clone(),
+            ));
+        }
+
+        let checkpoint_subject =
+            TraceRef::parse(checkpoint_ref.as_str()).map_err(EngineError::identifier)?;
+        let lineage_nodes = events
+            .iter()
+            .filter_map(|event| match &event.event {
+                DomainEvent::LineageNodeCreated(node) if &node.node_id == lineage_node_id => {
+                    Some(node.clone())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        if lineage_nodes.len() != 1 {
+            return Err(EngineError::ContinuationCheckpointLineageMissing(
+                predecessor_run_id.clone(),
+            ));
+        }
+        let lineage_node = lineage_nodes[0].clone();
+        if lineage_node.kind != LineageNodeKind::ModelGeneration
+            || lineage_node.subject_ref != checkpoint_subject
+            || lineage_node.content_hash != *cumulative_content_hash
+            || lineage_node.content_code_point_length != Some(content_code_point_length)
+        {
+            return Err(EngineError::ContinuationCheckpointLineageMissing(
+                predecessor_run_id.clone(),
+            ));
+        }
+        let lineage_edges = events
+            .iter()
+            .filter_map(|event| match &event.event {
+                DomainEvent::DerivationEdgeCreated(edge)
+                    if edge.child_node_id == lineage_node.node_id =>
+                {
+                    Some(edge.clone())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        if lineage_edges.len() != 1
+            || lineage_edges[0].parent_node_id != root_node.node_id
+            || lineage_edges[0].relation != DerivationRelation::DerivedFrom
+            || lineage_edges[0].mappings.len() != 1
+            || !matches!(
+                lineage_edges[0].mappings[0].child_selector,
+                LineageSelector::Whole
+            )
+            || !matches!(
+                lineage_edges[0].mappings[0].parent_selector,
+                LineageSelector::Whole
+            )
+        {
+            return Err(EngineError::ContinuationCheckpointLineageMissing(
+                predecessor_run_id.clone(),
+            ));
+        }
+        Ok(Some(VerifiedRecoveryCheckpoint {
+            checkpoint_ref: checkpoint_ref.clone(),
+            content,
+            content_hash: cumulative_content_hash.clone(),
+            lineage_node,
+            lineage_edge: lineage_edges[0].clone(),
+        }))
+    }
+
     fn active_call_refs(events: &[EventEnvelope]) -> Vec<CallRef> {
         Self::active_calls(events).into_keys().collect()
     }
@@ -4179,6 +4999,86 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             }
         }
         active
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn active_tool_attempts(
+        events: &[EventEnvelope],
+    ) -> Result<
+        BTreeMap<
+            CallRef,
+            (
+                ToolAttemptId,
+                u32,
+                ToolEffectClass,
+                Option<ExternalOperationRef>,
+                Sha256Digest,
+            ),
+        >,
+        EngineError,
+    > {
+        let mut active = BTreeMap::new();
+        for event in events {
+            match &event.event {
+                DomainEvent::ToolAttemptStarted {
+                    call_ref,
+                    attempt_id,
+                    attempt,
+                    effect_class,
+                    operation_ref,
+                    idempotency_key_hash,
+                    ..
+                } => {
+                    if *attempt == 0
+                        || active
+                            .insert(
+                                call_ref.clone(),
+                                (
+                                    attempt_id.clone(),
+                                    *attempt,
+                                    *effect_class,
+                                    operation_ref.clone(),
+                                    idempotency_key_hash.clone(),
+                                ),
+                            )
+                            .is_some()
+                    {
+                        return Err(EngineError::RecoveryToolAttemptStateInvalid);
+                    }
+                }
+                DomainEvent::ToolAttemptCompleted {
+                    call_ref,
+                    attempt_id,
+                    attempt,
+                    ..
+                }
+                | DomainEvent::ToolAttemptFailed {
+                    call_ref,
+                    attempt_id,
+                    attempt,
+                    ..
+                }
+                | DomainEvent::ToolAttemptAborted {
+                    call_ref,
+                    attempt_id,
+                    attempt,
+                    ..
+                } => {
+                    let matches_active =
+                        active
+                            .get(call_ref)
+                            .is_some_and(|(active_id, active_attempt, ..)| {
+                                active_id == attempt_id && active_attempt == attempt
+                            });
+                    if !matches_active {
+                        return Err(EngineError::RecoveryToolAttemptStateInvalid);
+                    }
+                    active.remove(call_ref);
+                }
+                _ => {}
+            }
+        }
+        Ok(active)
     }
 
     fn active_streamed_message(
@@ -4256,7 +5156,9 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
 
     fn run_external_effect_status(&self, events: &[EventEnvelope]) -> ExternalSideEffectStatus {
         let mut status = ExternalSideEffectStatus::none(self.now());
-        let mut active_effect = None;
+        let mut open_call_effect = None;
+        let mut active_attempt_effect = None;
+        let mut saw_attempt_event = false;
         for event in events {
             match &event.event {
                 DomainEvent::ToolCallStarted {
@@ -4265,11 +5167,37 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                     idempotency_key_hash,
                     ..
                 } => {
-                    active_effect = Some((
+                    open_call_effect = Some((
                         *effect_class,
                         operation_ref.clone(),
                         idempotency_key_hash.clone(),
                     ));
+                }
+                DomainEvent::ToolAttemptStarted {
+                    effect_class,
+                    operation_ref,
+                    idempotency_key_hash,
+                    ..
+                } => {
+                    saw_attempt_event = true;
+                    active_attempt_effect = Some((
+                        *effect_class,
+                        operation_ref.clone(),
+                        idempotency_key_hash.clone(),
+                    ));
+                }
+                DomainEvent::ToolAttemptCompleted {
+                    side_effect_status, ..
+                }
+                | DomainEvent::ToolAttemptFailed {
+                    side_effect_status, ..
+                }
+                | DomainEvent::ToolAttemptAborted {
+                    side_effect_status, ..
+                } => {
+                    saw_attempt_event = true;
+                    status = side_effect_status.clone();
+                    active_attempt_effect = None;
                 }
                 DomainEvent::ToolCallCompleted {
                     side_effect_status, ..
@@ -4281,12 +5209,15 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                     side_effect_status, ..
                 } => {
                     status = side_effect_status.clone();
-                    active_effect = None;
+                    open_call_effect = None;
+                    active_attempt_effect = None;
                 }
                 _ => {}
             }
         }
-        match active_effect {
+        let interrupted_effect = active_attempt_effect
+            .or_else(|| (!saw_attempt_event).then_some(open_call_effect).flatten());
+        match interrupted_effect {
             Some((ToolEffectClass::ReadOnly, _, _)) => {
                 self.side_effect_status(ExternalEffectState::NotApplicable, None)
             }
@@ -5043,6 +5974,43 @@ fn valid_reason_code(value: &str) -> bool {
             .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
 }
 
+fn tool_retry_is_safe(
+    policy: &ResolvedRetryPolicy,
+    effect_class: ToolEffectClass,
+    failure: &ToolFailure,
+    completed_attempt: u32,
+) -> bool {
+    if !failure.retryable
+        || !policy.allows_tool_retry(&failure.stable_code, completed_attempt)
+        || failure.external_effect_state == ExternalEffectState::OutcomeUnknown
+    {
+        return false;
+    }
+    match effect_class {
+        ToolEffectClass::ReadOnly => matches!(
+            failure.external_effect_state,
+            ExternalEffectState::NotApplicable
+                | ExternalEffectState::NotDispatched
+                | ExternalEffectState::KnownNotApplied
+        ),
+        ToolEffectClass::LocalMutation
+        | ToolEffectClass::IdempotentExternalMutation
+        | ToolEffectClass::NonIdempotentExternalMutation => matches!(
+            failure.external_effect_state,
+            ExternalEffectState::NotDispatched | ExternalEffectState::KnownNotApplied
+        ),
+    }
+}
+
+fn wait_for_retry_backoff(backoff_millis: u64, cancellation: &CancellationToken) {
+    let mut remaining = backoff_millis;
+    while remaining > 0 && !cancellation.is_cancelled() {
+        let step = remaining.min(20);
+        std::thread::sleep(Duration::from_millis(step));
+        remaining -= step;
+    }
+}
+
 fn normalize_model_context(
     mut context: DiagnosticContext,
     scope: &EventScope,
@@ -5189,6 +6157,8 @@ fn map_outcome_query_error(
 
 #[derive(Debug, Error)]
 pub enum EngineError {
+    #[error("resolved retry policy is invalid: {0}")]
+    RetryPolicyInvalid(String),
     #[error(transparent)]
     Ledger(#[from] LedgerError),
     #[error(transparent)]
@@ -5288,6 +6258,14 @@ pub enum EngineError {
     ContinuationInputHashMismatch(RunId),
     #[error("run {0} recoverable user input has no validated lineage root")]
     ContinuationInputLineageMissing(RunId),
+    #[error("run {0} recovery checkpoint lifecycle is invalid")]
+    ContinuationCheckpointInvalid(RunId),
+    #[error("run {0} recovery checkpoint content is not valid UTF-8")]
+    ContinuationCheckpointInvalidUtf8(RunId),
+    #[error("run {0} recovery checkpoint content does not match its committed hash or range")]
+    ContinuationCheckpointHashMismatch(RunId),
+    #[error("run {0} recovery checkpoint has no validated lineage")]
+    ContinuationCheckpointLineageMissing(RunId),
     #[error("run {0} is already terminal")]
     RunAlreadyTerminal(RunId),
     #[error("run {0} already has a stop request")]
@@ -5300,6 +6278,8 @@ pub enum EngineError {
     EmptyStreamDelta,
     #[error("model stream message state is missing")]
     StreamMessageMissing,
+    #[error("model stream recovery checkpoint state is invalid")]
+    StreamRecoveryCheckpointStateInvalid,
     #[error("recovery cannot run while this runtime still owns active workers")]
     RecoveryWhileWorkersActive,
     #[error("external outcome query lifecycle is invalid during recovery")]
@@ -5334,6 +6314,8 @@ pub enum EngineError {
     RecoveryDiagnosticEventMissing,
     #[error("recovery found an invalid open Message stream")]
     RecoveryMessageStateInvalid,
+    #[error("recovery found an invalid Tool attempt lifecycle")]
+    RecoveryToolAttemptStateInvalid,
     #[error("diagnostic record {0} is missing")]
     DiagnosticRecordMissing(DiagnosticId),
 }

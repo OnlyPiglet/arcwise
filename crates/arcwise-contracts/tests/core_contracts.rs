@@ -78,6 +78,7 @@ fn run_snapshot_digest_covers_the_recovery_predecessor_and_checkpoint() {
         base_agent_policy_hash: Sha256Digest::hash_bytes(b"policy"),
         input_message_id: MessageId::parse("message-original-input").into_valid(),
         input_content_hash: Sha256Digest::hash_bytes(b"question"),
+        retry_policy: arcwise_contracts::ResolvedRetryPolicy::no_retries(),
         continuation: Some(ContinuationRef {
             reason: ContinuationReason::RuntimeRecovery,
             predecessor_run_id: RunId::parse("run-interrupted").into_valid(),
@@ -100,6 +101,27 @@ fn run_snapshot_digest_covers_the_recovery_predecessor_and_checkpoint() {
         .into_present()
         .predecessor_run_id = RunId::parse("run-other").into_valid();
     assert_ne!(digest, changed.digest().into_valid());
+}
+
+#[test]
+fn retry_policy_is_bounded_and_canonicalizes_error_codes() {
+    let policy = arcwise_contracts::ResolvedRetryPolicy::new(
+        3,
+        vec!["TEMPORARY_B".to_owned(), "TEMPORARY_A".to_owned()],
+        vec![10, 20],
+    )
+    .into_valid();
+    assert_eq!(
+        policy.retryable_tool_error_codes,
+        vec!["TEMPORARY_A", "TEMPORARY_B"]
+    );
+    assert!(policy.allows_tool_retry("TEMPORARY_A", 1));
+    assert!(!policy.allows_tool_retry("TEMPORARY_A", 3));
+    assert!(arcwise_contracts::ResolvedRetryPolicy::new(0, Vec::new(), Vec::new()).is_err());
+    assert!(
+        arcwise_contracts::ResolvedRetryPolicy::new(2, vec!["TEMPORARY".to_owned()], Vec::new(),)
+            .is_err()
+    );
 }
 
 trait IntoValid<T> {

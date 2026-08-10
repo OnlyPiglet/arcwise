@@ -6,8 +6,9 @@ use std::sync::{
 use arcwise_contracts::{
     ClientInstanceId, CommandEnvelope, CommandId, DomainEvent, ErrorCode, EventEnvelope,
     EventScope, ExternalEffectState, IdempotencyKey, LineageNodeKind, ModelDirective, ModelFailure,
-    ModelResponse, ModelStreamEvent, ModelUsage, PayloadPurpose, RequestId, RunStatus,
-    RunTerminationKind, SessionId, SubmitTextCommand, ThreadId, ToolEffectClass, ToolFailure,
+    ModelResponse, ModelStreamEvent, ModelUsage, PayloadPurpose, ProviderCheckpointRef, RequestId,
+    RunStatus, RunTerminationKind, SessionId, Sha256Digest, SubmitTextCommand, ThreadId,
+    ToolEffectClass, ToolFailure,
 };
 use arcwise_providers::ScriptedProvider;
 use arcwise_runtime::{
@@ -168,6 +169,53 @@ fn provider_stream_failure_replays_only_durable_unicode_deltas_and_aborts_messag
         Some("provider-stream-failed-1")
     );
     assert_eq!(failure.provider_error_code, "MODEL_STREAM_DISCONNECTED");
+}
+
+#[test]
+fn mismatched_provider_recovery_checkpoint_is_an_explicit_protocol_failure() {
+    let directory = tempfile::tempdir().into_valid();
+    let ledger = Arc::new(SqliteLedger::open_in_memory().into_valid());
+    let keys = Arc::new(InMemoryKeyStore::new());
+    let payloads =
+        Arc::new(ProtectedPayloadStore::new(directory.path(), ledger.clone(), keys).into_valid());
+    let content = "检查点🙂";
+    let provider = Arc::new(ScriptedProvider::new_streams(vec![vec![
+        Ok(ModelStreamEvent::Started {
+            provider_request_id: "provider-checkpoint-mismatch".to_owned(),
+        }),
+        Ok(ModelStreamEvent::TextDelta {
+            content: content.to_owned(),
+        }),
+        Ok(ModelStreamEvent::RecoveryCheckpoint {
+            provider_checkpoint_ref: ProviderCheckpointRef::parse("provider-checkpoint-mismatch-1")
+                .into_valid(),
+            cumulative_content_hash: Sha256Digest::hash_bytes(b"different content"),
+            content_code_point_length: content.chars().count() as u64,
+        }),
+    ]]));
+    let engine = Engine::new(
+        ledger.clone(),
+        payloads,
+        provider,
+        b"policy".to_vec(),
+        Arc::new(arcwise_runtime::DiagnosticStore::open_in_memory().into_valid()),
+    );
+
+    let outcome = engine
+        .submit_text(&submit_command("checkpoint mismatch"))
+        .into_valid();
+
+    assert_eq!(outcome.termination.kind, RunTerminationKind::ModelFailure);
+    assert_eq!(
+        outcome.error.as_ref().into_present("checkpoint error").code,
+        ErrorCode::ModelProtocolFailure
+    );
+    let events = ledger.replay(None, 300).into_valid();
+    assert!(!events.iter().any(|event| matches!(
+        event.event,
+        DomainEvent::ModelRecoveryCheckpointVerified { .. }
+    )));
+    assert_eq!(count_events(&events, EventKind::Published), 0);
 }
 
 #[test]
