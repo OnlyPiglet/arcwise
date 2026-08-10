@@ -332,7 +332,12 @@
       "requirements": ["OBS-007", "OBS-008", "DIAG-005"],
       "executionProfile": "runtime-hermetic",
       "testTargets": [
-        {"package": "arcwise-runtime", "testTarget": "diagnostics", "testFunction": "diagnostic_stream_queries_attempt_tree_and_retains_tombstone_after_restart"}
+        {"package": "arcwise-runtime", "testTarget": "diagnostics", "testFunction": "diagnostic_stream_queries_attempt_tree_and_retains_tombstone_after_restart"},
+        {"package": "arcwise-runtime", "testTarget": "diagnostics", "testFunction": "diagnostic_start_requires_explicit_trace_context"},
+        {"package": "arcwise-runtime", "testTarget": "diagnostics", "testFunction": "corrupted_main_stream_returns_schema_failure_while_health_stream_remains_queryable"},
+        {"package": "arcwise-runtime", "testTarget": "diagnostics", "testFunction": "guarded_redaction_and_exporter_failures_are_typed_and_queryable"},
+        {"package": "arcwise-runtime", "testTarget": "diagnostics", "testFunction": "successful_guarded_operation_does_not_create_health_failure"},
+        {"package": "arcwise-runtime", "testTarget": "diagnostics", "testFunction": "diagnostic_schema_v1_migrates_to_v2_without_losing_existing_records"}
       ],
       "evidenceBundle": null
     },

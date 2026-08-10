@@ -95,6 +95,7 @@ string_id!(DerivationEdgeId, "derivation-edge");
 string_id!(TraceEventId, "trace-event");
 string_id!(TraceId, "trace");
 string_id!(DiagnosticId, "diagnostic");
+string_id!(DiagnosticHealthId, "diagnostic-health");
 string_id!(ArtifactRef, "artifact");
 string_id!(CheckpointRef, "checkpoint");
 string_id!(ErrorRef, "error");

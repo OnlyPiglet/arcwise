@@ -2,18 +2,21 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
     sync::Mutex,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use arcwise_contracts::{
-    DiagnosticContext, DiagnosticFailure, DiagnosticId, DiagnosticOutcome, DiagnosticPayload,
-    DiagnosticQuery, DiagnosticStatus, EventId, OperationDiagnostic, OperationKind, OperationStage,
-    Timestamp, TraceId,
+    DiagnosticContext, DiagnosticFailure, DiagnosticHealthComponent, DiagnosticHealthId,
+    DiagnosticHealthQuery, DiagnosticHealthRecord, DiagnosticId, DiagnosticOutcome,
+    DiagnosticPayload, DiagnosticQuery, DiagnosticStatus, ErrorCode, EventId, OperationDiagnostic,
+    OperationKind, OperationStage, Timestamp, TraceId,
 };
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-const DIAGNOSTIC_SCHEMA_VERSION: i64 = 1;
+const DIAGNOSTIC_SCHEMA_VERSION: i64 = 2;
+const DIAGNOSTIC_SCHEMA_VERSION_V1: i64 = 1;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewOperationDiagnostic {
@@ -25,6 +28,31 @@ pub struct NewOperationDiagnostic {
     pub started_at: Timestamp,
     pub attempt: u32,
     pub payload: Option<DiagnosticPayload>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewDiagnosticHealthFailure {
+    pub component: DiagnosticHealthComponent,
+    pub context: DiagnosticContext,
+    pub resource_refs: Vec<String>,
+    pub occurred_at: Timestamp,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiagnosticBoundaryAttempt {
+    pub component: DiagnosticHealthComponent,
+    pub context: DiagnosticContext,
+    pub resource_refs: Vec<String>,
+    pub occurred_at: Timestamp,
+}
+
+#[derive(Clone, Debug, Error, PartialEq, Eq)]
+#[error("diagnostic {component:?} boundary failed; see health record {health_id}")]
+pub struct DiagnosticBoundaryFailure {
+    pub health_id: DiagnosticHealthId,
+    pub component: DiagnosticHealthComponent,
+    pub error_code: ErrorCode,
+    pub safe_summary: String,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -53,7 +81,7 @@ impl DiagnosticStore {
         Self::initialize(connection)
     }
 
-    fn initialize(connection: Connection) -> Result<Self, DiagnosticStoreError> {
+    fn initialize(mut connection: Connection) -> Result<Self, DiagnosticStoreError> {
         connection
             .execute_batch(
                 "PRAGMA foreign_keys = ON;
@@ -61,10 +89,7 @@ impl DiagnosticStore {
                  CREATE TABLE IF NOT EXISTS diagnostic_schema_info (
                      singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
                      schema_version INTEGER NOT NULL
-                 );
-                 INSERT INTO diagnostic_schema_info(singleton, schema_version)
-                     VALUES (1, 1)
-                     ON CONFLICT(singleton) DO NOTHING;",
+                 );",
             )
             .map_err(DiagnosticStoreError::sqlite)?;
         let version = connection
@@ -73,21 +98,14 @@ impl DiagnosticStore {
                 [],
                 |row| row.get::<_, i64>(0),
             )
+            .optional()
             .map_err(DiagnosticStoreError::sqlite)?;
-        if version != DIAGNOSTIC_SCHEMA_VERSION {
-            return Err(DiagnosticStoreError::UnsupportedSchemaVersion(version));
+        match version {
+            None => initialize_new_schema(&mut connection)?,
+            Some(DIAGNOSTIC_SCHEMA_VERSION_V1) => migrate_v1_to_v2(&mut connection)?,
+            Some(DIAGNOSTIC_SCHEMA_VERSION) => verify_current_schema(&connection)?,
+            Some(version) => return Err(DiagnosticStoreError::UnsupportedSchemaVersion(version)),
         }
-        connection
-            .execute_batch(
-                "CREATE TABLE IF NOT EXISTS diagnostic_events (
-                     position INTEGER PRIMARY KEY AUTOINCREMENT,
-                     diagnostic_id TEXT NOT NULL,
-                     event_json TEXT NOT NULL
-                 );
-                 CREATE INDEX IF NOT EXISTS diagnostic_events_by_id
-                     ON diagnostic_events(diagnostic_id, position);",
-            )
-            .map_err(DiagnosticStoreError::sqlite)?;
         Ok(Self {
             connection: Mutex::new(connection),
         })
@@ -98,18 +116,56 @@ impl DiagnosticStore {
         new_diagnostic: NewOperationDiagnostic,
     ) -> Result<DiagnosticId, DiagnosticStoreError> {
         validate_start(&new_diagnostic)?;
-        let trace_id = new_diagnostic
-            .context
-            .trace_id
-            .clone()
-            .ok_or(DiagnosticStoreError::ContextMissingTraceId)?;
-        let parent_diagnostic_id = resolve_parent(&new_diagnostic)?;
+        let trace_id = match new_diagnostic.context.trace_id.clone() {
+            Some(trace_id) => trace_id,
+            None => {
+                let failure = self.persist_boundary(health_failure_for_start(
+                    &new_diagnostic,
+                    DiagnosticHealthComponent::Context,
+                ))?;
+                return Err(DiagnosticStoreError::Boundary(failure));
+            }
+        };
+        let parent_diagnostic_id = match resolve_parent(&new_diagnostic) {
+            Ok(parent) => parent,
+            Err(DiagnosticStoreError::ContextParentConflict) => {
+                let failure = self.persist_boundary(health_failure_for_start(
+                    &new_diagnostic,
+                    DiagnosticHealthComponent::Context,
+                ))?;
+                return Err(DiagnosticStoreError::Boundary(failure));
+            }
+            Err(error) => return Err(error),
+        };
         let connection = self
             .connection
             .lock()
             .map_err(|_| DiagnosticStoreError::LockPoisoned)?;
-        let records = load_records(&connection)?;
-        validate_parent(&records, parent_diagnostic_id.as_ref(), &trace_id)?;
+        let records = match load_records(&connection) {
+            Ok(records) => records,
+            Err(error) if error.is_persisted_data_failure() => {
+                let failure = persist_boundary_with_connection(
+                    &connection,
+                    health_failure_for_start(&new_diagnostic, DiagnosticHealthComponent::Schema),
+                )?;
+                return Err(DiagnosticStoreError::Boundary(failure));
+            }
+            Err(error) => return Err(error),
+        };
+        match validate_parent(&records, parent_diagnostic_id.as_ref(), &trace_id) {
+            Ok(()) => {}
+            Err(
+                DiagnosticStoreError::UnknownParent(_)
+                | DiagnosticStoreError::ParentTraceMismatch(_),
+            ) => {
+                let failure = persist_boundary_with_connection(
+                    &connection,
+                    health_failure_for_start(&new_diagnostic, DiagnosticHealthComponent::Context),
+                )?;
+                return Err(DiagnosticStoreError::Boundary(failure));
+            }
+            Err(error) => return Err(error),
+        }
 
         let diagnostic_id = DiagnosticId::generate();
         let resource_refs = merged_resource_refs(&new_diagnostic);
@@ -152,7 +208,25 @@ impl DiagnosticStore {
             .connection
             .lock()
             .map_err(|_| DiagnosticStoreError::LockPoisoned)?;
-        let records = load_records(&connection)?;
+        let records = match load_records(&connection) {
+            Ok(records) => records,
+            Err(error) if error.is_persisted_data_failure() => {
+                let failure = persist_boundary_with_connection(
+                    &connection,
+                    NewDiagnosticHealthFailure {
+                        component: DiagnosticHealthComponent::Schema,
+                        context: DiagnosticContext {
+                            resource_refs: vec![diagnostic_id.to_string()],
+                            ..DiagnosticContext::default()
+                        },
+                        resource_refs: vec![diagnostic_id.to_string()],
+                        occurred_at: terminal.ended_at,
+                    },
+                )?;
+                return Err(DiagnosticStoreError::Boundary(failure));
+            }
+            Err(error) => return Err(error),
+        };
         let record = records
             .get(diagnostic_id)
             .ok_or_else(|| DiagnosticStoreError::UnknownDiagnostic(diagnostic_id.clone()))?;
@@ -221,7 +295,23 @@ impl DiagnosticStore {
             .connection
             .lock()
             .map_err(|_| DiagnosticStoreError::LockPoisoned)?;
-        let mut records = load_records(&connection)?
+        let records = match load_records(&connection) {
+            Ok(records) => records,
+            Err(error) if error.is_persisted_data_failure() => {
+                let failure = persist_boundary_with_connection(
+                    &connection,
+                    NewDiagnosticHealthFailure {
+                        component: DiagnosticHealthComponent::Schema,
+                        context: diagnostic_context_from_query(query),
+                        resource_refs: query.resource_ref.iter().cloned().collect(),
+                        occurred_at: current_timestamp()?,
+                    },
+                )?;
+                return Err(DiagnosticStoreError::Boundary(failure));
+            }
+            Err(error) => return Err(error),
+        };
+        let mut records = records
             .into_values()
             .filter(|record| matches_query(record, query))
             .collect::<Vec<_>>();
@@ -240,7 +330,25 @@ impl DiagnosticStore {
             .connection
             .lock()
             .map_err(|_| DiagnosticStoreError::LockPoisoned)?;
-        let records = load_records(&connection)?;
+        let records = match load_records(&connection) {
+            Ok(records) => records,
+            Err(error) if error.is_persisted_data_failure() => {
+                let failure = persist_boundary_with_connection(
+                    &connection,
+                    NewDiagnosticHealthFailure {
+                        component: DiagnosticHealthComponent::Schema,
+                        context: DiagnosticContext {
+                            resource_refs: vec![resource_ref.to_owned()],
+                            ..DiagnosticContext::default()
+                        },
+                        resource_refs: vec![resource_ref.to_owned()],
+                        occurred_at: current_timestamp()?,
+                    },
+                )?;
+                return Err(DiagnosticStoreError::Boundary(failure));
+            }
+            Err(error) => return Err(error),
+        };
         let mut included = records
             .values()
             .filter(|record| record_has_resource(record, resource_ref))
@@ -286,6 +394,248 @@ impl DiagnosticStore {
         sort_records(&mut tree);
         Ok(tree)
     }
+
+    pub fn report_health_failure(
+        &self,
+        failure: NewDiagnosticHealthFailure,
+    ) -> Result<DiagnosticHealthId, DiagnosticStoreError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| DiagnosticStoreError::LockPoisoned)?;
+        let record = append_health_record(&connection, failure)?;
+        Ok(record.health_id)
+    }
+
+    pub fn run_health_checked<T, E, F>(
+        &self,
+        attempt: DiagnosticBoundaryAttempt,
+        operation: F,
+    ) -> Result<T, DiagnosticStoreError>
+    where
+        F: FnOnce() -> Result<T, E>,
+    {
+        match operation() {
+            Ok(value) => Ok(value),
+            Err(_) => {
+                let failure = self.persist_boundary(NewDiagnosticHealthFailure {
+                    component: attempt.component,
+                    context: attempt.context,
+                    resource_refs: attempt.resource_refs,
+                    occurred_at: attempt.occurred_at,
+                })?;
+                Err(DiagnosticStoreError::Boundary(failure))
+            }
+        }
+    }
+
+    pub fn query_health(
+        &self,
+        query: &DiagnosticHealthQuery,
+    ) -> Result<Vec<DiagnosticHealthRecord>, DiagnosticStoreError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| DiagnosticStoreError::LockPoisoned)?;
+        let mut records = load_health_records(&connection)?
+            .into_iter()
+            .filter(|record| matches_health_query(record, query))
+            .collect::<Vec<_>>();
+        records.sort_by(|left, right| {
+            left.occurred_at
+                .cmp(&right.occurred_at)
+                .then_with(|| left.health_id.cmp(&right.health_id))
+        });
+        Ok(records)
+    }
+
+    pub fn health_failure_count(&self) -> Result<u64, DiagnosticStoreError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| DiagnosticStoreError::LockPoisoned)?;
+        let count = connection
+            .query_row(
+                "SELECT COUNT(*) FROM diagnostic_health_records",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .map_err(DiagnosticStoreError::sqlite)?;
+        u64::try_from(count).map_err(|_| DiagnosticStoreError::HealthCountOutOfRange)
+    }
+
+    fn persist_boundary(
+        &self,
+        failure: NewDiagnosticHealthFailure,
+    ) -> Result<DiagnosticBoundaryFailure, DiagnosticStoreError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| DiagnosticStoreError::LockPoisoned)?;
+        persist_boundary_with_connection(&connection, failure)
+    }
+}
+
+fn initialize_new_schema(connection: &mut Connection) -> Result<(), DiagnosticStoreError> {
+    let transaction = connection
+        .transaction()
+        .map_err(DiagnosticStoreError::sqlite)?;
+    transaction
+        .execute_batch(
+            "CREATE TABLE diagnostic_events (
+                 position INTEGER PRIMARY KEY AUTOINCREMENT,
+                 diagnostic_id TEXT NOT NULL,
+                 event_json TEXT NOT NULL
+             );
+             CREATE INDEX diagnostic_events_by_id
+                 ON diagnostic_events(diagnostic_id, position);
+             CREATE TABLE diagnostic_health_records (
+                 position INTEGER PRIMARY KEY AUTOINCREMENT,
+                 health_id TEXT NOT NULL UNIQUE,
+                 record_json TEXT NOT NULL
+             );
+             INSERT INTO diagnostic_schema_info(singleton, schema_version) VALUES (1, 2);",
+        )
+        .map_err(DiagnosticStoreError::sqlite)?;
+    transaction.commit().map_err(DiagnosticStoreError::sqlite)
+}
+
+fn migrate_v1_to_v2(connection: &mut Connection) -> Result<(), DiagnosticStoreError> {
+    let transaction = connection
+        .transaction()
+        .map_err(DiagnosticStoreError::sqlite)?;
+    transaction
+        .execute_batch(
+            "CREATE TABLE diagnostic_health_records (
+                 position INTEGER PRIMARY KEY AUTOINCREMENT,
+                 health_id TEXT NOT NULL UNIQUE,
+                 record_json TEXT NOT NULL
+             );
+             UPDATE diagnostic_schema_info
+                 SET schema_version = 2
+                 WHERE singleton = 1 AND schema_version = 1;",
+        )
+        .map_err(DiagnosticStoreError::sqlite)?;
+    transaction.commit().map_err(DiagnosticStoreError::sqlite)
+}
+
+fn verify_current_schema(connection: &Connection) -> Result<(), DiagnosticStoreError> {
+    connection
+        .prepare("SELECT position, diagnostic_id, event_json FROM diagnostic_events LIMIT 0")
+        .map_err(DiagnosticStoreError::sqlite)?;
+    connection
+        .prepare("SELECT position, health_id, record_json FROM diagnostic_health_records LIMIT 0")
+        .map_err(DiagnosticStoreError::sqlite)?;
+    Ok(())
+}
+
+fn health_failure_for_start(
+    new_diagnostic: &NewOperationDiagnostic,
+    component: DiagnosticHealthComponent,
+) -> NewDiagnosticHealthFailure {
+    NewDiagnosticHealthFailure {
+        component,
+        context: new_diagnostic.context.clone(),
+        resource_refs: new_diagnostic.resource_refs.clone(),
+        occurred_at: new_diagnostic.started_at,
+    }
+}
+
+fn append_health_record(
+    connection: &Connection,
+    failure: NewDiagnosticHealthFailure,
+) -> Result<DiagnosticHealthRecord, DiagnosticStoreError> {
+    let health_id = DiagnosticHealthId::generate();
+    let resource_refs = failure
+        .resource_refs
+        .into_iter()
+        .chain(failure.context.resource_refs.iter().cloned())
+        .filter(|resource_ref| !resource_ref.trim().is_empty())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let record = DiagnosticHealthRecord {
+        health_id: health_id.clone(),
+        component: failure.component,
+        error_code: failure.component.error_code(),
+        safe_summary: failure.component.safe_summary().to_owned(),
+        scenario_id: failure.context.scenario_id,
+        trace_id: failure.context.trace_id,
+        thread_id: failure.context.thread_id,
+        run_id: failure.context.run_id,
+        turn_id: failure.context.turn_id,
+        call_ref: failure.context.call_ref,
+        resource_refs,
+        occurred_at: failure.occurred_at,
+    };
+    let record_json =
+        serde_json::to_string(&record).map_err(DiagnosticStoreError::serialization)?;
+    connection
+        .execute(
+            "INSERT INTO diagnostic_health_records(health_id, record_json) VALUES (?1, ?2)",
+            params![health_id.as_str(), record_json],
+        )
+        .map_err(DiagnosticStoreError::sqlite)?;
+    Ok(record)
+}
+
+fn persist_boundary_with_connection(
+    connection: &Connection,
+    failure: NewDiagnosticHealthFailure,
+) -> Result<DiagnosticBoundaryFailure, DiagnosticStoreError> {
+    let record = append_health_record(connection, failure)?;
+    Ok(DiagnosticBoundaryFailure {
+        health_id: record.health_id,
+        component: record.component,
+        error_code: record.error_code,
+        safe_summary: record.safe_summary,
+    })
+}
+
+fn load_health_records(
+    connection: &Connection,
+) -> Result<Vec<DiagnosticHealthRecord>, DiagnosticStoreError> {
+    let mut statement = connection
+        .prepare("SELECT health_id, record_json FROM diagnostic_health_records ORDER BY position")
+        .map_err(DiagnosticStoreError::sqlite)?;
+    let mut rows = statement.query([]).map_err(DiagnosticStoreError::sqlite)?;
+    let mut records = Vec::new();
+    while let Some(row) = rows.next().map_err(DiagnosticStoreError::sqlite)? {
+        let persisted_id = row
+            .get::<_, String>(0)
+            .map_err(DiagnosticStoreError::sqlite)?;
+        let record_json = row
+            .get::<_, String>(1)
+            .map_err(DiagnosticStoreError::sqlite)?;
+        let record: DiagnosticHealthRecord = serde_json::from_str(&record_json)
+            .map_err(DiagnosticStoreError::invalid_persisted_health_serialization)?;
+        if record.health_id.as_str() != persisted_id {
+            return Err(DiagnosticStoreError::PersistedHealthIdentifierMismatch);
+        }
+        records.push(record);
+    }
+    Ok(records)
+}
+
+fn diagnostic_context_from_query(query: &DiagnosticQuery) -> DiagnosticContext {
+    DiagnosticContext {
+        trace_id: query.trace_id.clone(),
+        thread_id: query.thread_id.clone(),
+        run_id: query.run_id.clone(),
+        turn_id: query.turn_id.clone(),
+        call_ref: query.call_ref.clone(),
+        resource_refs: query.resource_ref.iter().cloned().collect(),
+        ..DiagnosticContext::default()
+    }
+}
+
+fn current_timestamp() -> Result<Timestamp, DiagnosticStoreError> {
+    let elapsed = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| DiagnosticStoreError::ClockBeforeUnixEpoch)?;
+    let millis = i64::try_from(elapsed.as_millis())
+        .map_err(|_| DiagnosticStoreError::ClockValueOutOfRange)?;
+    Ok(Timestamp::from_unix_millis(millis))
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -557,6 +907,52 @@ fn matches_query(record: &OperationDiagnostic, query: &DiagnosticQuery) -> bool 
             .is_none_or(|value| record.started_at < value)
 }
 
+fn matches_health_query(record: &DiagnosticHealthRecord, query: &DiagnosticHealthQuery) -> bool {
+    query
+        .health_id
+        .as_ref()
+        .is_none_or(|value| value == &record.health_id)
+        && query
+            .component
+            .is_none_or(|value| value == record.component)
+        && query
+            .error_code
+            .as_ref()
+            .is_none_or(|value| value == &record.error_code)
+        && query
+            .trace_id
+            .as_ref()
+            .is_none_or(|value| Some(value) == record.trace_id.as_ref())
+        && query
+            .thread_id
+            .as_ref()
+            .is_none_or(|value| Some(value) == record.thread_id.as_ref())
+        && query
+            .run_id
+            .as_ref()
+            .is_none_or(|value| Some(value) == record.run_id.as_ref())
+        && query
+            .turn_id
+            .as_ref()
+            .is_none_or(|value| Some(value) == record.turn_id.as_ref())
+        && query
+            .call_ref
+            .as_ref()
+            .is_none_or(|value| Some(value) == record.call_ref.as_ref())
+        && query.resource_ref.as_deref().is_none_or(|value| {
+            record
+                .resource_refs
+                .iter()
+                .any(|resource_ref| resource_ref == value)
+        })
+        && query
+            .occurred_at_or_after
+            .is_none_or(|value| record.occurred_at >= value)
+        && query
+            .occurred_before
+            .is_none_or(|value| record.occurred_at < value)
+}
+
 fn record_has_resource(record: &OperationDiagnostic, resource_ref: &str) -> bool {
     record
         .resource_refs
@@ -574,16 +970,26 @@ fn sort_records(records: &mut [OperationDiagnostic]) {
 
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
 pub enum DiagnosticStoreError {
+    #[error(transparent)]
+    Boundary(#[from] DiagnosticBoundaryFailure),
     #[error("diagnostic SQLite operation failed: {0}")]
     Sqlite(String),
     #[error("diagnostic serialization failed: {0}")]
     Serialization(String),
     #[error("persisted diagnostic stream is invalid: {0}")]
     InvalidPersistedData(String),
+    #[error("persisted diagnostic health stream is invalid: {0}")]
+    InvalidPersistedHealthData(String),
     #[error("diagnostic store lock is poisoned")]
     LockPoisoned,
     #[error("diagnostic schema version {0} is not supported")]
     UnsupportedSchemaVersion(i64),
+    #[error("system clock precedes the Unix epoch")]
+    ClockBeforeUnixEpoch,
+    #[error("system clock value exceeds the supported timestamp range")]
+    ClockValueOutOfRange,
+    #[error("diagnostic health count is outside the supported range")]
+    HealthCountOutOfRange,
     #[error("DiagnosticContext must contain trace_id")]
     ContextMissingTraceId,
     #[error("explicit and contextual parent diagnostic IDs conflict")]
@@ -624,6 +1030,8 @@ pub enum DiagnosticStoreError {
     PayloadHashMismatch(DiagnosticId),
     #[error("persisted diagnostic event ID does not match its record")]
     PersistedIdentifierMismatch,
+    #[error("persisted diagnostic health ID does not match its record")]
+    PersistedHealthIdentifierMismatch,
     #[error("persisted diagnostic stream contains a duplicate start")]
     DuplicateStart,
     #[error("persisted terminal event for {0} has no start")]
@@ -641,5 +1049,28 @@ impl DiagnosticStoreError {
 
     fn invalid_persisted_serialization(error: serde_json::Error) -> Self {
         Self::InvalidPersistedData(error.to_string())
+    }
+
+    fn invalid_persisted_health_serialization(error: serde_json::Error) -> Self {
+        Self::InvalidPersistedHealthData(error.to_string())
+    }
+
+    fn is_persisted_data_failure(&self) -> bool {
+        matches!(
+            self,
+            Self::InvalidPersistedData(_)
+                | Self::DiagnosticAlreadyTerminal(_)
+                | Self::TerminalStatusRequired
+                | Self::TerminalBeforeStart
+                | Self::FailureRequired
+                | Self::FailureOnSuccess
+                | Self::EmptySafeSummary
+                | Self::PayloadMissing(_)
+                | Self::PayloadAlreadyTombstoned(_)
+                | Self::PayloadHashMismatch(_)
+                | Self::PersistedIdentifierMismatch
+                | Self::DuplicateStart
+                | Self::TerminalWithoutStart(_)
+        )
     }
 }

@@ -1,12 +1,14 @@
 use arcwise_contracts::{
-    CallRef, CommandId, DiagnosticContext, DiagnosticFailure, DiagnosticOutcome, DiagnosticPayload,
-    DiagnosticQuery, DiagnosticStatus, ErrorCode, EventId, ExternalSideEffectStatus, FailureClass,
-    OperationKind, OperationStage, PayloadRef, RunId, Sha256Digest, ThreadId, Timestamp, TraceId,
-    TurnId,
+    CallRef, CommandId, DiagnosticContext, DiagnosticFailure, DiagnosticHealthComponent,
+    DiagnosticHealthQuery, DiagnosticOutcome, DiagnosticPayload, DiagnosticQuery, DiagnosticStatus,
+    ErrorCode, EventId, ExternalSideEffectStatus, FailureClass, OperationDiagnostic, OperationKind,
+    OperationStage, PayloadRef, RunId, Sha256Digest, ThreadId, Timestamp, TraceId, TurnId,
 };
 use arcwise_runtime::{
-    DiagnosticStore, DiagnosticStoreError, NewOperationDiagnostic, TerminalDiagnostic,
+    DiagnosticBoundaryAttempt, DiagnosticStore, DiagnosticStoreError, NewDiagnosticHealthFailure,
+    NewOperationDiagnostic, TerminalDiagnostic,
 };
+use rusqlite::{Connection, params};
 
 #[test]
 fn diagnostic_stream_queries_attempt_tree_and_retains_tombstone_after_restart() {
@@ -201,7 +203,11 @@ fn diagnostic_lifecycle_rejects_invalid_or_duplicate_terminal_events() {
 fn diagnostic_start_requires_explicit_trace_context() {
     let store = DiagnosticStore::open_in_memory().into_valid();
     let result = store.start(NewOperationDiagnostic {
-        context: DiagnosticContext::default(),
+        context: DiagnosticContext {
+            scenario_id: Some("E2E-OBS-003".to_owned()),
+            resource_refs: vec!["secret-resource".to_owned()],
+            ..DiagnosticContext::default()
+        },
         parent_diagnostic_id: None,
         operation_kind: OperationKind::LedgerAppend,
         stage: OperationStage::Persistence,
@@ -211,7 +217,276 @@ fn diagnostic_start_requires_explicit_trace_context() {
         payload: None,
     });
 
-    assert_eq!(result, Err(DiagnosticStoreError::ContextMissingTraceId));
+    let failure = boundary_failure(result);
+    assert_eq!(failure.component, DiagnosticHealthComponent::Context);
+    assert_eq!(failure.error_code, ErrorCode::DiagnosticContextInvalid);
+    assert_eq!(failure.safe_summary, "diagnostic context validation failed");
+
+    let records = store
+        .query_health(&DiagnosticHealthQuery {
+            health_id: Some(failure.health_id.clone()),
+            ..DiagnosticHealthQuery::default()
+        })
+        .into_valid();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].component, DiagnosticHealthComponent::Context);
+    assert_eq!(records[0].scenario_id.as_deref(), Some("E2E-OBS-003"));
+    assert_eq!(records[0].trace_id, None);
+    assert_eq!(records[0].resource_refs, vec!["secret-resource", "store-1"]);
+    assert!(!format!("{failure:?} {records:?}").contains("protected body"));
+}
+
+#[test]
+fn corrupted_main_stream_returns_schema_failure_while_health_stream_remains_queryable() {
+    let directory = tempfile::tempdir().into_valid();
+    let path = directory.path().join("corrupted-diagnostics.sqlite3");
+    let store = DiagnosticStore::open(&path).into_valid();
+    let diagnostic_id = store
+        .start(valid_new_diagnostic("trace-corruption", 1))
+        .into_valid();
+    drop(store);
+
+    let connection = Connection::open(&path).into_valid();
+    connection
+        .execute(
+            "UPDATE diagnostic_events SET event_json = ?1 WHERE diagnostic_id = ?2",
+            params![
+                r#"{"protectedBody":"must never enter health records"}"#,
+                diagnostic_id.as_str()
+            ],
+        )
+        .into_valid();
+    drop(connection);
+
+    let reopened = DiagnosticStore::open(&path).into_valid();
+    let result = reopened.query(&DiagnosticQuery {
+        trace_id: Some(TraceId::parse("trace-corruption").into_valid()),
+        resource_ref: Some("resource-trace-corruption".to_owned()),
+        ..DiagnosticQuery::default()
+    });
+    let failure = boundary_failure(result);
+    assert_eq!(failure.component, DiagnosticHealthComponent::Schema);
+    assert_eq!(failure.error_code, ErrorCode::DiagnosticSchemaInvalid);
+
+    let health = reopened
+        .query_health(&DiagnosticHealthQuery {
+            health_id: Some(failure.health_id),
+            ..DiagnosticHealthQuery::default()
+        })
+        .into_valid();
+    assert_eq!(health.len(), 1);
+    assert_eq!(health[0].component, DiagnosticHealthComponent::Schema);
+    assert_eq!(
+        health[0].safe_summary,
+        "diagnostic schema validation failed"
+    );
+    assert!(!format!("{health:?}").contains("must never enter health records"));
+}
+
+#[test]
+fn guarded_redaction_and_exporter_failures_are_typed_and_queryable() {
+    let store = DiagnosticStore::open_in_memory().into_valid();
+    let context = health_context("trace-boundary");
+
+    let redaction = store.run_health_checked(
+        DiagnosticBoundaryAttempt {
+            component: DiagnosticHealthComponent::Redaction,
+            context: context.clone(),
+            resource_refs: vec!["diagnostic-export-plan".to_owned()],
+            occurred_at: Timestamp::from_unix_millis(10),
+        },
+        || -> Result<(), &'static str> { Err("credential=protected") },
+    );
+    let redaction_failure = boundary_failure(redaction);
+    assert_eq!(
+        redaction_failure.error_code,
+        ErrorCode::DiagnosticRedactionFailure
+    );
+
+    let exporter = store.run_health_checked(
+        DiagnosticBoundaryAttempt {
+            component: DiagnosticHealthComponent::Exporter,
+            context,
+            resource_refs: vec!["diagnostic-export-plan".to_owned()],
+            occurred_at: Timestamp::from_unix_millis(11),
+        },
+        || -> Result<(), &'static str> { Err("body=protected") },
+    );
+    let exporter_failure = boundary_failure(exporter);
+    assert_eq!(
+        exporter_failure.error_code,
+        ErrorCode::DiagnosticExporterFailure
+    );
+
+    let health = store
+        .query_health(&DiagnosticHealthQuery {
+            resource_ref: Some("diagnostic-export-plan".to_owned()),
+            ..DiagnosticHealthQuery::default()
+        })
+        .into_valid();
+    assert_eq!(health.len(), 2);
+    assert_eq!(store.health_failure_count().into_valid(), 2);
+    assert!(
+        !format!("{redaction_failure:?} {exporter_failure:?} {health:?}").contains("protected")
+    );
+}
+
+#[test]
+fn successful_guarded_operation_does_not_create_health_failure() {
+    let store = DiagnosticStore::open_in_memory().into_valid();
+    let result = store
+        .run_health_checked(
+            DiagnosticBoundaryAttempt {
+                component: DiagnosticHealthComponent::Exporter,
+                context: health_context("trace-successful-boundary"),
+                resource_refs: vec!["diagnostic-export-plan".to_owned()],
+                occurred_at: Timestamp::from_unix_millis(12),
+            },
+            || -> Result<&'static str, &'static str> { Ok("exported") },
+        )
+        .into_valid();
+
+    assert_eq!(result, "exported");
+    assert_eq!(store.health_failure_count().into_valid(), 0);
+}
+
+#[test]
+fn diagnostic_schema_v1_migrates_to_v2_without_losing_existing_records() {
+    let directory = tempfile::tempdir().into_valid();
+    let path = directory.path().join("diagnostics-v1.sqlite3");
+    let connection = Connection::open(&path).into_valid();
+    connection
+        .execute_batch(
+            "CREATE TABLE diagnostic_schema_info (
+                 singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                 schema_version INTEGER NOT NULL
+             );
+             INSERT INTO diagnostic_schema_info(singleton, schema_version) VALUES (1, 1);
+             CREATE TABLE diagnostic_events (
+                 position INTEGER PRIMARY KEY AUTOINCREMENT,
+                 diagnostic_id TEXT NOT NULL,
+                 event_json TEXT NOT NULL
+             );
+             CREATE INDEX diagnostic_events_by_id
+                 ON diagnostic_events(diagnostic_id, position);",
+        )
+        .into_valid();
+    let record = valid_operation_record("diagnostic-v1", "trace-v1", 1);
+    let event_json = serde_json::to_string(&serde_json::json!({
+        "type": "started",
+        "value": record,
+    }))
+    .into_valid();
+    connection
+        .execute(
+            "INSERT INTO diagnostic_events(diagnostic_id, event_json) VALUES (?1, ?2)",
+            params!["diagnostic-v1", event_json],
+        )
+        .into_valid();
+    drop(connection);
+
+    let store = DiagnosticStore::open(&path).into_valid();
+    let records = store.query(&DiagnosticQuery::default()).into_valid();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].diagnostic_id.as_str(), "diagnostic-v1");
+    store
+        .report_health_failure(NewDiagnosticHealthFailure {
+            component: DiagnosticHealthComponent::Exporter,
+            context: health_context("trace-v1"),
+            resource_refs: vec!["diagnostic-v1".to_owned()],
+            occurred_at: Timestamp::from_unix_millis(2),
+        })
+        .into_valid();
+    drop(store);
+
+    let connection = Connection::open(&path).into_valid();
+    let version = connection
+        .query_row(
+            "SELECT schema_version FROM diagnostic_schema_info WHERE singleton = 1",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .into_valid();
+    assert_eq!(version, 2);
+    let health_count = connection
+        .query_row(
+            "SELECT COUNT(*) FROM diagnostic_health_records",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .into_valid();
+    assert_eq!(health_count, 1);
+}
+
+fn valid_new_diagnostic(trace_id: &str, started_at: i64) -> NewOperationDiagnostic {
+    NewOperationDiagnostic {
+        context: health_context(trace_id),
+        parent_diagnostic_id: None,
+        operation_kind: OperationKind::LedgerAppend,
+        stage: OperationStage::Persistence,
+        resource_refs: vec![format!("resource-{trace_id}")],
+        started_at: Timestamp::from_unix_millis(started_at),
+        attempt: 1,
+        payload: None,
+    }
+}
+
+fn health_context(trace_id: &str) -> DiagnosticContext {
+    DiagnosticContext {
+        scenario_id: Some("E2E-OBS-003".to_owned()),
+        trace_id: Some(TraceId::parse(trace_id).into_valid()),
+        thread_id: Some(ThreadId::parse(format!("thread-{trace_id}")).into_valid()),
+        run_id: Some(RunId::parse(format!("run-{trace_id}")).into_valid()),
+        turn_id: Some(TurnId::parse(format!("turn-{trace_id}")).into_valid()),
+        call_ref: Some(CallRef::parse(format!("call-{trace_id}")).into_valid()),
+        resource_refs: vec![format!("resource-{trace_id}")],
+        ..DiagnosticContext::default()
+    }
+}
+
+fn valid_operation_record(
+    diagnostic_id: &str,
+    trace_id: &str,
+    started_at: i64,
+) -> OperationDiagnostic {
+    OperationDiagnostic {
+        diagnostic_id: arcwise_contracts::DiagnosticId::parse(diagnostic_id).into_valid(),
+        trace_id: TraceId::parse(trace_id).into_valid(),
+        parent_diagnostic_id: None,
+        operation_kind: OperationKind::LedgerAppend,
+        stage: OperationStage::Persistence,
+        status: DiagnosticStatus::Started,
+        scenario_id: Some("E2E-OBS-003".to_owned()),
+        thread_id: None,
+        run_id: None,
+        turn_id: None,
+        call_ref: None,
+        resource_refs: vec![format!("resource-{trace_id}")],
+        causation_command_id: None,
+        ledger_event_refs: Vec::new(),
+        started_at: Timestamp::from_unix_millis(started_at),
+        ended_at: None,
+        attempt: 1,
+        payload: None,
+        outcome: DiagnosticOutcome::default(),
+        failure: None,
+    }
+}
+
+fn boundary_failure<T>(
+    result: Result<T, DiagnosticStoreError>,
+) -> arcwise_runtime::DiagnosticBoundaryFailure {
+    match result {
+        Err(DiagnosticStoreError::Boundary(failure)) => failure,
+        Ok(_) => {
+            eprintln!("expected diagnostic boundary failure");
+            std::process::abort();
+        }
+        Err(error) => {
+            eprintln!("unexpected error: {error:?}");
+            std::process::abort();
+        }
+    }
 }
 
 fn succeeded_at(ended_at: i64) -> TerminalDiagnostic {

@@ -1,6 +1,6 @@
 # Arcwise 双版本模块架构
 
-状态：Draft v3.22（架构层、组件分工与交付门禁已确认）
+状态：Draft v3.23（架构层、组件分工与交付门禁已确认）
 日期：2026-08-10
 架构单一事实源：本文档
 已确认组件分工：`CO1-CO48`
@@ -3480,9 +3480,11 @@ pub struct DiagnosticFailure {
 
 Phase 0 当前已启用的实现仍遵守“四个真实 crate”的边界：公共 `DiagnosticId`、`TraceId`、`DiagnosticContext`、operation/stage/status 枚举和查询结果由 `arcwise-contracts` 定义；append-only diagnostic store 暂时是 `arcwise-runtime` 的内部模块，不提前创建空的 `arcwise-observability` crate。Engine 构造时必须显式取得一个 `DiagnosticStore`，调用方不能退化为无诊断运行；TUI/后续 Desktop 生产装配必须给它持久化路径，内存 store 只用于测试。
 
-当前 diagnostic store 使用独立的 SQLite schema v1。它只追加 `started`、单一 terminal 和 payload-retention tombstone 事件，查询结果由事件 fold 得到；不更新或删除旧事件，也不成为可重放的领域事实源。store 可按 diagnostic、trace、Thread/Run/Turn、call/resource、operation/stage/status、error/cause 和时间过滤，并从 call/resource 展开父子操作树。payload 清理只移除受控 `PayloadRef`，保留 hash、关系和 tombstone；重启后查询语义不变。
+当前 diagnostic store 使用独立的 SQLite schema v2。主诊断流只追加 `started`、单一 terminal 和 payload-retention tombstone 事件，查询结果由事件 fold 得到；独立 health 流只追加 context、schema、redaction 和 exporter failure。两条流使用不同的表，主流即使出现无法解析的记录，health 查询仍必须可用。v1 store 打开时在一个事务内新增 health 表并升级版本，既有主流记录保持不变；未知版本或缺失 v2 表直接失败。store 可按 diagnostic、trace、Thread/Run/Turn、call/resource、operation/stage/status、error/cause 和时间过滤主流，也可按 health ID、component、stable error code、context、resource 和时间查询 health；health 记录总数提供本地单调失败计数。两条流都不更新或删除旧记录，也不成为可重放的领域事实源。payload 清理只移除受控 `PayloadRef`，保留 hash、关系和 tombstone；重启后查询语义不变。
 
-本切片已接入 Model attempt、Tool validation/execution 和 Provenance validation。调用方通过 `submit_text_with_context` 显式传入 context，Runtime 校验并补齐本次生成的 Thread/Run/Turn/call/command ID；普通 `submit_text` 为单进程调用生成新的 trace。Tool validation、Tool execution、第二次 Model call 和 Provenance validation 是首个 Model attempt 的受测子操作；父操作不能在仍有 started 子操作时结束。终态只在对应 Ledger terminal event 成功提交后写入 diagnostic stream，并保存相关 event ref；正文不写诊断。恢复流程在提交 `RunRecoveryAborted` 后按子到父顺序把未结束操作标记为 `abandoned`，保留 `outcome_unknown`，迟到 worker 不得再追加第二个终态。跨进程协议、diagnostic health/export、授权 bundle 和 TUI/Desktop 诊断入口尚未在本切片启用，不能据此把完整 `E2E-OBS-003` 标为通过。
+本切片已接入 Model attempt、Tool validation/execution 和 Provenance validation。调用方通过 `submit_text_with_context` 显式传入 context，Runtime 校验并补齐本次生成的 Thread/Run/Turn/call/command ID；普通 `submit_text` 为单进程调用生成新的 trace。Tool validation、Tool execution、第二次 Model call 和 Provenance validation 是首个 Model attempt 的受测子操作；父操作不能在仍有 started 子操作时结束。终态只在对应 Ledger terminal event 成功提交后写入 diagnostic stream，并保存相关 event ref；正文不写诊断。恢复流程在提交 `RunRecoveryAborted` 后按子到父顺序把未结束操作标记为 `abandoned`，保留 `outcome_unknown`，迟到 worker 不得再追加第二个终态。
+
+进程内 diagnostic health boundary 也已启用：缺失或冲突的 `DiagnosticContext`、无法 fold 的主流 schema，以及 redaction/exporter adapter 失败，都会先追加带独立 health ID 的固定安全记录，再把同一 ID 和 stable `ErrorCode` 返回调用方。adapter 原始错误不进入 health record 或返回错误；成功的 guarded operation 不产生失败记录。当前尚未启用跨进程 context header、真实诊断 exporter、授权 bundle 和 TUI/Desktop 诊断入口，因此不能据此把完整 `E2E-OBS-003` 标为通过。
 
 ### 19.3 用户和运维查询
 

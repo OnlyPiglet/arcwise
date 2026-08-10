@@ -2,8 +2,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    CallRef, CheckpointRef, CommandId, DiagnosticId, EventId, ExternalSideEffectStatus, PayloadRef,
-    RunId, Sha256Digest, ThreadId, Timestamp, TraceEventId, TraceId, TurnId,
+    CallRef, CheckpointRef, CommandId, DiagnosticHealthId, DiagnosticId, EventId,
+    ExternalSideEffectStatus, PayloadRef, RunId, Sha256Digest, ThreadId, Timestamp, TraceEventId,
+    TraceId, TurnId,
 };
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
@@ -112,6 +113,37 @@ pub enum FailureClass {
     Runtime,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiagnosticHealthComponent {
+    Context,
+    Schema,
+    Redaction,
+    Exporter,
+}
+
+impl DiagnosticHealthComponent {
+    #[must_use]
+    pub const fn error_code(self) -> ErrorCode {
+        match self {
+            Self::Context => ErrorCode::DiagnosticContextInvalid,
+            Self::Schema => ErrorCode::DiagnosticSchemaInvalid,
+            Self::Redaction => ErrorCode::DiagnosticRedactionFailure,
+            Self::Exporter => ErrorCode::DiagnosticExporterFailure,
+        }
+    }
+
+    #[must_use]
+    pub const fn safe_summary(self) -> &'static str {
+        match self {
+            Self::Context => "diagnostic context validation failed",
+            Self::Schema => "diagnostic schema validation failed",
+            Self::Redaction => "diagnostic redaction failed",
+            Self::Exporter => "diagnostic export failed",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DiagnosticContext {
@@ -198,6 +230,39 @@ pub struct DiagnosticQuery {
     pub cause_diagnostic_id: Option<DiagnosticId>,
     pub started_at_or_after: Option<Timestamp>,
     pub started_before: Option<Timestamp>,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagnosticHealthRecord {
+    pub health_id: DiagnosticHealthId,
+    pub component: DiagnosticHealthComponent,
+    pub error_code: ErrorCode,
+    pub safe_summary: String,
+    pub scenario_id: Option<String>,
+    pub trace_id: Option<TraceId>,
+    pub thread_id: Option<ThreadId>,
+    pub run_id: Option<RunId>,
+    pub turn_id: Option<TurnId>,
+    pub call_ref: Option<CallRef>,
+    pub resource_refs: Vec<String>,
+    pub occurred_at: Timestamp,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagnosticHealthQuery {
+    pub health_id: Option<DiagnosticHealthId>,
+    pub component: Option<DiagnosticHealthComponent>,
+    pub error_code: Option<ErrorCode>,
+    pub trace_id: Option<TraceId>,
+    pub thread_id: Option<ThreadId>,
+    pub run_id: Option<RunId>,
+    pub turn_id: Option<TurnId>,
+    pub call_ref: Option<CallRef>,
+    pub resource_ref: Option<String>,
+    pub occurred_at_or_after: Option<Timestamp>,
+    pub occurred_before: Option<Timestamp>,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
