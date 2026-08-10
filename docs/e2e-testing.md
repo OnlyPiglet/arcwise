@@ -1,6 +1,6 @@
 # Arcwise 端到端自动化测试策略
 
-状态：Normative v1.15
+状态：Normative v1.16
 日期：2026-08-10
 架构定义：[architecture.md](architecture.md)
 功能范围：[feature-checklist.md](feature-checklist.md)
@@ -75,6 +75,8 @@ Fault injection 必须位于命名明确、可观测的真实边界，例如 eve
 - macOS Desktop 使用 XCUITest/Swift Testing 驱动真实 App 与签名测试 helper，并额外覆盖权限、窗口、菜单、VoiceOver 标识和平台生命周期；
 - Voice 使用固定 PCM/transcript/alignment fixture；少量设备级测试验证 AVFoundation 路径，不能用假波形替代真实 sample 断言；
 - Sandbox 同时运行 hermetic mock conformance 与 Apple Silicon 上的真实 strong-vm suite。
+
+Phase 0 TUI 黑盒 harness 固定使用 `portable-pty 0.9.0` 创建真实子进程终端，以 `vt100 0.15.2` 按终端 cell 语义解析 Ratatui 输出；不能直接在原始 ANSI byte stream 中搜索中文宽字符。场景使用本地 OpenAI-compatible SSE fixture 但经过真实 HTTP provider adapter，并在进程退出后只读检查持久 Ledger 和 diagnostic store。每次成功运行在 `target/e2e-evidence/` 写入不含正文的 JSON evidence 和由 `junit-report 0.9.1` 生成的 JUnit XML；CI 可通过 `ARCWISE_E2E_EVIDENCE_DIR` 指定保留目录。单个测试生成的局部证据不能替代场景中其他 test target 的 oracle，只有聚合包包含场景全部目标后才能在覆盖账本标为 `passing`。
 
 ## 4. CI 与发布门禁
 

@@ -1,6 +1,9 @@
 #![forbid(unsafe_code)]
 
-use std::sync::Arc;
+use std::{
+    io::{self, IsTerminal, Write},
+    sync::Arc,
+};
 
 use arcwise_contracts::{
     ClientInstanceId, CommandEnvelope, CommandId, EventScope, IdempotencyKey, LineageNodeKind,
@@ -8,9 +11,18 @@ use arcwise_contracts::{
 };
 use arcwise_providers::ModelProvider;
 use arcwise_runtime::{Engine, KeyStore};
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::{
+    cursor::{Hide, Show},
+    event::{
+        DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent, KeyEventKind,
+        KeyModifiers,
+    },
+    execute,
+    terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
+};
 use ratatui::{
-    Frame,
+    Frame, Terminal,
+    backend::CrosstermBackend,
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
@@ -330,6 +342,14 @@ impl<C: RuntimeClient> TuiApp<C> {
         }
     }
 
+    pub fn handle_paste(&mut self, text: &str) {
+        if let Some(search) = &mut self.command_search {
+            search.push_str(text);
+        } else {
+            self.composer.push_str(text);
+        }
+    }
+
     pub fn render(&self, frame: &mut Frame<'_>) {
         let outer = Layout::default()
             .direction(Direction::Vertical)
@@ -516,6 +536,164 @@ impl<C: RuntimeClient> TuiApp<C> {
             ),
             area,
         );
+    }
+}
+
+pub fn run_fullscreen<C: RuntimeClient>(app: &mut TuiApp<C>) -> Result<(), TuiTerminalError> {
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        return Err(TuiTerminalError::InteractiveTerminalRequired);
+    }
+
+    enable_raw_mode().map_err(TuiTerminalError::enable_raw)?;
+    let mut stdout = io::stdout();
+    if let Err(error) = execute!(stdout, EnterAlternateScreen, EnableBracketedPaste, Hide) {
+        return match restore_without_terminal() {
+            Ok(()) => Err(TuiTerminalError::enter_screen(error)),
+            Err(restore_error) => Err(TuiTerminalError::OperationAndRestore {
+                operation: format!("terminal screen initialization failed: {error}"),
+                restore: restore_error,
+            }),
+        };
+    }
+
+    let mut terminal = match Terminal::new(CrosstermBackend::new(stdout)) {
+        Ok(terminal) => terminal,
+        Err(error) => {
+            let restore = restore_without_terminal();
+            return match restore {
+                Ok(()) => Err(TuiTerminalError::initialize(error)),
+                Err(restore) => Err(TuiTerminalError::OperationAndRestore {
+                    operation: format!("terminal backend initialization failed: {error}"),
+                    restore,
+                }),
+            };
+        }
+    };
+
+    let operation = run_event_loop(app, &mut terminal);
+    let restore = restore_terminal(&mut terminal);
+    match (operation, restore) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(operation), Ok(())) => Err(operation),
+        (Ok(()), Err(restore)) => Err(TuiTerminalError::Restore(restore)),
+        (Err(operation), Err(restore)) => Err(TuiTerminalError::OperationAndRestore {
+            operation: operation.to_string(),
+            restore,
+        }),
+    }
+}
+
+fn run_event_loop<C: RuntimeClient>(
+    app: &mut TuiApp<C>,
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+) -> Result<(), TuiTerminalError> {
+    loop {
+        terminal
+            .draw(|frame| app.render(frame))
+            .map_err(TuiTerminalError::draw)?;
+        if app.should_quit() {
+            return Ok(());
+        }
+        match crossterm::event::read().map_err(TuiTerminalError::read_event)? {
+            Event::Key(key) if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) => {
+                app.handle_key(key);
+            }
+            Event::Resize(width, height) => terminal
+                .resize(Rect::new(0, 0, width, height))
+                .map_err(TuiTerminalError::resize)?,
+            Event::Paste(text) => app.handle_paste(&text),
+            Event::FocusGained | Event::FocusLost | Event::Mouse(_) | Event::Key(_) => {}
+        }
+    }
+}
+
+fn restore_terminal(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>) -> Result<(), String> {
+    let mut failures = Vec::new();
+    if let Err(error) = execute!(
+        terminal.backend_mut(),
+        Show,
+        DisableBracketedPaste,
+        LeaveAlternateScreen
+    ) {
+        failures.push(format!("screen restore failed: {error}"));
+    }
+    if let Err(error) = terminal.backend_mut().flush() {
+        failures.push(format!("terminal flush failed: {error}"));
+    }
+    if let Err(error) = disable_raw_mode() {
+        failures.push(format!("raw mode restore failed: {error}"));
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("; "))
+    }
+}
+
+fn restore_without_terminal() -> Result<(), String> {
+    let mut failures = Vec::new();
+    let mut stdout = io::stdout();
+    if let Err(error) = execute!(stdout, Show, DisableBracketedPaste, LeaveAlternateScreen) {
+        failures.push(format!("screen restore failed: {error}"));
+    }
+    if let Err(error) = stdout.flush() {
+        failures.push(format!("terminal flush failed: {error}"));
+    }
+    if let Err(error) = disable_raw_mode() {
+        failures.push(format!("raw mode restore failed: {error}"));
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("; "))
+    }
+}
+
+#[derive(Clone, Debug, Error, PartialEq, Eq)]
+pub enum TuiTerminalError {
+    #[error("interactive mode requires terminal stdin and stdout")]
+    InteractiveTerminalRequired,
+    #[error("terminal raw mode could not be enabled: {0}")]
+    EnableRaw(String),
+    #[error("terminal screen could not be initialized: {0}")]
+    EnterScreen(String),
+    #[error("terminal backend could not be initialized: {0}")]
+    Initialize(String),
+    #[error("terminal frame could not be drawn: {0}")]
+    Draw(String),
+    #[error("terminal event could not be read: {0}")]
+    ReadEvent(String),
+    #[error("terminal could not be resized: {0}")]
+    Resize(String),
+    #[error("terminal state could not be restored: {0}")]
+    Restore(String),
+    #[error("{operation}; terminal restore also failed: {restore}")]
+    OperationAndRestore { operation: String, restore: String },
+}
+
+impl TuiTerminalError {
+    fn enable_raw(error: io::Error) -> Self {
+        Self::EnableRaw(error.to_string())
+    }
+
+    fn enter_screen(error: io::Error) -> Self {
+        Self::EnterScreen(error.to_string())
+    }
+
+    fn initialize(error: io::Error) -> Self {
+        Self::Initialize(error.to_string())
+    }
+
+    fn draw(error: io::Error) -> Self {
+        Self::Draw(error.to_string())
+    }
+
+    fn read_event(error: io::Error) -> Self {
+        Self::ReadEvent(error.to_string())
+    }
+
+    fn resize(error: io::Error) -> Self {
+        Self::Resize(error.to_string())
     }
 }
 

@@ -71,7 +71,8 @@
       "executionProfile": "tui-hermetic",
       "testTargets": [
         {"package": "arcwise-runtime", "testTarget": "e2e_text_run", "testFunction": "text_run_publishes_once_with_complete_lineage_and_one_termination"},
-        {"package": "arcwise-tui", "testTarget": "in_process_runtime", "testFunction": "in_process_client_submits_to_engine_and_projects_real_tool_and_lineage_data"}
+        {"package": "arcwise-tui", "testTarget": "in_process_runtime", "testFunction": "in_process_client_submits_to_engine_and_projects_real_tool_and_lineage_data"},
+        {"package": "arcwise-tui", "testTarget": "pty_process", "testFunction": "real_tui_process_submits_unicode_resizes_searches_and_restores_terminal"}
       ],
       "evidenceBundle": null
     },

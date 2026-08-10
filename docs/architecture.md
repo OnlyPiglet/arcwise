@@ -1,6 +1,6 @@
 # Arcwise 双版本模块架构
 
-状态：Draft v3.23（架构层、组件分工与交付门禁已确认）
+状态：Draft v3.24（架构层、组件分工与交付门禁已确认）
 日期：2026-08-10
 架构单一事实源：本文档
 已确认组件分工：`CO1-CO48`
@@ -2782,6 +2782,10 @@ TUI 默认在同一进程内使用 Runtime SDK。所有事件先进入统一 eve
 
 TUI 的 Run、Message、Artifact、错误、权限和 Provenance 视图只来自公共投影；滚动位置、焦点、选区、筛选和未发送草稿是本地 presentation state。需要跨重启恢复的草稿用平台 secure-store 管理的独立 client-state key 加密，不能写入 Ledger 或混入非交互命令输出。event gap、hash mismatch 或 projection version 不兼容时，TUI 停止 mutation、标记当前视图未同步并 replay；不能继续拿旧缓存显示为最新结果。
 
+Phase 0 的 `arcwise` 可执行文件已经使用真实进程入口装配 `StoreOwnerLock`、持久 SQLite Ledger、加密 payload store、持久 wrapped-key state、独立 diagnostic store、公开 Base Agent Policy 和 OpenAI-compatible SSE provider。启动时扫描并明确终止旧的未完成 Run，但不自动创建 continuation。交互终端启用 raw mode、alternate screen 和 bracketed paste；正常退出以及 draw/event/resize 失败路径都尝试恢复光标、主屏幕和 raw mode，恢复自身失败会与原错误一起返回。当前全屏界面仍是 Phase 0 的 Conversation/Composer/Run/Tool/来源最小闭环，工作区恢复、四组完整导航、非交互命令、异步进度/停止和工作区级 Artifact 操作尚未完成，不能把 `TUI-001..011` 标为整体通过。
+
+TUI 启动参数只保存非秘密配置。payload wrapping key 和可选 provider credential 必须由用户配置的独立可执行 adapter 从 stdout 提供；TUI 不经 shell 启动它、不传 stdin、不采集 stderr，不把输出写入参数、环境、日志、SQLite 或诊断，并把读取上限固定为 4096 bytes。命令失败、输出超限、编码错误、空 credential 或非 32-byte hexadecimal wrapping key 都使启动失败；超限进程先终止再等待，不能因填满 pipe 而挂起。该窄边界允许 TUI 对接用户选择的公共 secure-store/credential-store adapter，不把命令路径本身冒充 credential，也不改变 `key-store` 与 provider/Tool credential 两个领域的所有权。后续正式 credential broker 切片仍需把 provider 每次调用改为 opaque handle 的单次解析。
+
 Phase 0 不构建或测试空的 helper transport。Desktop 切片激活 public `arcwise-runtime` helper 后，TUI 才可以在测试或故障隔离模式连接 helper；两个模式必须共享 command/event schema、行为 fixtures 和 golden projection，并产生相同的领域结果。
 
 ## 14. Arcwise Desktop 公共边界
@@ -3773,7 +3777,7 @@ Arcwise 将端到端自动化作为纵向切片和发布的强制门禁。规范
 - 在 `arcwise-contracts` 定义首条闭环实际使用的 ID、command、event 和 typed error；
 - 在 `arcwise-runtime` 内实现 E/T/C/S/L/V 六个 module、单 owner reducer 和 SQLite append-only ledger；
 - 接入一个支持显式 cancellation token 的 OpenAI-compatible LLM provider；provider 使用 SSE `start -> delta* -> end`，Runtime 负责 Unicode-safe durable delta；不实现重试、fallback 或 provider catalog；
-- TUI 支持提交文本、显示 Run 状态、最终文本、Tool 结果和显式错误；
+- TUI 使用真实全屏进程入口和进程内 Runtime 提交文本，显示 Run 状态、最终文本、Tool 结果、范围来源和显式错误；PTY 场景验证 Unicode 输入、resize、命令搜索、退出恢复和持久 Ledger/diagnostic 结果；
 - 定义最小 `LineageNode`、`DerivationEdge` 和 selector mapping；最终文本的每个范围至少映射到 UserInput、ModelGeneration 或 ToolObservation origin，并能通过 `lineage.ancestors` 递归到合法 root；引用未知 origin、出现 cycle 或 root closure 不完整时拒绝发布；
 - 用确定性 fake provider 完成端到端测试。
 - 建立 `docs/e2e-testing.md` 定义的黑盒 harness，以 `docs/e2e-coverage.json` 维护覆盖账本，并生成机器可读报告和 Phase 0 全部 required 场景证据；
