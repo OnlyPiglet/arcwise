@@ -1,17 +1,16 @@
 use std::collections::BTreeMap;
 
 use arcwise_contracts::{
-    ArtifactAudience, ArtifactRef, ArtifactRole, CallRef, CheckpointRef, CommitPosition,
-    DomainEvent, ErrorCode, EventEnvelope, EventScope, InteractionId, InteractionState,
-    InteractionView, LineageNodeId, MessageContentType, MessageId, RunId, RunSnapshot, RunStatus,
-    RunTermination, Sha256Digest, ThreadId, TurnId,
+    CallRef, CheckpointRef, CommitPosition, DomainEvent, ErrorCode, EventEnvelope, EventScope,
+    InteractionId, InteractionState, InteractionView, MessageContentType, MessageId, RunId,
+    RunSnapshot, RunStatus, RunTermination, Sha256Digest, ThreadId, TurnId,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::{ReducerError, RunProjection};
+use crate::{ArtifactError, ArtifactState, ArtifactView, ReducerError, RunProjection};
 
-pub const PROJECTION_VERSION: u64 = 4;
+pub const PROJECTION_VERSION: u64 = 5;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -82,30 +81,16 @@ pub struct MessageView {
     pub aborted_error_code: Option<ErrorCode>,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ArtifactView {
-    pub artifact_ref: ArtifactRef,
-    pub run_id: RunId,
-    pub turn_id: TurnId,
-    pub role: ArtifactRole,
-    pub audience: ArtifactAudience,
-    pub content_hash: Sha256Digest,
-    pub lineage_node_id: LineageNodeId,
-    pub validated: bool,
-    pub published: bool,
-}
-
 pub fn build_projection(events: &[EventEnvelope]) -> Result<ProjectionSnapshot, ProjectionError> {
     validate_global_positions(events)?;
     let mut runs = BTreeMap::<RunId, RunProjection>::new();
     let mut messages = BTreeMap::<MessageId, MessageView>::new();
-    let mut artifacts = BTreeMap::<ArtifactRef, ArtifactView>::new();
+    let mut artifacts = ArtifactState::default();
     let mut interactions = BTreeMap::<InteractionId, InteractionView>::new();
 
     for envelope in events {
         fold_message(&mut messages, envelope)?;
-        fold_artifact(&mut artifacts, envelope)?;
+        artifacts.apply_event_batch(std::slice::from_ref(envelope), true)?;
         fold_interaction(&mut interactions, envelope)?;
         let Some(run_id) = envelope.run_id.as_ref() else {
             continue;
@@ -151,7 +136,7 @@ pub fn build_projection(events: &[EventEnvelope]) -> Result<ProjectionSnapshot, 
         })
         .collect::<Result<_, ProjectionError>>()?;
     let messages: Vec<_> = messages.into_values().collect();
-    let artifacts: Vec<_> = artifacts.into_values().collect();
+    let artifacts = artifacts.into_views();
     let interactions: Vec<_> = interactions.into_values().collect();
     let as_of_commit_position = events.last().map(|event| event.commit_position);
     let state_hash = hash_state(
@@ -375,64 +360,6 @@ fn ensure_message_open(message: &MessageView) -> Result<(), ProjectionError> {
         return Err(ProjectionError::MessageAlreadyTerminal(
             message.message_id.clone(),
         ));
-    }
-    Ok(())
-}
-
-fn fold_artifact(
-    artifacts: &mut BTreeMap<ArtifactRef, ArtifactView>,
-    envelope: &EventEnvelope,
-) -> Result<(), ProjectionError> {
-    match &envelope.event {
-        DomainEvent::ArtifactSealed {
-            artifact_ref,
-            role,
-            audience,
-            content_hash,
-            lineage_node_id,
-        } => {
-            let (run_id, turn_id) = run_and_turn(envelope)?;
-            if artifacts
-                .insert(
-                    artifact_ref.clone(),
-                    ArtifactView {
-                        artifact_ref: artifact_ref.clone(),
-                        run_id,
-                        turn_id,
-                        role: *role,
-                        audience: *audience,
-                        content_hash: content_hash.clone(),
-                        lineage_node_id: lineage_node_id.clone(),
-                        validated: false,
-                        published: false,
-                    },
-                )
-                .is_some()
-            {
-                return Err(ProjectionError::DuplicateArtifact(artifact_ref.clone()));
-            }
-        }
-        DomainEvent::ArtifactValidated { artifact_ref } => {
-            let artifact = artifacts
-                .get_mut(artifact_ref)
-                .ok_or_else(|| ProjectionError::UnknownArtifact(artifact_ref.clone()))?;
-            artifact.validated = true;
-        }
-        DomainEvent::ArtifactPublished {
-            artifact_ref,
-            content_hash,
-        } => {
-            let artifact = artifacts
-                .get_mut(artifact_ref)
-                .ok_or_else(|| ProjectionError::UnknownArtifact(artifact_ref.clone()))?;
-            if !artifact.validated || artifact.content_hash != *content_hash {
-                return Err(ProjectionError::ArtifactPublicationInvalid(
-                    artifact_ref.clone(),
-                ));
-            }
-            artifact.published = true;
-        }
-        _ => {}
     }
     Ok(())
 }
@@ -664,12 +591,8 @@ pub enum ProjectionError {
     MessageAbortStateMismatch(MessageId),
     #[error("message {0} already has a terminal event")]
     MessageAlreadyTerminal(MessageId),
-    #[error("artifact {0} was sealed more than once")]
-    DuplicateArtifact(ArtifactRef),
-    #[error("artifact {0} does not exist")]
-    UnknownArtifact(ArtifactRef),
-    #[error("artifact {0} publication is inconsistent with its sealed state")]
-    ArtifactPublicationInvalid(ArtifactRef),
+    #[error("artifact projection failed: {0}")]
+    Artifact(#[from] ArtifactError),
     #[error("interaction {0} is outside Thread scope")]
     InteractionOutsideThread(InteractionId),
     #[error("interaction {0} has an invalid request")]

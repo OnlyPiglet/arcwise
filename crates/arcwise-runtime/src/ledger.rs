@@ -5,13 +5,17 @@ use std::{
 
 use arcwise_contracts::{
     CommandEnvelope, CommandId, CommitPosition, DomainEvent, EventEnvelope, EventId, EventScope,
-    IdempotencyKey, PayloadDescriptor, PayloadRef, RunId, Sha256Digest, Timestamp, TurnId,
+    IdempotencyKey, PayloadDescriptor, PayloadPurpose, PayloadRef, RunId, Sha256Digest, Timestamp,
+    TurnId,
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::{LineageError, LineageGraph, PROJECTION_VERSION, ProjectionSnapshot, build_projection};
+use crate::{
+    ArtifactError, ArtifactState, LineageError, LineageGraph, PROJECTION_VERSION,
+    ProjectionSnapshot, build_projection,
+};
 
 pub(crate) const SCHEMA_VERSION: u64 = 2;
 const MAX_REPLAY_LIMIT: usize = 10_000;
@@ -265,7 +269,10 @@ impl SqliteLedger {
                 .ok_or(LedgerError::PositionOverflow)?;
         }
 
-        validate_canonical_lineage(&transaction, &staged_events)?;
+        let existing_events = load_transaction_events(&transaction)?;
+        validate_canonical_lineage(&existing_events, &staged_events)?;
+        validate_canonical_artifacts(&existing_events, &staged_events)?;
+        validate_artifact_payload_descriptors(&transaction, &staged_events)?;
         for event in &staged_events {
             insert_event(&transaction, &scope_key, event)?;
         }
@@ -767,10 +774,9 @@ fn next_commit_position(transaction: &rusqlite::Transaction<'_>) -> Result<u64, 
 }
 
 fn validate_canonical_lineage(
-    transaction: &rusqlite::Transaction<'_>,
+    existing: &[EventEnvelope],
     staged_events: &[EventEnvelope],
 ) -> Result<(), LedgerError> {
-    let existing = load_transaction_events(transaction)?;
     let mut graph = LineageGraph::default();
     let mut batch_start = 0;
     while batch_start < existing.len() {
@@ -787,6 +793,69 @@ fn validate_canonical_lineage(
         batch_start = batch_end;
     }
     graph.apply_event_batch(staged_events)?;
+    Ok(())
+}
+
+fn validate_canonical_artifacts(
+    existing: &[EventEnvelope],
+    staged_events: &[EventEnvelope],
+) -> Result<(), LedgerError> {
+    let mut state = ArtifactState::default();
+    state.apply_event_batch(existing, true)?;
+    state.apply_event_batch(staged_events, false)?;
+    Ok(())
+}
+
+fn validate_artifact_payload_descriptors(
+    transaction: &rusqlite::Transaction<'_>,
+    staged_events: &[EventEnvelope],
+) -> Result<(), LedgerError> {
+    for envelope in staged_events {
+        let DomainEvent::ArtifactSealed {
+            artifact_ref,
+            payload_ref: Some(payload_ref),
+            media_type: Some(media_type),
+            byte_length: Some(byte_length),
+            content_hash,
+            ..
+        } = &envelope.event
+        else {
+            continue;
+        };
+        let descriptor_json: Option<String> = transaction
+            .query_row(
+                "SELECT descriptor_json FROM payloads WHERE payload_ref = ?1",
+                [payload_ref.as_str()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(LedgerError::sqlite)?;
+        let descriptor_json =
+            descriptor_json.ok_or_else(|| ArtifactError::PayloadDescriptorUnknown {
+                artifact_ref: artifact_ref.clone(),
+                payload_ref: payload_ref.clone(),
+            })?;
+        let descriptor: PayloadDescriptor =
+            serde_json::from_str(&descriptor_json).map_err(LedgerError::serialization)?;
+        if descriptor.purpose != PayloadPurpose::Artifact {
+            return Err(ArtifactError::PayloadPurposeMismatch {
+                artifact_ref: artifact_ref.clone(),
+                payload_ref: payload_ref.clone(),
+            }
+            .into());
+        }
+        if descriptor.payload_ref != *payload_ref
+            || descriptor.media_type != *media_type
+            || descriptor.byte_length != *byte_length
+            || descriptor.content_hash != *content_hash
+        {
+            return Err(ArtifactError::PayloadDescriptorMismatch {
+                artifact_ref: artifact_ref.clone(),
+                payload_ref: payload_ref.clone(),
+            }
+            .into());
+        }
+    }
     Ok(())
 }
 
@@ -1044,6 +1113,8 @@ pub enum LedgerError {
     GlobalPositionInvalid,
     #[error("canonical lineage validation failed: {0}")]
     Lineage(#[from] LineageError),
+    #[error("canonical artifact validation failed: {0}")]
+    Artifact(#[from] ArtifactError),
     #[error("persisted data is invalid: {0}")]
     InvalidPersistedData(String),
     #[error("schema version {0} is not supported")]

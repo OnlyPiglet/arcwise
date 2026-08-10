@@ -52,8 +52,11 @@ pub enum DomainEventKind {
     DerivationEdgeCreated,
     ProvenanceRejected,
     ArtifactSealed,
+    ArtifactValidationStarted,
     ArtifactValidated,
     ArtifactPublished,
+    ArtifactRejected,
+    ArtifactSuperseded,
     RunTerminated,
 }
 
@@ -112,8 +115,11 @@ impl DomainEvent {
             Self::DerivationEdgeCreated(_) => DomainEventKind::DerivationEdgeCreated,
             Self::ProvenanceRejected { .. } => DomainEventKind::ProvenanceRejected,
             Self::ArtifactSealed { .. } => DomainEventKind::ArtifactSealed,
+            Self::ArtifactValidationStarted { .. } => DomainEventKind::ArtifactValidationStarted,
             Self::ArtifactValidated { .. } => DomainEventKind::ArtifactValidated,
             Self::ArtifactPublished { .. } => DomainEventKind::ArtifactPublished,
+            Self::ArtifactRejected { .. } => DomainEventKind::ArtifactRejected,
+            Self::ArtifactSuperseded { .. } => DomainEventKind::ArtifactSuperseded,
             Self::RunTerminated(_) => DomainEventKind::RunTerminated,
         }
     }

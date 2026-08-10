@@ -1,6 +1,6 @@
 # Arcwise 端到端自动化测试策略
 
-状态：Normative v1.23
+状态：Normative v1.24
 日期：2026-08-10
 架构定义：[architecture.md](architecture.md)
 功能范围：[feature-checklist.md](feature-checklist.md)
@@ -143,6 +143,7 @@ Phase 1 激活自动重试或 Runtime 人工确认前，下列场景成为 requi
 | `E2E-HITL-003` | `HITL-004` | TUI 把待确认请求显示为可操作状态，明确列出 Tool、影响类型和参数 hash，并在等待期间锁定 Composer；重启后从当前 Thread 恢复同一请求，不伪造用户消息。allow 恢复同一 Run 且只执行一次 Tool；deny/cancel 使用各自命令；提交失败保留待处理状态与错误，不能显示成空成功或丢失请求 |
 | `E2E-TOOL-001` | `TOOL-002`, `TOOL-006`, `TOOL-011`, `MODEL-005`, `PROV-009` | 一个 Model 响应按固定顺序返回两个 ToolCall；Runtime 在 dispatch 前校验整批名称和参数，任一无效时全部保持未执行。合法批次为每项保留独立 provider call ID、逻辑 call ref、attempt、result 和 Observation，完成后把两份一一对应的结果共同交给下一次 Model 请求，并让最终 lineage 覆盖两份 Observation；后项执行失败或被停止时，Run 终止仍汇总并引用前项已经发生的影响，不能把部分成功写成整批未生效；批量批准后停止当前项时，所有已写入但尚未 dispatch 的后续 ToolCall 都以 `not_dispatched` 闭合 |
 | `E2E-HITL-004` | `HITL-003`, `HITL-006`, `HITL-008`, `HITL-009`, `HITL-015`, `TOOL-011` | 同一 Model 响应的两个同风险状态改变型 ToolCall 在 dispatch 前形成一个持久确认，逐项保存 Tool、参数 hash、provider/call ref 和影响类型；进程重启仍恢复同一批次。allow 只消费一次确认，重新校验整批后每项恰好执行一次，并把全部结果共同交给下一次 Model；未批准、任一项失效或 request hash 不符时不得部分 dispatch |
+| `E2E-ART-002` | `ART-003`, `ART-004`, `ART-005`, `ART-013` | 最终文本同时形成独立加密 Artifact payload 和 Message payload，两个 purpose/ref 不可互换；`artifact.sealed` 固定 payload、media type、长度、hash、role、audience、lineage 和 producer，随后显式经过 `validating -> validated -> published`。Canonical commit 在同一事务核对 payload descriptor 存在、purpose 为 Artifact 且 media type、长度和 hash 完全一致；未知引用、借用其他用途 payload、descriptor 不一致、跳过 validating、重复封存、发布 hash 不匹配、intermediate 或非 user audience 发布都整批拒绝且不留下 command receipt。Ledger 与 projection 使用同一状态机；Phase 0 旧事件仍可重放但不能让新事件走旧兼容路径 |
 
 ## 7. Phase 2 Helper 与强隔离启用场景
 
@@ -175,8 +176,8 @@ Phase 3 激活完整 Provenance、Artifact revision、export 和 lineage query c
 | `E2E-LINEAGE-004` | `STORE-006`, `STORE-007`, `INV-016` | 在任意 projector commit 前后杀进程；DuckDB 从 watermark 幂等追平或全量重建，与 SQLite 在相同水位的结果/顺序/hash/redaction 一致，失败或 lag 不影响 Ledger 和 publication |
 | `E2E-SOURCE-001` | `PROV-004`, `PROV-005`, `PROV-019` | 捕获本地文件和网页后修改原内容；旧 Message/Evidence/Artifact 仍打开旧 revision，新采用创建新 revision，路径或 URL 不会把旧引用重定向到当前内容 |
 | `E2E-SOURCE-002` | `PROV-003`, `PROV-004`, `PROV-019`, `PROV-036`, `CHAT-015`, `OBS-005` | UserInput、本地文件、Tool result 和网页/API adapter 都只能返回原始 bytes/metadata，尝试直接提交 canonical Source 被拒绝；分别在读取中变更内容、复制、hash、加密封存、权限校验和原子提交处失败或杀进程，不能出现 Source revision 或可寻址半成品。成功重试只产生一个 immutable revision，并精确固定 bytes hash、Unicode code-point 长度、capture time、访问策略和 adapter Trace |
-| `E2E-PUB-001` | `PROV-016`, `PROV-017`, `PROV-018`, `PROV-027`, `PROV-028`, `ART-013` | 同一 unsupported factual claim 在普通 Expert 下以持久醒目标记发布，在证据型 Expert 下拒绝；任一 Origin 缺口或非法 ref 在两种模式都拒绝，且事件批不存在部分 published 状态 |
-| `E2E-ART-001` | `ART-002`, `ART-003`, `ART-007`, `ART-008`, `ART-009`, `PROV-021`, `PROV-022` | staging/stream 无 Artifact ID；封存后 revision 不可变，intermediate 晋级和 published correction 都创建新 revision、重新校验并保留旧内容/状态/来源及 supersedes 链 |
+| `E2E-PUB-001` | `PROV-016`, `PROV-017`, `PROV-018`, `PROV-027`, `PROV-028` | 同一 unsupported factual claim 在普通 Expert 下以持久醒目标记发布，在证据型 Expert 下拒绝；任一 Origin 缺口或非法 ref 在两种模式都拒绝，且事件批不存在部分 published 状态 |
+| `E2E-ART-001` | `ART-002`, `ART-007`, `ART-008`, `ART-009`, `PROV-021`, `PROV-022` | staging/stream 无 Artifact ID；封存后 revision 不可变，intermediate 晋级和 published correction 都创建新 revision、重新校验并保留旧内容/状态/来源及 supersedes 链 |
 | `E2E-EXPORT-001` | `ART-011`, `PROV-029`, `SES-029` | 导出包含 readable report、canonical manifest、digest 和逐文件 hash；修改、删除、重复路径或替换任一 entry 后验证失败；unsigned 显示 self-consistent/not-authenticated，包内测试公钥只能 valid-untrusted，加入调用方 trust store 后才是 valid-trusted |
 | `E2E-EXPORT-002` | `PROV-019`, `PROV-029`, `SES-029`, `OBS-004` | 无权、已删除、未选择和已脱敏内容以明确 omission/tombstone 进入 manifest 且不泄露标题/地址/selector/正文；Source payload、raw audio、诊断和 credential 不会越过用户选择或权限进入包 |
 | `E2E-EXPORT-003` | `PROV-029`, `PROV-037`, `SES-029`, `EVT-007`, `OBS-004` | 固定对象、exact revisions、Ledger 水位、权限、脱敏和 payload inclusion 得到不可变 plan hash；随后改变选择、权限、revision 或脱敏策略时旧 plan 失效并要求重新确认，客户端提交自制 report/manifest/digest 被拒绝。对目标写入、rename 和 completed event 前后故障注入不得留下可被识别为成功的半包；新进程中的公共独立 verifier 不信任生成端，能发现 report/manifest 范围不一致、entry/closure/digest/signature 任一篡改 |

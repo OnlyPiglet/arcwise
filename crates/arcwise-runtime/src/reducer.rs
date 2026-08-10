@@ -288,8 +288,11 @@ impl RunProjection {
             | DomainEvent::DerivationEdgeCreated(_)
             | DomainEvent::ProvenanceRejected { .. }
             | DomainEvent::ArtifactSealed { .. }
+            | DomainEvent::ArtifactValidationStarted { .. }
             | DomainEvent::ArtifactValidated { .. }
-            | DomainEvent::ArtifactPublished { .. } => {}
+            | DomainEvent::ArtifactPublished { .. }
+            | DomainEvent::ArtifactRejected { .. }
+            | DomainEvent::ArtifactSuperseded { .. } => {}
         }
         Ok(())
     }

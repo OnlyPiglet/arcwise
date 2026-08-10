@@ -237,9 +237,9 @@ ExpertTeam 是多个 Expert 的受控协作编排，拥有 Coordinator、成员�
 
 - [ ] `ART-001` Artifact 列表、搜索、筛选和预览
 - [ ] `ART-002` candidate import 和 content hash；candidate、流式草稿和普通文件尚无 Artifact 身份
-- [ ] `ART-003` sealing 创建稳定 Artifact revision；内容、role、audience 和 producer 不可原地修改
-- [ ] `ART-004` intermediate 和 deliverable role
-- [ ] `ART-005` runtime、team 和 user audience
+- [x] `ART-003` sealing 创建稳定 Artifact revision；内容、role、audience 和 producer 不可原地修改
+- [x] `ART-004` intermediate 和 deliverable role
+- [x] `ART-005` runtime、team 和 user audience
 - [ ] `ART-006` sealed、validating、validated、published、rejected、superseded 状态
 - [ ] `ART-007` intermediate 到 deliverable 创建新 revision 并引用实际采用的 intermediate
 - [ ] `ART-008` published Artifact 不可原地修改；旧 revision 内容、状态和来源永久保持
@@ -247,7 +247,7 @@ ExpertTeam 是多个 Expert 的受控协作编排，拥有 Coordinator、成员�
 - [ ] `ART-010` rejection reason 和 candidate hash
 - [ ] `ART-011` Artifact 下载、导出和固定
 - [ ] `ART-012` Artifact retention 和 payload cleanup
-- [ ] `ART-013` 只有 validated deliverable 可以 published
+- [x] `ART-013` 只有 validated deliverable 可以 published
 
 ## 11. 数据血缘溯源
 

@@ -28,6 +28,17 @@ pub enum ArtifactAudience {
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
+pub enum ArtifactStatus {
+    Sealed,
+    Validating,
+    Validated,
+    Published,
+    Rejected,
+    Superseded,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum MessageContentType {
     Text,
 }
@@ -371,8 +382,19 @@ pub enum DomainEvent {
         artifact_ref: crate::ArtifactRef,
         role: ArtifactRole,
         audience: ArtifactAudience,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        payload_ref: Option<PayloadRef>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        media_type: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        byte_length: Option<u64>,
         content_hash: Sha256Digest,
         lineage_node_id: crate::LineageNodeId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        producer_trace_event_id: Option<crate::TraceEventId>,
+    },
+    ArtifactValidationStarted {
+        artifact_ref: crate::ArtifactRef,
     },
     ArtifactValidated {
         artifact_ref: crate::ArtifactRef,
@@ -380,6 +402,15 @@ pub enum DomainEvent {
     ArtifactPublished {
         artifact_ref: crate::ArtifactRef,
         content_hash: Sha256Digest,
+    },
+    ArtifactRejected {
+        artifact_ref: crate::ArtifactRef,
+        candidate_hash: Sha256Digest,
+        error: SerializedError,
+    },
+    ArtifactSuperseded {
+        artifact_ref: crate::ArtifactRef,
+        superseded_by: crate::ArtifactRef,
     },
     RunTerminated(RunTermination),
 }

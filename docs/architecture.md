@@ -25,7 +25,7 @@ Arcwise 是一个 provenance-first 专家工作框架。它用 Expert 组合 LLM
 
 “开源版只有 TUI”不意味着核心 Runtime 闭源。为了让 TUI 可审计、可扩展并形成 Tool/Skill/LLM 生态，Runtime、SDK、扩展协议、Provenance、Session 和 wire protocol 必须公开。商业差异来自桌面体验、原生系统集成、商业服务和可选私有能力包，而不是私有分叉的 Agent Loop。
 
-当前实现已通过公共 Runtime 最小文本闭环，并启用 Phase 1 的可靠重试、外部结果处理、单次 Model 响应的有序多 ToolCall，以及带可操作 TUI 和重启恢复的单项/同风险批量权限确认切片；下一轮 Model 再次请求 Tool、完整权限范围、Desktop 确认界面、完整 Artifact sealing、Context、Sandbox、Voice、Team 和闭源 macOS UI 仍按后续纵向切片启用。后续切片已经确认的公共合同用于约束将来实现和 E2E，不授权提前创建空 crate、占位协议或未验证界面；Windows 的细节协议仍留到对应切片再确认。
+当前实现已通过公共 Runtime 最小文本闭环，并启用 Phase 1 的可靠重试、外部结果处理、单次 Model 响应的有序多 ToolCall、带可操作 TUI 和重启恢复的单项/同风险批量权限确认，以及最终文本的最小 Artifact 封存与发布门禁；下一轮 Model 再次请求 Tool、完整权限范围、Desktop 确认界面、Artifact candidate/revision family/更正/导出、Context、Sandbox、Voice、Team 和闭源 macOS UI 仍按后续纵向切片启用。后续切片已经确认的公共合同用于约束将来实现和 E2E，不授权提前创建空 crate、占位协议或未验证界面；Windows 的细节协议仍留到对应切片再确认。
 
 实时语音是公共 Runtime 能力、不是 Desktop 私有 Agent Loop。公共核心定义 Voice Session、STT/TTS Provider、阶段播报、打断和语音 Provenance；闭源 macOS 客户端只实现原生麦克风、扬声器、权限与交互界面。开启语音后，Runtime 在每个已确认的执行阶段生成一段额外的可追溯短总结，校验后交给 TTS 播放；不会逐 token 朗读未验证内容。
 
@@ -1639,7 +1639,7 @@ Tool terminal failure event 必须保留 Tool 返回的稳定错误码、映射�
 
 恢复 owner 对每个未闭合 Run 在一个 transaction 中先写活动 Model/Tool attempt 和逻辑 call 的 aborted terminal event，再写 `run.recovery_aborted` 和唯一的 `RuntimeFailure/Aborted` termination。`run.recovery_aborted` 固定稳定 reason code 与 interrupted call refs；写 Tool 已 dispatch 但没有可信 receipt 时，Tool attempt、Tool call 和 Run termination 都记录 `outcome_unknown`。恢复完成后到达的旧 worker result 必须在 owner 接纳前发现 Run 已 terminal 并丢弃，不能追加 call success、Observation、第二次模型请求、Artifact 或另一个 termination。
 
-Phase 0 已实现用户确认的 recovery continuation：`ContinueRunCommand` 只接受已由恢复扫描终止、与命令处于同一 Thread、且不存在未处理 `outcome_unknown` 的 predecessor。Runtime 从受保护 payload store 重新读取并校验原始 User Message 的正文 hash、Unicode 长度和 CapturedSource lineage，创建新的 Run/Turn/ModelCall、新的 `RunSnapshotResolved` 和 `RunStarted`，并在 snapshot 内保存 `RuntimeRecovery`、predecessor 和采用的 Message；旧 Run 不追加第二个 start 或 termination。普通 durable delta 只是可查看的中断草稿，不自动成为继续位置。provider 必须在原 stream 中提交稳定 `ProviderCheckpointRef`、累计内容 hash 和 Unicode code point 长度；Runtime 刷新并复核所有 delta、hash chain、range、provider request、Message lifecycle 与 ModelGeneration lineage 后才写 `model.recovery_checkpoint.verified`。用户继续时，新 Snapshot 固定该 checkpoint，精确重建的文字作为独立 Assistant 输入；任何 payload、hash、长度、call 或 lineage 不一致都会在 provider request 前硬失败。没有已验证 checkpoint 时仍诚实地从原始输入重新执行。公共 projection v4 直接暴露 snapshot/hash/continuation 与 PendingInteraction 状态，跨 Run 的 outcome lineage 从全 Ledger 节点解析，客户端不能自行拼接 predecessor 关系。
+Phase 0 已实现用户确认的 recovery continuation：`ContinueRunCommand` 只接受已由恢复扫描终止、与命令处于同一 Thread、且不存在未处理 `outcome_unknown` 的 predecessor。Runtime 从受保护 payload store 重新读取并校验原始 User Message 的正文 hash、Unicode 长度和 CapturedSource lineage，创建新的 Run/Turn/ModelCall、新的 `RunSnapshotResolved` 和 `RunStarted`，并在 snapshot 内保存 `RuntimeRecovery`、predecessor 和采用的 Message；旧 Run 不追加第二个 start 或 termination。普通 durable delta 只是可查看的中断草稿，不自动成为继续位置。provider 必须在原 stream 中提交稳定 `ProviderCheckpointRef`、累计内容 hash 和 Unicode code point 长度；Runtime 刷新并复核所有 delta、hash chain、range、provider request、Message lifecycle 与 ModelGeneration lineage 后才写 `model.recovery_checkpoint.verified`。用户继续时，新 Snapshot 固定该 checkpoint，精确重建的文字作为独立 Assistant 输入；任何 payload、hash、长度、call 或 lineage 不一致都会在 provider request 前硬失败。没有已验证 checkpoint 时仍诚实地从原始输入重新执行。公共 projection v5 直接暴露 snapshot/hash/continuation、PendingInteraction 和明确 Artifact status，跨 Run 的 outcome lineage 从全 Ledger 节点解析，客户端不能自行拼接 predecessor 关系。
 
 Phase 0 已实现 Ledger 本地状态查询、人工 Source 补录和放弃处理：`external_outcomes` 从原 Tool terminal 与后续事件确定性返回 `Unresolved | Abandoned | Resolved`；`tool.outcome.abandon` 记录用户动作和稳定原因，但旧 Tool/Run 的 `outcome_unknown` 事实不被改写；`tool.outcome.resolve` 只接受 `Applied | KnownNotApplied`、同一 Session、非空 Source 正文及匹配 hash，把正文以 `PayloadPurpose::Source` 加密保存，并在同一领域 transaction 提交 `SourceCaptured`、CapturedSource lineage root 和 resolution event。读取 projection 时重新核对 Source revision、payload purpose/hash、lineage root、query lifecycle 和 operation ID；未知或不一致的引用是硬错误。命令幂等，错误 hash、跨 Session、错误 Thread/call、非未知 Run 或重复处理在写事件前失败；成功路径有独立诊断并关联 committed event IDs。
 
@@ -2134,6 +2134,10 @@ Artifact 不用文件名、目录名、模型措辞或单一 `final` 布尔值�
 
 `status` 是追加写 `ArtifactLifecycleEvent` 的物化投影，不是可随意更新的字段。内容、role、audience、producer 和历史状态均不可原地修改。合法主路径是 `sealed -> validating -> validated`；只有 validated deliverable 可以继续到 `published`，只有 published revision 可以在替代 revision 发布后到 `superseded`。校验失败从 `validating` 进入 `rejected`，其他迁移均为硬错误。
 
+当前 Phase 1 最小切片把一次已通过 provenance 校验的最终文本分别封存为 Message payload 和独立的 `PayloadPurpose::Artifact` 加密 payload；`artifact.sealed` 固定 Artifact ref、payload ref、媒体类型、字节数、内容 hash、role、audience、lineage node 和 producer Trace。Canonical Ledger 在同一写事务内确认 payload descriptor 已注册、purpose 确实是 `Artifact`，并核对 payload ref、媒体类型、字节数和内容 hash；未知引用、借用其他用途的 payload 或 metadata 不一致都会在写入事件与 command receipt 前整批拒绝。Ledger 随后用同一 Artifact 状态机原子校验整批事件，当前 revision 必须按 `sealed -> validating -> validated -> published` 推进，跳步、重复封存、改变 owner/metadata/hash、发布 intermediate 或非 user audience 都整批拒绝。读取 projection 复用同一状态机并把状态表示为 `ArtifactStatus`，不再使用 `validated/published` 布尔组合。Phase 0 缺少 payload metadata 和 `artifact.validating` 的既有事件仍可重放，但新事件不能借兼容路径跳过 validating。
+
+这一切片尚未实现 Sandbox candidate import、稳定 artifact family/revision 双 ID、intermediate 采用与晋级、更正和 supersedes 工作流、Artifact 列表/预览、导出或 retention；这些能力仍由后续 `E2E-ART-001` 和相关场景激活，不能从当前最小门禁推断已经完成。
+
 - candidate 仍在 staging，可变化且不能被其他 Run 引用；
 - `sealed` 后内容不可变，任何修改生成新 revision；
 - `validated intermediate` 可以作为后续模型调用、handoff 或 synthesis 的输入，但不能占据最终回答位置；
@@ -2177,7 +2181,7 @@ Artifact 不用文件名、目录名、模型措辞或单一 `final` 布尔值�
 
 验证成功后，单个 SQLite transaction 按确定顺序提交 canonical lineage node/edge、`provenance.validated`、`artifact.validated`、`artifact.published` 以及适用的 `run.completed`。验证失败则提交带稳定 reason code 和问题目标的 `provenance.rejected`、`artifact.rejected`，以及 output contract 要求的 Run failure/termination，绝不能同时出现 published。事务失败不发布事件、不返回成功，也不能把 sealed 内容降级成普通聊天答案。Unknown、unauthorized、future、hash mismatch 和非法 range 引用始终硬失败，不受普通 Expert 的 unsupported 许可影响。
 
-Phase 0 已激活的最小失败合同使用公开 `provenance_rejected` 事件承载 `SerializedError`，随后提交唯一的 `RunTerminationKind::ProvenanceRejected`；由于校验发生在 Message payload 封存和 Artifact sealing 之前，失败路径不创建 Artifact lifecycle 事件。后续引入独立 sealed candidate 后，才按同一事务补充 `artifact.rejected`，不得为尚未存在的 Artifact 伪造 rejection record。默认 `PublicationValidator` 只读待提交 lineage batch 并执行严格 DAG、root closure 和 origin coverage 校验；测试可在这个显式边界注入 typed rejection，但 validator 无权直接写 Ledger。
+Phase 0 已激活的最小失败合同使用公开 `provenance_rejected` 事件承载 `SerializedError`，随后提交唯一的 `RunTerminationKind::ProvenanceRejected`；由于校验发生在 Message payload 封存和 Artifact sealing 之前，失败路径不创建 Artifact lifecycle 事件。Phase 1 已为成功路径增加独立 Artifact payload 和显式 `artifact.validating`，但尚未引入独立 sealed candidate；因此 provenance 失败仍不得为尚未存在的 Artifact 伪造 rejection record。后续 candidate 已封存后校验失败，才按同一事务补充 `artifact.rejected`。默认 `PublicationValidator` 只读待提交 lineage batch 并执行严格 DAG、root closure 和 origin coverage 校验；测试可在这个显式边界注入 typed rejection，但 validator 无权直接写 Ledger。
 
 ### 10.5 Provenance Export Package
 
@@ -3849,7 +3853,7 @@ Arcwise 将端到端自动化作为纵向切片和发布的强制门禁。规范
 - 完成 Runtime Base Agent Policy 装配和 hash；
 - 保持公共 Rust command/event interface 可由 TUI 进程内调用；helper transport 延后到 Desktop 切片，不为路线图预建空进程边界。
 
-当前已激活并通过 `E2E-RETRY-001/002`、`E2E-TOOL-001` 与 `E2E-HITL-001/002/003/004` 的纵向切片包括：Model/Tool 有限重试、逐 attempt 终态和诊断、用量未知的诚实表达、token/cost/deadline fail-closed 门禁、外部副作用 `outcome_unknown` 的查询/人工补录/放弃/恢复、单次 Model 响应内多 ToolCall 的整批预检查与逐项 call/result/lineage 关联，以及单项/同风险批次的持久权限确认、checkpoint resume 和 TUI 逐项确认界面。下一轮 Model 再次请求 Tool、完整授权范围与 Desktop 确认界面、批次逐项取消选择、参数 revision、Artifact sealing、真实隔离 Tool 等其余项目仍未激活，不能因 Phase 1 已进入实施就声称完成。
+当前已激活并通过 `E2E-RETRY-001/002`、`E2E-TOOL-001`、`E2E-HITL-001/002/003/004` 与 `E2E-ART-002` 的纵向切片包括：Model/Tool 有限重试、逐 attempt 终态和诊断、用量未知的诚实表达、token/cost/deadline fail-closed 门禁、外部副作用 `outcome_unknown` 的查询/人工补录/放弃/恢复、单次 Model 响应内多 ToolCall 的整批预检查与逐项 call/result/lineage 关联、单项/同风险批次的持久权限确认、checkpoint resume 和 TUI 逐项确认界面，以及最终文本的独立 Artifact payload、不可重复封存、显式状态链和 canonical publication gate。下一轮 Model 再次请求 Tool、完整授权范围与 Desktop 确认界面、批次逐项取消选择、参数 revision、Artifact candidate/revision family/更正/导出、真实隔离 Tool 等其余项目仍未激活，不能因 Phase 1 已进入实施就声称完成。
 
 验收：带多个 ToolCall 和一次 `ask -> pause -> restart -> resume` 的 Run 可重放；重复 command 幂等；外部副作用结果未知时显式停在 `outcome_unknown`；published deliverable 的 origin coverage 完整。
 

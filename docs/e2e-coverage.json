@@ -464,6 +464,30 @@
       ],
       "evidenceBundle": "docs/e2e-evidence/aggregate/E2E-HITL-004.json"
     },
+    {
+      "id": "E2E-ART-002",
+      "phase": "phase-1",
+      "activation": "required",
+      "implementationStatus": "passing",
+      "requirements": ["ART-003", "ART-004", "ART-005", "ART-013"],
+      "executionProfile": "runtime-hermetic",
+      "testTargets": [
+        {"package": "arcwise-runtime", "testTarget": "artifact_lifecycle", "testFunction": "canonical_lifecycle_publishes_a_complete_immutable_artifact_revision"},
+        {"package": "arcwise-runtime", "testTarget": "artifact_lifecycle", "testFunction": "current_artifact_revision_requires_an_explicit_validating_state"},
+        {"package": "arcwise-runtime", "testTarget": "artifact_lifecycle", "testFunction": "new_commits_cannot_use_the_phase_zero_artifact_compatibility_shape"},
+        {"package": "arcwise-runtime", "testTarget": "artifact_lifecycle", "testFunction": "phase_zero_artifact_events_replay_into_an_explicit_status"},
+        {"package": "arcwise-runtime", "testTarget": "artifact_lifecycle", "testFunction": "intermediate_artifacts_preserve_runtime_and_team_audiences_without_publication"},
+        {"package": "arcwise-runtime", "testTarget": "artifact_lifecycle", "testFunction": "canonical_ledger_rejects_publication_before_validation_without_partial_events"},
+        {"package": "arcwise-runtime", "testTarget": "artifact_lifecycle", "testFunction": "canonical_ledger_rejects_publishing_an_intermediate_without_partial_events"},
+        {"package": "arcwise-runtime", "testTarget": "artifact_lifecycle", "testFunction": "canonical_ledger_rejects_publishing_a_non_user_deliverable"},
+        {"package": "arcwise-runtime", "testTarget": "artifact_lifecycle", "testFunction": "canonical_ledger_rejects_a_changed_publication_hash"},
+        {"package": "arcwise-runtime", "testTarget": "artifact_lifecycle", "testFunction": "canonical_ledger_rejects_an_unknown_artifact_payload"},
+        {"package": "arcwise-runtime", "testTarget": "artifact_lifecycle", "testFunction": "canonical_ledger_rejects_a_non_artifact_payload"},
+        {"package": "arcwise-runtime", "testTarget": "artifact_lifecycle", "testFunction": "canonical_ledger_rejects_artifact_payload_descriptor_mismatches"},
+        {"package": "arcwise-runtime", "testTarget": "e2e_text_run", "testFunction": "text_run_publishes_once_with_complete_lineage_and_one_termination"}
+      ],
+      "evidenceBundle": "docs/e2e-evidence/aggregate/E2E-ART-002.json"
+    },
 
     {"id":"E2E-PROTO-001","phase":"phase-2","activation":"planned","implementationStatus":"planned","requirements":["MAC-006","PARITY-001","OBS-005"],"executionProfile":"desktop-macos","testTargets":[],"evidenceBundle":null},
     {"id":"E2E-PROTO-002","phase":"phase-2","activation":"planned","implementationStatus":"planned","requirements":["REC-001","REC-003","DIAG-001"],"executionProfile":"desktop-macos","testTargets":[],"evidenceBundle":null},
@@ -484,8 +508,8 @@
     {"id":"E2E-LINEAGE-004","phase":"phase-3","activation":"planned","implementationStatus":"planned","requirements":["STORE-006","STORE-007","INV-016"],"executionProfile":"runtime-hermetic","testTargets":[],"evidenceBundle":null},
     {"id":"E2E-SOURCE-001","phase":"phase-3","activation":"planned","implementationStatus":"planned","requirements":["PROV-004","PROV-005","PROV-019"],"executionProfile":"runtime-hermetic","testTargets":[],"evidenceBundle":null},
     {"id":"E2E-SOURCE-002","phase":"phase-3","activation":"planned","implementationStatus":"planned","requirements":["PROV-003","PROV-004","PROV-019","PROV-036","CHAT-015","OBS-005"],"executionProfile":"runtime-hermetic","testTargets":[],"evidenceBundle":null},
-    {"id":"E2E-PUB-001","phase":"phase-3","activation":"planned","implementationStatus":"planned","requirements":["PROV-016","PROV-017","PROV-018","PROV-027","PROV-028","ART-013"],"executionProfile":"runtime-hermetic","testTargets":[],"evidenceBundle":null},
-    {"id":"E2E-ART-001","phase":"phase-3","activation":"planned","implementationStatus":"planned","requirements":["ART-002","ART-003","ART-007","ART-008","ART-009","PROV-021","PROV-022"],"executionProfile":"runtime-hermetic","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-PUB-001","phase":"phase-3","activation":"planned","implementationStatus":"planned","requirements":["PROV-016","PROV-017","PROV-018","PROV-027","PROV-028"],"executionProfile":"runtime-hermetic","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-ART-001","phase":"phase-3","activation":"planned","implementationStatus":"planned","requirements":["ART-002","ART-007","ART-008","ART-009","PROV-021","PROV-022"],"executionProfile":"runtime-hermetic","testTargets":[],"evidenceBundle":null},
     {"id":"E2E-EXPORT-001","phase":"phase-3","activation":"planned","implementationStatus":"planned","requirements":["ART-011","PROV-029","SES-029"],"executionProfile":"runtime-hermetic","testTargets":[],"evidenceBundle":null},
     {"id":"E2E-EXPORT-002","phase":"phase-3","activation":"planned","implementationStatus":"planned","requirements":["PROV-019","PROV-029","SES-029","OBS-004"],"executionProfile":"runtime-hermetic","testTargets":[],"evidenceBundle":null},
     {"id":"E2E-EXPORT-003","phase":"phase-3","activation":"planned","implementationStatus":"planned","requirements":["PROV-029","PROV-037","SES-029","EVT-007","OBS-004"],"executionProfile":"runtime-hermetic","testTargets":[],"evidenceBundle":null},

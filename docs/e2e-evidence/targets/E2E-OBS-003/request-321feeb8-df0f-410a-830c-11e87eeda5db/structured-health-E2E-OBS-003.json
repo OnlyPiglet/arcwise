@@ -1,0 +1,40 @@
+{
+  "scenarioId": "E2E-OBS-003",
+  "structuredLogRecordCount": 2,
+  "records": [
+    {
+      "healthId": "diagnostic-health-84ca8ef0-bdc0-444f-af38-f08e2e6ee3a0",
+      "component": "redaction",
+      "errorCode": "diagnostic_redaction_failure",
+      "safeSummary": "diagnostic redaction failed",
+      "scenarioId": "E2E-OBS-003",
+      "traceId": "trace-boundary",
+      "threadId": "thread-trace-boundary",
+      "runId": "run-trace-boundary",
+      "turnId": "turn-trace-boundary",
+      "callRef": "call-trace-boundary",
+      "resourceRefs": [
+        "diagnostic-export-plan",
+        "resource-trace-boundary"
+      ],
+      "occurredAt": 10
+    },
+    {
+      "healthId": "diagnostic-health-77947842-2f5e-4b5c-81e3-9a3633edfaa2",
+      "component": "exporter",
+      "errorCode": "diagnostic_exporter_failure",
+      "safeSummary": "diagnostic export failed",
+      "scenarioId": "E2E-OBS-003",
+      "traceId": "trace-boundary",
+      "threadId": "thread-trace-boundary",
+      "runId": "run-trace-boundary",
+      "turnId": "turn-trace-boundary",
+      "callRef": "call-trace-boundary",
+      "resourceRefs": [
+        "diagnostic-export-plan",
+        "resource-trace-boundary"
+      ],
+      "occurredAt": 11
+    }
+  ]
+}

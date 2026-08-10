@@ -6061,7 +6061,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 child_selector: LineageSelector::Whole,
                 parent_selector: LineageSelector::Whole,
             }],
-            producer_trace_event_id: publication_trace_id,
+            producer_trace_event_id: publication_trace_id.clone(),
             created_by_event_id: deliverable_edge_event_id.clone(),
         };
         lineage_nodes.push(generated_node.clone());
@@ -6080,8 +6080,15 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             "text/plain; charset=utf-8",
             content.as_bytes(),
         )?;
+        let artifact_payload = self.payloads.seal(
+            session_id,
+            PayloadPurpose::Artifact,
+            "text/plain; charset=utf-8",
+            content.as_bytes(),
+        )?;
 
         let sealed_event_id = EventId::generate();
+        let validating_event_id = EventId::generate();
         let validated_event_id = EventId::generate();
         let published_event_id = EventId::generate();
         let termination = RunTermination {
@@ -6202,13 +6209,27 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 scope,
                 run_id,
                 turn_id,
-                Vec::new(),
+                vec![artifact_payload.payload_ref.clone()],
                 DomainEvent::ArtifactSealed {
                     artifact_ref: artifact_ref.clone(),
                     role: ArtifactRole::Deliverable,
                     audience: ArtifactAudience::User,
-                    content_hash: message_payload.content_hash.clone(),
+                    payload_ref: Some(artifact_payload.payload_ref),
+                    media_type: Some(artifact_payload.media_type),
+                    byte_length: Some(artifact_payload.byte_length),
+                    content_hash: artifact_payload.content_hash.clone(),
                     lineage_node_id: deliverable_node_id,
+                    producer_trace_event_id: Some(publication_trace_id),
+                },
+            ),
+            self.proposal_with_id(
+                validating_event_id,
+                scope,
+                run_id,
+                turn_id,
+                Vec::new(),
+                DomainEvent::ArtifactValidationStarted {
+                    artifact_ref: artifact_ref.clone(),
                 },
             ),
             self.proposal_with_id(
@@ -6229,7 +6250,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 Vec::new(),
                 DomainEvent::ArtifactPublished {
                     artifact_ref,
-                    content_hash: message_payload.content_hash,
+                    content_hash: artifact_payload.content_hash,
                 },
             ),
             self.proposal(
@@ -8744,15 +8765,29 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             DomainEvent::ArtifactPublished { artifact_ref, .. } => Some(artifact_ref.clone()),
             _ => None,
         });
-        let final_payload_ref = run_events.iter().find_map(|event| match &event.event {
-            DomainEvent::MessageEnded { payload_ref, .. } => Some(payload_ref.clone()),
-            _ => None,
+        let artifact_payload_ref = artifact_ref.as_ref().and_then(|published_ref| {
+            run_events.iter().find_map(|event| match &event.event {
+                DomainEvent::ArtifactSealed {
+                    artifact_ref,
+                    payload_ref,
+                    ..
+                } if artifact_ref == published_ref => payload_ref.clone(),
+                _ => None,
+            })
         });
-        let published_text = final_payload_ref
-            .map(|payload_ref| {
-                let bytes =
-                    self.payloads
-                        .open(&payload_ref, session_id, PayloadPurpose::Message)?;
+        let final_payload = artifact_payload_ref
+            .map(|payload_ref| (payload_ref, PayloadPurpose::Artifact))
+            .or_else(|| {
+                run_events.iter().find_map(|event| match &event.event {
+                    DomainEvent::MessageEnded { payload_ref, .. } => {
+                        Some((payload_ref.clone(), PayloadPurpose::Message))
+                    }
+                    _ => None,
+                })
+            });
+        let published_text = final_payload
+            .map(|(payload_ref, purpose)| {
+                let bytes = self.payloads.open(&payload_ref, session_id, purpose)?;
                 String::from_utf8(bytes).map_err(|_| EngineError::PublishedTextInvalidUtf8)
             })
             .transpose()?;

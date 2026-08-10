@@ -1,5 +1,5 @@
 use arcwise_contracts::{
-    ActorRef, CallRef, CheckpointRef, ContinuationReason, ContinuationRef, EventId,
+    ActorRef, CallRef, CheckpointRef, ContinuationReason, ContinuationRef, DomainEvent, EventId,
     ExternalSideEffectStatus, InteractionId, InteractionKind, MessageId, ModelUsage,
     PendingInteraction, ResolvedRunBudgets, RunId, RunSnapshot, RunStatus, RunTermination,
     RunTerminationKind, Sha256Digest, TextRange, ThreadId, Timestamp, ToolEffectClass,
@@ -102,6 +102,37 @@ fn pending_interaction_accepts_the_legacy_single_permission_scope_field() {
 
     assert_eq!(decoded.permission_scopes, vec![scope]);
     assert_eq!(decoded.tool_call_refs[0].as_str(), "call-legacy");
+}
+
+#[test]
+fn artifact_sealed_accepts_phase_zero_events_without_payload_metadata() {
+    let event: DomainEvent = serde_json::from_value(serde_json::json!({
+        "type": "artifact_sealed",
+        "data": {
+            "artifact_ref": "artifact-legacy",
+            "role": "deliverable",
+            "audience": "user",
+            "content_hash": Sha256Digest::hash_bytes(b"legacy"),
+            "lineage_node_id": "lineage-legacy"
+        }
+    }))
+    .into_valid();
+
+    let DomainEvent::ArtifactSealed {
+        payload_ref,
+        media_type,
+        byte_length,
+        producer_trace_event_id,
+        ..
+    } = event
+    else {
+        eprintln!("legacy event decoded to the wrong variant");
+        std::process::abort();
+    };
+    assert!(payload_ref.is_none());
+    assert!(media_type.is_none());
+    assert!(byte_length.is_none());
+    assert!(producer_trace_event_id.is_none());
 }
 
 #[test]

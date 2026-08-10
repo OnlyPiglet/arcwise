@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod artifact;
 mod diagnostics;
 mod engine;
 mod ledger;
@@ -13,6 +14,7 @@ mod store_owner;
 mod tools;
 mod trace;
 
+pub use artifact::*;
 pub use diagnostics::*;
 pub use engine::*;
 pub use ledger::*;

@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
 use arcwise_contracts::{
-    ClientInstanceId, CommandEnvelope, CommandId, DomainEvent, EventScope, IdempotencyKey,
-    ModelDirective, ModelResponse, ModelStreamEvent, ModelUsage, PayloadPurpose, RequestId,
-    SessionId, Sha256Digest, SubmitTextCommand, ThreadId,
+    ArtifactStatus, ClientInstanceId, CommandEnvelope, CommandId, DomainEvent, EventScope,
+    IdempotencyKey, ModelDirective, ModelResponse, ModelStreamEvent, ModelUsage, PayloadPurpose,
+    RequestId, SessionId, Sha256Digest, SubmitTextCommand, ThreadId,
 };
 use arcwise_providers::ScriptedProvider;
 use arcwise_runtime::{
@@ -26,7 +26,7 @@ fn text_run_publishes_once_with_complete_lineage_and_one_termination() {
     })]));
     let engine = Engine::new(
         ledger.clone(),
-        payloads,
+        payloads.clone(),
         provider.clone(),
         b"base policy".to_vec(),
         Arc::new(arcwise_runtime::DiagnosticStore::open_in_memory().into_valid()),
@@ -63,6 +63,49 @@ fn text_run_publishes_once_with_complete_lineage_and_one_termination() {
         .count();
     assert_eq!(termination_count, 1);
     assert_eq!(publication_count, 1);
+    let message_payload_ref = events.iter().find_map(|event| match &event.event {
+        DomainEvent::MessageEnded { payload_ref, .. } => Some(payload_ref.clone()),
+        _ => None,
+    });
+    let artifact_payload_ref = events.iter().find_map(|event| match &event.event {
+        DomainEvent::ArtifactSealed {
+            payload_ref,
+            media_type,
+            byte_length,
+            producer_trace_event_id,
+            ..
+        } => {
+            assert_eq!(media_type.as_deref(), Some("text/plain; charset=utf-8"));
+            assert_eq!(*byte_length, Some("verified answer".len() as u64));
+            assert!(producer_trace_event_id.is_some());
+            payload_ref.clone()
+        }
+        _ => None,
+    });
+    let message_payload_ref = message_payload_ref.into_present();
+    let artifact_payload_ref = artifact_payload_ref.into_present();
+    assert_ne!(artifact_payload_ref, message_payload_ref);
+    assert_eq!(
+        payloads
+            .open(
+                &artifact_payload_ref,
+                &command.payload.session_id,
+                PayloadPurpose::Artifact,
+            )
+            .into_valid(),
+        b"verified answer"
+    );
+    assert!(
+        payloads
+            .open(
+                &artifact_payload_ref,
+                &command.payload.session_id,
+                PayloadPurpose::Message,
+            )
+            .is_err()
+    );
+    let projection = build_projection(&events).into_valid();
+    assert_eq!(projection.artifacts[0].status, ArtifactStatus::Published);
 }
 
 #[test]
@@ -211,6 +254,22 @@ impl<T, E: core::fmt::Debug> IntoValid<T> for Result<T, E> {
             Ok(value) => value,
             Err(error) => {
                 eprintln!("unexpected error: {error:?}");
+                std::process::abort();
+            }
+        }
+    }
+}
+
+trait IntoPresent<T> {
+    fn into_present(self) -> T;
+}
+
+impl<T> IntoPresent<T> for Option<T> {
+    fn into_present(self) -> T {
+        match self {
+            Some(value) => value,
+            None => {
+                eprintln!("expected value to be present");
                 std::process::abort();
             }
         }

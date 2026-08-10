@@ -1,0 +1,18 @@
+{
+  "scenarioId": "E2E-ART-002",
+  "structuredLogRecordCount": 2,
+  "records": [
+    {
+      "checkId": "sealed_validating_validated_published",
+      "stableCode": "ARTIFACT_LIFECYCLE_PUBLISHED",
+      "beforeEventCount": 0,
+      "afterEventCount": 4
+    },
+    {
+      "checkId": "immutable_revision_reseal_rejected",
+      "stableCode": "ARTIFACT_REVISION_ALREADY_SEALED",
+      "beforeEventCount": 4,
+      "afterEventCount": 4
+    }
+  ]
+}

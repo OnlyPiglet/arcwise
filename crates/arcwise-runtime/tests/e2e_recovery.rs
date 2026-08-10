@@ -7,9 +7,9 @@ use std::sync::{
 use std::time::Duration;
 
 use arcwise_contracts::{
-    AbandonExternalOutcomeCommand, CallRef, ClientInstanceId, CommandEnvelope, CommandId,
-    ContinuationReason, ContinueRunCommand, DiagnosticQuery, DiagnosticStatus, DomainEvent,
-    DomainEventKind, EventScope, ExternalEffectState, ExternalOperationRef,
+    AbandonExternalOutcomeCommand, ArtifactStatus, CallRef, ClientInstanceId, CommandEnvelope,
+    CommandId, ContinuationReason, ContinueRunCommand, DiagnosticQuery, DiagnosticStatus,
+    DomainEvent, DomainEventKind, EventScope, ExternalEffectState, ExternalOperationRef,
     ExternalOutcomeDisposition, ExternalOutcomeResolution, ExternalOutcomeSourceInput,
     IdempotencyKey, LineageNodeKind, ModelDirective, ModelFailure, ModelInputRole, ModelRequest,
     ModelResponse, ModelStreamEvent, ModelUsage, OperationKind, PayloadPurpose,
@@ -1197,7 +1197,7 @@ fn run_message_and_artifact_projection_rebuilds_from_ledger_with_same_hash() {
     assert_eq!(first.messages.len(), 2);
     assert!(first.messages.iter().all(|message| message.complete));
     assert_eq!(first.artifacts.len(), 1);
-    assert!(first.artifacts[0].published);
+    assert_eq!(first.artifacts[0].status, ArtifactStatus::Published);
     assert_eq!(ledger.load_projection().into_valid(), Some(first.clone()));
 
     ledger.clear_rebuildable_projection().into_valid();

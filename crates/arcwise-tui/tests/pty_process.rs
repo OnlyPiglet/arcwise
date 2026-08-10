@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use arcwise_contracts::{DomainEvent, Sha256Digest};
+use arcwise_contracts::{ArtifactStatus, DomainEvent, Sha256Digest};
 use arcwise_runtime::build_run_trace;
 use arcwise_runtime::{DiagnosticStore, SqliteLedger, build_projection};
 use junit_report::{Duration as JunitDuration, ReportBuilder, TestCase, TestSuiteBuilder};
@@ -173,8 +173,7 @@ fn real_tui_process_submits_unicode_resizes_searches_and_restores_terminal() {
     assert_eq!(termination_count, 1);
     let projection = build_projection(&events).into_valid();
     assert_eq!(projection.artifacts.len(), 1);
-    assert!(projection.artifacts[0].validated);
-    assert!(projection.artifacts[0].published);
+    assert_eq!(projection.artifacts[0].status, ArtifactStatus::Published);
     let diagnostic_store =
         DiagnosticStore::open(directory.path().join("diagnostics.sqlite3")).into_valid();
     let diagnostics = diagnostic_store

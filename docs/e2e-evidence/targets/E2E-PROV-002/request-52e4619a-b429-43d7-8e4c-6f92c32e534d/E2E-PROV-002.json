@@ -1,0 +1,105 @@
+{
+  "scenarioId": "E2E-PROV-002",
+  "ledgerEventCount": 11,
+  "events": [
+    {
+      "eventId": "event-24995fbb-55b9-402f-9659-74b54ea7b95d",
+      "commitPosition": 1,
+      "scopeSequence": 1,
+      "runId": "run-6e1fdc09-9a2f-4d29-8a0a-2b366c74e926",
+      "turnId": "turn-4e83fd3a-2c06-4993-aec9-ea433471185f",
+      "kind": "user_message_recorded",
+      "eventHash": "5bbf7f7240866060d28ddc81e3384cc7d83300c96ccdd53cfe058821c54839bc"
+    },
+    {
+      "eventId": "event-354816cb-3be9-4c1a-b14d-d6c3c35d835f",
+      "commitPosition": 2,
+      "scopeSequence": 2,
+      "runId": "run-6e1fdc09-9a2f-4d29-8a0a-2b366c74e926",
+      "turnId": "turn-4e83fd3a-2c06-4993-aec9-ea433471185f",
+      "kind": "run_snapshot_resolved",
+      "eventHash": "0f9adfe40c1568c0f8d4990966777953807196c6ddfc67ec3c92a6a04635a332"
+    },
+    {
+      "eventId": "event-f224c40a-0d34-4ba8-ae0d-3aa18253a4f8",
+      "commitPosition": 3,
+      "scopeSequence": 3,
+      "runId": "run-6e1fdc09-9a2f-4d29-8a0a-2b366c74e926",
+      "turnId": "turn-4e83fd3a-2c06-4993-aec9-ea433471185f",
+      "kind": "lineage_node_created",
+      "eventHash": "e844be94ff4997ce4f620bcce3291df8b0c53fa0fa3df23bcfdc16607fed786e"
+    },
+    {
+      "eventId": "event-8f782eb9-5e1c-49ac-b8af-966ca6e4fc3d",
+      "commitPosition": 4,
+      "scopeSequence": 4,
+      "runId": "run-6e1fdc09-9a2f-4d29-8a0a-2b366c74e926",
+      "turnId": "turn-4e83fd3a-2c06-4993-aec9-ea433471185f",
+      "kind": "run_started",
+      "eventHash": "8ee555115c846f85990b8085d6646079b78e5e5c57781983743afaa56c8bd9e3"
+    },
+    {
+      "eventId": "event-7d815a37-7a11-4948-b5eb-56bf501f6bfd",
+      "commitPosition": 5,
+      "scopeSequence": 5,
+      "runId": "run-6e1fdc09-9a2f-4d29-8a0a-2b366c74e926",
+      "turnId": "turn-4e83fd3a-2c06-4993-aec9-ea433471185f",
+      "kind": "model_call_started",
+      "eventHash": "40dbef206b900af66ec0e72eeb17c6111eb2904b0b57ac02a57b75b58a8c9d84"
+    },
+    {
+      "eventId": "event-4764ab02-df39-4fbb-9b0d-cbd443e60976",
+      "commitPosition": 6,
+      "scopeSequence": 6,
+      "runId": "run-6e1fdc09-9a2f-4d29-8a0a-2b366c74e926",
+      "turnId": "turn-4e83fd3a-2c06-4993-aec9-ea433471185f",
+      "kind": "model_attempt_started",
+      "eventHash": "deb6ae8d88c38a6ae899bc7f7f194a8a606f7303c5284a74b260d053fd8e5c2c"
+    },
+    {
+      "eventId": "event-368addf4-5fe1-433f-93b8-3b7e53246934",
+      "commitPosition": 7,
+      "scopeSequence": 7,
+      "runId": "run-6e1fdc09-9a2f-4d29-8a0a-2b366c74e926",
+      "turnId": "turn-4e83fd3a-2c06-4993-aec9-ea433471185f",
+      "kind": "model_attempt_completed",
+      "eventHash": "5b735241cecffb552854c53bd0772cf50171a3728f3cc9e01c36a78e1322cf3f"
+    },
+    {
+      "eventId": "event-b8efcbb8-aabe-4d64-bd6c-a5ce73f5ca0c",
+      "commitPosition": 8,
+      "scopeSequence": 8,
+      "runId": "run-6e1fdc09-9a2f-4d29-8a0a-2b366c74e926",
+      "turnId": "turn-4e83fd3a-2c06-4993-aec9-ea433471185f",
+      "kind": "model_call_completed",
+      "eventHash": "94509e65c52024d58aaca77ed676eb159c453ebed845be77e8359e942c5dd241"
+    },
+    {
+      "eventId": "event-186be605-4edb-4902-8dc4-a521133a2f35",
+      "commitPosition": 9,
+      "scopeSequence": 9,
+      "runId": "run-6e1fdc09-9a2f-4d29-8a0a-2b366c74e926",
+      "turnId": "turn-4e83fd3a-2c06-4993-aec9-ea433471185f",
+      "kind": "run_stage_changed",
+      "eventHash": "5f03deab978e06d5b00d6e6297b6f62b0e0bfa9a26ebedfc862e78ddf581f67b"
+    },
+    {
+      "eventId": "event-4372dd23-83e5-4189-8b78-efcee4464016",
+      "commitPosition": 10,
+      "scopeSequence": 10,
+      "runId": "run-6e1fdc09-9a2f-4d29-8a0a-2b366c74e926",
+      "turnId": "turn-4e83fd3a-2c06-4993-aec9-ea433471185f",
+      "kind": "provenance_rejected",
+      "eventHash": "57497c152deb651601ff17ff7b391d3ffcd4be227d99d6433c41f6145b122685"
+    },
+    {
+      "eventId": "event-40a26a56-daf1-4137-8dbe-f54725090f17",
+      "commitPosition": 11,
+      "scopeSequence": 11,
+      "runId": "run-6e1fdc09-9a2f-4d29-8a0a-2b366c74e926",
+      "turnId": "turn-4e83fd3a-2c06-4993-aec9-ea433471185f",
+      "kind": "run_terminated",
+      "eventHash": "0ef8aff42ff435b07d215d98d1ccbdae09855822c8141055af5f11d0476a4fd5"
+    }
+  ]
+}
