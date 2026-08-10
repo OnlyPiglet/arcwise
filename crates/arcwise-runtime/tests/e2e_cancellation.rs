@@ -18,6 +18,9 @@ use arcwise_runtime::{Engine, InMemoryKeyStore, ProtectedPayloadStore, SqliteLed
 use arcwise_runtime::{ToolExecutor, ToolRegistry};
 use serde_json::json;
 
+#[path = "support/evidence.rs"]
+mod evidence_support;
+
 #[test]
 fn stop_during_model_wait_cancels_without_publishing_and_thread_remains_usable() {
     let directory = tempfile::tempdir().into_valid();
@@ -27,12 +30,13 @@ fn stop_during_model_wait_cancels_without_publishing_and_thread_remains_usable()
         Arc::new(ProtectedPayloadStore::new(directory.path(), ledger.clone(), keys).into_valid());
     let (started_tx, started_rx) = mpsc::channel();
     let provider = Arc::new(CancellableProvider::new(started_tx));
+    let diagnostics = Arc::new(arcwise_runtime::DiagnosticStore::open_in_memory().into_valid());
     let engine = Arc::new(Engine::new(
         ledger.clone(),
         payloads,
         provider.clone(),
         b"policy".to_vec(),
-        Arc::new(arcwise_runtime::DiagnosticStore::open_in_memory().into_valid()),
+        diagnostics.clone(),
     ));
     let thread_id = ThreadId::generate();
     let session_id = SessionId::generate();
@@ -103,6 +107,14 @@ fn stop_during_model_wait_cancels_without_publishing_and_thread_remains_usable()
         RunTerminationKind::NormalCompletion
     );
     assert_eq!(provider.request_count(), 2);
+    let final_events = ledger.replay(None, 500).into_valid();
+    evidence_support::write_runtime_domain_evidence(
+        &["E2E-RUN-003"],
+        &final_events,
+        diagnostics.as_ref(),
+        &[run_id, second.run_id],
+    )
+    .into_valid();
 }
 
 #[test]
@@ -126,13 +138,14 @@ fn stop_during_tool_execution_preserves_unknown_external_effect() {
     let tool = Arc::new(CancellableTool::new(started_tx));
     let mut registry = ToolRegistry::new();
     registry.register(tool).into_valid();
+    let diagnostics = Arc::new(arcwise_runtime::DiagnosticStore::open_in_memory().into_valid());
     let engine = Arc::new(
         Engine::new(
             ledger.clone(),
             payloads,
             provider.clone(),
             b"policy".to_vec(),
-            Arc::new(arcwise_runtime::DiagnosticStore::open_in_memory().into_valid()),
+            diagnostics.clone(),
         )
         .with_tools(Arc::new(registry)),
     );
@@ -204,6 +217,20 @@ fn stop_during_tool_execution_preserves_unknown_external_effect() {
         aborted_effect,
         Some(&outcome.termination.external_side_effect_status)
     );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event.event, DomainEvent::ToolAttemptAborted { .. }))
+            .count(),
+        1
+    );
+    evidence_support::write_runtime_domain_evidence(
+        &["E2E-RUN-004"],
+        &events,
+        diagnostics.as_ref(),
+        std::slice::from_ref(&run_id),
+    )
+    .into_valid();
 }
 
 #[derive(Debug)]

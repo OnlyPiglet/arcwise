@@ -12,6 +12,9 @@ use arcwise_runtime::{
 use rusqlite::Connection;
 use serde::Serialize;
 
+#[path = "support/evidence.rs"]
+mod evidence_support;
+
 const V1_SCHEMA: &str = include_str!("fixtures/schema-v1.sql");
 
 #[test]
@@ -19,6 +22,10 @@ fn prior_schema_migrates_with_encrypted_backup_and_verified_rebuild() {
     let fixture = MigrationFixture::new();
     let cipher = XChaChaMigrationBackupCipher::new([0x24_u8; 32]);
     let boundary = AllowMigration;
+    let prior_event_hash = raw_event_hash(&fixture.database_path);
+    let prior_blob_digest = Sha256Digest::hash_bytes(
+        &fs::read(fixture.blob_root.join(&fixture.blob_file_name)).into_valid(),
+    );
 
     let report = migrate_store(fixture.request(&cipher, &boundary)).into_valid();
 
@@ -31,10 +38,14 @@ fn prior_schema_migrates_with_encrypted_backup_and_verified_rebuild() {
     projection.validate_hash().into_valid();
     assert_eq!(projection.runs.len(), 1);
     assert_eq!(projection.runs[0].run_id.as_str(), "run-migration-fixture");
+    let migrated_events = ledger.replay(None, 100).into_valid();
+    assert_eq!(migrated_events.len(), 1);
+    assert_eq!(migrated_events[0].event_hash, prior_event_hash);
     let manifest = verify_migration_backup(&fixture.backup_path, &cipher).into_valid();
     assert_eq!(manifest.source_schema_version, 1);
     assert_eq!(manifest.blobs.len(), 1);
     assert_eq!(manifest.blobs[0].file_name, fixture.blob_file_name);
+    assert_eq!(manifest.blobs[0].ciphertext_digest, prior_blob_digest);
 
     let backup_bytes = fs::read(&fixture.backup_path).into_valid();
     assert!(!contains_bytes(&backup_bytes, b"fixture-ciphertext"));
@@ -46,6 +57,7 @@ fn prior_schema_migrates_with_encrypted_backup_and_verified_rebuild() {
 
 #[test]
 fn every_migration_checkpoint_failure_rolls_back_and_keeps_store_unwritable() {
+    let mut evidence_records = Vec::new();
     for stage in MigrationStage::ALL {
         let fixture = MigrationFixture::new();
         let cipher = XChaChaMigrationBackupCipher::new([0x35_u8; 32]);
@@ -63,13 +75,42 @@ fn every_migration_checkpoint_failure_rolls_back_and_keeps_store_unwritable() {
         assert_eq!(raw_schema_version(&fixture.database_path), 1);
         assert!(!table_exists(&fixture.database_path, "migration_history"));
         assert!(SqliteLedger::open(&fixture.database_path).is_err());
+        assert_eq!(raw_event_count(&fixture.database_path), 1);
         if stage == MigrationStage::BeforeBackup {
             assert!(!fixture.backup_path.exists());
         } else {
             assert!(fixture.backup_path.exists());
             verify_migration_backup(&fixture.backup_path, &cipher).into_valid();
         }
+        evidence_records.push(evidence_support::ValidationEvidenceRecord {
+            check_id: format!("migration_checkpoint_{stage:?}"),
+            stable_code: "TEST_MIGRATION_FAULT".to_owned(),
+            before_event_count: 1,
+            after_event_count: raw_event_count(&fixture.database_path),
+        });
     }
+    evidence_support::write_non_run_validation_evidence(
+        &["E2E-MIGRATE-001"],
+        &[],
+        &evidence_records,
+    )
+    .into_valid();
+}
+
+#[test]
+fn backup_io_failure_leaves_the_prior_store_unchanged_and_blocked() {
+    let mut fixture = MigrationFixture::new();
+    fixture.backup_path = fixture._directory.path().join("unwritable-backup-target");
+    fs::create_dir(&fixture.backup_path).into_valid();
+    let cipher = XChaChaMigrationBackupCipher::new([0x61_u8; 32]);
+
+    let result = migrate_store(fixture.request(&cipher, &AllowMigration));
+
+    assert!(matches!(result, Err(MigrationError::Io(_))));
+    assert_eq!(raw_schema_version(&fixture.database_path), 1);
+    assert_eq!(raw_event_count(&fixture.database_path), 1);
+    assert!(!table_exists(&fixture.database_path, "migration_history"));
+    assert!(SqliteLedger::open(&fixture.database_path).is_err());
 }
 
 struct MigrationFixture {
@@ -236,6 +277,27 @@ fn raw_schema_version(path: &Path) -> i64 {
             |row| row.get(0),
         )
         .into_valid()
+}
+
+fn raw_event_count(path: &Path) -> u64 {
+    Connection::open(path)
+        .into_valid()
+        .query_row("SELECT COUNT(*) FROM events", [], |row| {
+            row.get::<_, u64>(0)
+        })
+        .into_valid()
+}
+
+fn raw_event_hash(path: &Path) -> Sha256Digest {
+    let hash = Connection::open(path)
+        .into_valid()
+        .query_row(
+            "SELECT event_hash FROM events ORDER BY commit_position LIMIT 1",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .into_valid();
+    Sha256Digest::parse(hash).into_valid()
 }
 
 fn table_exists(path: &Path, table: &str) -> bool {

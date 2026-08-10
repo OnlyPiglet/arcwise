@@ -12,13 +12,16 @@ use arcwise_runtime::{
     SqliteLedger,
 };
 
+#[path = "support/evidence.rs"]
+mod evidence_support;
+
 #[test]
 fn unknown_origin_rejects_publication_and_closes_the_run_once() {
     let error = LineageError::UnknownParent(
         LineageNodeId::parse("lineage-node-missing-origin").into_valid(),
     );
 
-    let (outcome, events) = rejected_publication(error);
+    let (outcome, events, diagnostics) = rejected_publication(error);
 
     assert_eq!(
         outcome.termination.kind,
@@ -30,6 +33,13 @@ fn unknown_origin_rejects_publication_and_closes_the_run_once() {
         Some(&ErrorCode::LineageUnknownParent)
     );
     assert_rejected_without_artifact(&events);
+    evidence_support::write_runtime_domain_evidence(
+        &["E2E-PROV-001"],
+        &events,
+        diagnostics.as_ref(),
+        std::slice::from_ref(&outcome.run_id),
+    )
+    .into_valid();
 }
 
 #[test]
@@ -40,7 +50,7 @@ fn origin_coverage_gap_rejects_partial_deliverable_and_closes_the_run_once() {
         end: 4,
     };
 
-    let (outcome, events) = rejected_publication(error);
+    let (outcome, events, diagnostics) = rejected_publication(error);
 
     assert_eq!(
         outcome.termination.kind,
@@ -52,9 +62,22 @@ fn origin_coverage_gap_rejects_partial_deliverable_and_closes_the_run_once() {
         Some(&ErrorCode::ProvenanceCoverageGap)
     );
     assert_rejected_without_artifact(&events);
+    evidence_support::write_runtime_domain_evidence(
+        &["E2E-PROV-002"],
+        &events,
+        diagnostics.as_ref(),
+        std::slice::from_ref(&outcome.run_id),
+    )
+    .into_valid();
 }
 
-fn rejected_publication(error: LineageError) -> (arcwise_runtime::RunOutcome, Vec<EventEnvelope>) {
+fn rejected_publication(
+    error: LineageError,
+) -> (
+    arcwise_runtime::RunOutcome,
+    Vec<EventEnvelope>,
+    Arc<arcwise_runtime::DiagnosticStore>,
+) {
     let directory = tempfile::tempdir().into_valid();
     let ledger = Arc::new(SqliteLedger::open_in_memory().into_valid());
     let keys = Arc::new(InMemoryKeyStore::new());
@@ -67,12 +90,13 @@ fn rejected_publication(error: LineageError) -> (arcwise_runtime::RunOutcome, Ve
         },
         usage: ModelUsage::default(),
     })]));
+    let diagnostics = Arc::new(arcwise_runtime::DiagnosticStore::open_in_memory().into_valid());
     let engine = Engine::new(
         ledger.clone(),
         payloads,
         provider,
         b"policy".to_vec(),
-        Arc::new(arcwise_runtime::DiagnosticStore::open_in_memory().into_valid()),
+        diagnostics.clone(),
     )
     .with_publication_validator(Arc::new(RejectPublication { error }));
 
@@ -80,7 +104,7 @@ fn rejected_publication(error: LineageError) -> (arcwise_runtime::RunOutcome, Ve
         .submit_text(&submit_command("provenance test"))
         .into_valid();
     let events = ledger.replay(None, 200).into_valid();
-    (outcome, events)
+    (outcome, events, diagnostics)
 }
 
 fn assert_rejected_without_artifact(events: &[EventEnvelope]) {

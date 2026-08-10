@@ -122,7 +122,7 @@ Harness 不得自动接受新 golden、删除失败断言、创建永远通过�
 | `E2E-MIGRATE-001` | `STORE-001`, `STORE-002`, `STORE-004`, `KEY-002`, `KEY-003`, `EVT-003`, `REC-002` | 从冻结的 prior-schema fixture 升级；首次稳定发布后，矩阵必须覆盖声明支持的每个旧 release fixture。先锁住写入并生成只含 Ledger、密文和 opaque key refs 的加密备份，再运行领域版本化解码/重建和完整性检查；成功后 ledger/projection/payload hash 与预期一致。分别在 backup、schema/data migration、rebuild、integrity 和切换版本前后故障注入，必须回滚或保持 blocked，所有写命令失败且无半迁移事实；恢复备份也不能恢复测试中已销毁的 key |
 | `E2E-REPLAY-001` | `SES-018`, `SES-020`, `SES-021` | 同一 ledger 重放多次产生相同 Run、Message 和 Artifact projection hash |
 | `E2E-CMD-001` | `SES-016`, `SES-021` | 重复 command ID/payload 返回同一 committed result；同 ID 不同 payload 硬失败 |
-| `E2E-OBS-001` | `INV-010`, `INV-011` | 每个失败诊断包含 scenario、thread、run、turn 和相关 call/resource ID，且不泄露 secret/body |
+| `E2E-OBS-001` | `OBS-001`, `OBS-002`, `OBS-004` | 每个失败诊断包含 scenario、thread、run、turn 和相关 call/resource ID，且不泄露 secret/body |
 | `E2E-OBS-002` | `OBS-005`, `OBS-006`, `TOOL-005`, `MODEL-007` | Tool 与 Model 的每次 attempt 均有 `started -> terminal` 诊断；失败树可由 call ID 查询，包含 stage、stable error code、cause、Ledger/Trace refs 和安全摘要 |
 | `E2E-OBS-003` | `OBS-007`, `OBS-008`, `DIAG-005` | 进程内 SDK/async 边界保留 DiagnosticContext；导出器、schema 或 redaction 失败形成可查询 health/typed failure，不静默丢失；被清除 payload 显示 retention tombstone 而非伪造内容 |
 

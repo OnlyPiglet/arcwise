@@ -27,6 +27,9 @@ use arcwise_runtime::{
 use serde::Serialize;
 use serde_json::json;
 
+#[path = "support/evidence.rs"]
+mod evidence_support;
+
 #[test]
 fn committed_command_replays_after_reopen_without_repeating_model_effect() {
     let directory = tempfile::tempdir().into_valid();
@@ -64,12 +67,13 @@ fn committed_command_replays_after_reopen_without_repeating_model_effect() {
         ProtectedPayloadStore::new(&payload_path, reopened_ledger.clone(), keys).into_valid(),
     );
     let reopened_provider = Arc::new(ScriptedProvider::new(Vec::new()));
+    let reopened_diagnostics = Arc::new(DiagnosticStore::open(&diagnostic_path).into_valid());
     let reopened_engine = Engine::new(
         reopened_ledger.clone(),
         reopened_payloads,
         reopened_provider.clone(),
         b"policy".to_vec(),
-        Arc::new(DiagnosticStore::open(&diagnostic_path).into_valid()),
+        reopened_diagnostics.clone(),
     );
 
     let replayed_outcome = reopened_engine.submit_text(&command).into_valid();
@@ -78,6 +82,13 @@ fn committed_command_replays_after_reopen_without_repeating_model_effect() {
     assert_eq!(reopened_provider.request_count(), 0);
     let events = reopened_ledger.replay(None, 300).into_valid();
     assert_eq!(termination_count(&events, &first_outcome.run_id), 1);
+    evidence_support::write_runtime_domain_evidence(
+        &["E2E-REC-001"],
+        &events,
+        reopened_diagnostics.as_ref(),
+        std::slice::from_ref(&first_outcome.run_id),
+    )
+    .into_valid();
 }
 
 #[test]
@@ -264,6 +275,13 @@ fn user_confirmed_recovery_creates_a_new_run_snapshot_with_a_predecessor_link() 
         .into_present();
     assert_eq!(&continued_view.snapshot_hash, snapshot_hash);
     assert_eq!(continued_view.snapshot.as_ref(), Some(snapshot));
+    evidence_support::write_runtime_domain_evidence(
+        &["E2E-REC-003"],
+        &events,
+        diagnostics.as_ref(),
+        &[predecessor_run_id, continued.run_id],
+    )
+    .into_valid();
 }
 
 #[test]
@@ -1088,12 +1106,13 @@ fn run_message_and_artifact_projection_rebuilds_from_ledger_with_same_hash() {
         },
         usage: ModelUsage::default(),
     })]));
+    let diagnostics = Arc::new(DiagnosticStore::open_in_memory().into_valid());
     let engine = Engine::new(
         ledger.clone(),
         payloads,
         provider,
         b"policy".to_vec(),
-        Arc::new(DiagnosticStore::open_in_memory().into_valid()),
+        diagnostics.clone(),
     );
     let outcome = engine
         .submit_text(&generated_submit_command("问题e\u{301}"))
@@ -1116,6 +1135,14 @@ fn run_message_and_artifact_projection_rebuilds_from_ledger_with_same_hash() {
     assert_eq!(rebuilt, first);
     assert_eq!(rebuilt.state_hash, first.state_hash);
     assert_eq!(rebuilt.as_of_commit_position, first.as_of_commit_position);
+    let events = ledger.replay(None, 300).into_valid();
+    evidence_support::write_runtime_domain_evidence(
+        &["E2E-REPLAY-001"],
+        &events,
+        diagnostics.as_ref(),
+        std::slice::from_ref(&outcome.run_id),
+    )
+    .into_valid();
 }
 
 #[derive(Debug)]

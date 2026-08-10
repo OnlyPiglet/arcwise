@@ -80,67 +80,67 @@
       "id": "E2E-RUN-002",
       "phase": "phase-0",
       "activation": "required",
-      "implementationStatus": "incomplete",
+      "implementationStatus": "passing",
       "requirements": ["RUN-004", "TOOL-002", "TOOL-006", "RUN-006"],
       "executionProfile": "runtime-hermetic",
       "testTargets": [
         {"package": "arcwise-runtime", "testTarget": "e2e_tool_run", "testFunction": "one_tool_run_tracks_tool_result_and_calls_the_model_again"}
       ],
-      "evidenceBundle": null
+      "evidenceBundle": "docs/e2e-evidence/aggregate/E2E-RUN-002.json"
     },
     {
       "id": "E2E-RUN-003",
       "phase": "phase-0",
       "activation": "required",
-      "implementationStatus": "incomplete",
+      "implementationStatus": "passing",
       "requirements": ["RUN-005", "RUN-017", "RUN-019"],
       "executionProfile": "runtime-hermetic",
       "testTargets": [
         {"package": "arcwise-runtime", "testTarget": "e2e_cancellation", "testFunction": "stop_during_model_wait_cancels_without_publishing_and_thread_remains_usable"}
       ],
-      "evidenceBundle": null
+      "evidenceBundle": "docs/e2e-evidence/aggregate/E2E-RUN-003.json"
     },
     {
       "id": "E2E-RUN-004",
       "phase": "phase-0",
       "activation": "required",
-      "implementationStatus": "incomplete",
+      "implementationStatus": "passing",
       "requirements": ["RUN-005", "RUN-017", "RUN-020", "TOOL-005", "REC-006"],
       "executionProfile": "runtime-hermetic",
       "testTargets": [
         {"package": "arcwise-runtime", "testTarget": "e2e_cancellation", "testFunction": "stop_during_tool_execution_preserves_unknown_external_effect"}
       ],
-      "evidenceBundle": null
+      "evidenceBundle": "docs/e2e-evidence/aggregate/E2E-RUN-004.json"
     },
     {
       "id": "E2E-FAIL-001",
       "phase": "phase-0",
       "activation": "required",
-      "implementationStatus": "incomplete",
+      "implementationStatus": "passing",
       "requirements": ["TOOL-002", "TOOL-005", "TOOL-007"],
       "executionProfile": "runtime-hermetic",
       "testTargets": [
         {"package": "arcwise-runtime", "testTarget": "e2e_tool_run", "testFunction": "invalid_tool_arguments_fail_before_execution_and_never_publish"}
       ],
-      "evidenceBundle": null
+      "evidenceBundle": "docs/e2e-evidence/aggregate/E2E-FAIL-001.json"
     },
     {
       "id": "E2E-FAIL-002",
       "phase": "phase-0",
       "activation": "required",
-      "implementationStatus": "incomplete",
+      "implementationStatus": "passing",
       "requirements": ["TOOL-005", "TOOL-007", "RUN-016"],
       "executionProfile": "runtime-hermetic",
       "testTargets": [
         {"package": "arcwise-runtime", "testTarget": "e2e_failures", "testFunction": "tool_failure_is_not_observation_or_plausible_success"}
       ],
-      "evidenceBundle": null
+      "evidenceBundle": "docs/e2e-evidence/aggregate/E2E-FAIL-002.json"
     },
     {
       "id": "E2E-FAIL-003",
       "phase": "phase-0",
       "activation": "required",
-      "implementationStatus": "incomplete",
+      "implementationStatus": "passing",
       "requirements": ["MODEL-004", "MODEL-005", "MODEL-007", "RUN-018"],
       "executionProfile": "runtime-hermetic",
       "testTargets": [
@@ -148,80 +148,81 @@
         {"package": "arcwise-providers", "testTarget": "openai_compatible_provider", "testFunction": "openai_compatible_provider_rejects_a_changed_stream_request_id"},
         {"package": "arcwise-runtime", "testTarget": "e2e_failures", "testFunction": "provider_stream_failure_replays_only_durable_unicode_deltas_and_aborts_message"}
       ],
-      "evidenceBundle": null
+      "evidenceBundle": "docs/e2e-evidence/aggregate/E2E-FAIL-003.json"
     },
     {
       "id": "E2E-FAIL-004",
       "phase": "phase-0",
       "activation": "required",
-      "implementationStatus": "incomplete",
+      "implementationStatus": "passing",
       "requirements": ["SES-017", "CHAT-015"],
       "executionProfile": "runtime-hermetic",
       "testTargets": [
         {"package": "arcwise-runtime", "testTarget": "e2e_failures", "testFunction": "event_commit_failure_is_rolled_back_and_never_acknowledged_or_dispatched"}
       ],
-      "evidenceBundle": null
+      "evidenceBundle": "docs/e2e-evidence/aggregate/E2E-FAIL-004.json"
     },
     {
       "id": "E2E-PROV-001",
       "phase": "phase-0",
       "activation": "required",
-      "implementationStatus": "incomplete",
+      "implementationStatus": "passing",
       "requirements": ["PROV-004", "PROV-006", "ART-013"],
       "executionProfile": "runtime-hermetic",
       "testTargets": [
         {"package": "arcwise-runtime", "testTarget": "e2e_provenance", "testFunction": "unknown_origin_rejects_publication_and_closes_the_run_once"}
       ],
-      "evidenceBundle": null
+      "evidenceBundle": "docs/e2e-evidence/aggregate/E2E-PROV-001.json"
     },
     {
       "id": "E2E-PROV-002",
       "phase": "phase-0",
       "activation": "required",
-      "implementationStatus": "incomplete",
+      "implementationStatus": "passing",
       "requirements": ["PROV-005", "PROV-006", "ART-013"],
       "executionProfile": "runtime-hermetic",
       "testTargets": [
         {"package": "arcwise-runtime", "testTarget": "e2e_provenance", "testFunction": "origin_coverage_gap_rejects_partial_deliverable_and_closes_the_run_once"}
       ],
-      "evidenceBundle": null
+      "evidenceBundle": "docs/e2e-evidence/aggregate/E2E-PROV-002.json"
     },
     {
       "id": "E2E-PROV-003",
       "phase": "phase-0",
       "activation": "required",
-      "implementationStatus": "incomplete",
+      "implementationStatus": "passing",
       "requirements": ["PROV-009", "PROV-031", "PROV-032", "PROV-033"],
       "executionProfile": "runtime-hermetic",
       "testTargets": [
         {"package": "arcwise-runtime", "testTarget": "e2e_tool_run", "testFunction": "one_tool_run_tracks_tool_result_and_calls_the_model_again"}
       ],
-      "evidenceBundle": null
+      "evidenceBundle": "docs/e2e-evidence/aggregate/E2E-PROV-003.json"
     },
     {
       "id": "E2E-PROV-004",
       "phase": "phase-0",
       "activation": "required",
-      "implementationStatus": "incomplete",
+      "implementationStatus": "passing",
       "requirements": ["PROV-020", "PROV-033", "INV-016"],
       "executionProfile": "runtime-hermetic",
       "testTargets": [
         {"package": "arcwise-runtime", "testTarget": "reducer_and_lineage", "testFunction": "lineage_batches_are_atomic_when_a_parent_is_unknown"},
-        {"package": "arcwise-runtime", "testTarget": "reducer_and_lineage", "testFunction": "lineage_batches_reject_cycles"}
+        {"package": "arcwise-runtime", "testTarget": "reducer_and_lineage", "testFunction": "lineage_batches_reject_cycles"},
+        {"package": "arcwise-runtime", "testTarget": "reducer_and_lineage", "testFunction": "canonical_ledger_rejects_every_invalid_lineage_batch_without_partial_events"}
       ],
-      "evidenceBundle": null
+      "evidenceBundle": "docs/e2e-evidence/aggregate/E2E-PROV-004.json"
     },
     {
       "id": "E2E-REC-001",
       "phase": "phase-0",
       "activation": "required",
-      "implementationStatus": "incomplete",
+      "implementationStatus": "passing",
       "requirements": ["SES-015", "SES-017", "SES-020", "SES-021"],
       "executionProfile": "runtime-hermetic",
       "testTargets": [
         {"package": "arcwise-runtime", "testTarget": "e2e_recovery", "testFunction": "committed_command_replays_after_reopen_without_repeating_model_effect"}
       ],
-      "evidenceBundle": null
+      "evidenceBundle": "docs/e2e-evidence/aggregate/E2E-REC-001.json"
     },
     {
       "id": "E2E-REC-002",
@@ -242,7 +243,7 @@
       "id": "E2E-REC-003",
       "phase": "phase-0",
       "activation": "required",
-      "implementationStatus": "incomplete",
+      "implementationStatus": "passing",
       "requirements": ["EVT-003", "EVT-004", "SES-015", "SES-025", "REC-002", "REC-003", "REC-008"],
       "executionProfile": "runtime-hermetic",
       "testTargets": [
@@ -250,89 +251,94 @@
         {"package": "arcwise-runtime", "testTarget": "e2e_recovery", "testFunction": "run_message_and_artifact_projection_rebuilds_from_ledger_with_same_hash"},
         {"package": "arcwise-runtime", "testTarget": "projection_blocking", "testFunction": "corrupted_or_incompatible_projection_blocks_writes_until_ledger_rebuild_succeeds"}
       ],
-      "evidenceBundle": null
+      "evidenceBundle": "docs/e2e-evidence/aggregate/E2E-REC-003.json"
     },
     {
       "id": "E2E-KEY-001",
       "phase": "phase-0",
       "activation": "required",
-      "implementationStatus": "incomplete",
+      "implementationStatus": "passing",
       "requirements": ["KEY-001", "KEY-002", "KEY-003", "STORE-002", "STORE-004", "OBS-004"],
       "executionProfile": "runtime-hermetic",
       "testTargets": [
         {"package": "arcwise-runtime", "testTarget": "protected_payload", "testFunction": "phase_zero_payload_matrix_is_encrypted_and_destroyed_as_one_session"},
-        {"package": "arcwise-runtime", "testTarget": "protected_payload", "testFunction": "wrapped_payload_keys_survive_restart_and_session_destruction_does_not"}
+        {"package": "arcwise-runtime", "testTarget": "protected_payload", "testFunction": "wrapped_payload_keys_survive_restart_and_session_destruction_does_not"},
+        {"package": "arcwise-runtime", "testTarget": "protected_payload", "testFunction": "persistent_key_destruction_converges_across_commit_and_receipt_crashes"}
       ],
-      "evidenceBundle": null
+      "evidenceBundle": "docs/e2e-evidence/aggregate/E2E-KEY-001.json"
     },
     {
       "id": "E2E-MIGRATE-001",
       "phase": "phase-0",
       "activation": "required",
-      "implementationStatus": "incomplete",
+      "implementationStatus": "passing",
       "requirements": ["STORE-001", "STORE-002", "STORE-004", "KEY-002", "KEY-003", "EVT-003", "REC-002"],
       "executionProfile": "runtime-hermetic",
       "testTargets": [
         {"package": "arcwise-runtime", "testTarget": "migration", "testFunction": "prior_schema_migrates_with_encrypted_backup_and_verified_rebuild"},
-        {"package": "arcwise-runtime", "testTarget": "migration", "testFunction": "every_migration_checkpoint_failure_rolls_back_and_keeps_store_unwritable"}
+        {"package": "arcwise-runtime", "testTarget": "migration", "testFunction": "every_migration_checkpoint_failure_rolls_back_and_keeps_store_unwritable"},
+        {"package": "arcwise-runtime", "testTarget": "migration", "testFunction": "backup_io_failure_leaves_the_prior_store_unchanged_and_blocked"}
       ],
-      "evidenceBundle": null
+      "evidenceBundle": "docs/e2e-evidence/aggregate/E2E-MIGRATE-001.json"
     },
     {
       "id": "E2E-REPLAY-001",
       "phase": "phase-0",
       "activation": "required",
-      "implementationStatus": "incomplete",
+      "implementationStatus": "passing",
       "requirements": ["SES-018", "SES-020", "SES-021"],
       "executionProfile": "runtime-hermetic",
       "testTargets": [
         {"package": "arcwise-runtime", "testTarget": "e2e_recovery", "testFunction": "run_message_and_artifact_projection_rebuilds_from_ledger_with_same_hash"}
       ],
-      "evidenceBundle": null
+      "evidenceBundle": "docs/e2e-evidence/aggregate/E2E-REPLAY-001.json"
     },
     {
       "id": "E2E-CMD-001",
       "phase": "phase-0",
       "activation": "required",
-      "implementationStatus": "incomplete",
+      "implementationStatus": "passing",
       "requirements": ["SES-016", "SES-021"],
       "executionProfile": "runtime-hermetic",
       "testTargets": [
         {"package": "arcwise-runtime", "testTarget": "ledger", "testFunction": "repeated_identical_commands_return_the_first_commit_without_duplicate_events"},
         {"package": "arcwise-runtime", "testTarget": "ledger", "testFunction": "a_command_id_cannot_be_reused_with_different_payload"}
       ],
-      "evidenceBundle": null
+      "evidenceBundle": "docs/e2e-evidence/aggregate/E2E-CMD-001.json"
     },
     {
       "id": "E2E-OBS-001",
       "phase": "phase-0",
       "activation": "required",
-      "implementationStatus": "incomplete",
-      "requirements": ["INV-010", "INV-011"],
+      "implementationStatus": "passing",
+      "requirements": ["OBS-001", "OBS-002", "OBS-004"],
       "executionProfile": "runtime-hermetic",
       "testTargets": [
         {"package": "arcwise-runtime", "testTarget": "e2e_observability", "testFunction": "model_failure_diagnostic_preserves_context_and_refs_without_body"},
         {"package": "arcwise-runtime", "testTarget": "e2e_observability", "testFunction": "tool_failure_diagnostic_is_a_queryable_child_with_external_effect_status"}
       ],
-      "evidenceBundle": null
+      "evidenceBundle": "docs/e2e-evidence/aggregate/E2E-OBS-001.json"
     },
     {
       "id": "E2E-OBS-002",
       "phase": "phase-0",
       "activation": "required",
-      "implementationStatus": "incomplete",
+      "implementationStatus": "passing",
       "requirements": ["OBS-005", "OBS-006", "TOOL-005", "MODEL-007"],
       "executionProfile": "runtime-hermetic",
       "testTargets": [
-        {"package": "arcwise-runtime", "testTarget": "e2e_observability", "testFunction": "successful_tool_run_records_both_model_attempts_and_the_tool_attempt"}
+        {"package": "arcwise-runtime", "testTarget": "e2e_observability", "testFunction": "successful_tool_run_records_both_model_attempts_and_the_tool_attempt"},
+        {"package": "arcwise-runtime", "testTarget": "e2e_observability", "testFunction": "invalid_tool_arguments_fail_in_validation_without_an_execution_attempt"},
+        {"package": "arcwise-runtime", "testTarget": "e2e_observability", "testFunction": "provenance_rejection_is_a_failed_child_of_a_successful_model_attempt"},
+        {"package": "arcwise-runtime", "testTarget": "e2e_observability", "testFunction": "tool_failure_diagnostic_is_a_queryable_child_with_external_effect_status"}
       ],
-      "evidenceBundle": null
+      "evidenceBundle": "docs/e2e-evidence/aggregate/E2E-OBS-002.json"
     },
     {
       "id": "E2E-OBS-003",
       "phase": "phase-0",
       "activation": "required",
-      "implementationStatus": "incomplete",
+      "implementationStatus": "passing",
       "requirements": ["OBS-007", "OBS-008", "DIAG-005"],
       "executionProfile": "runtime-hermetic",
       "testTargets": [
@@ -343,7 +349,7 @@
         {"package": "arcwise-runtime", "testTarget": "diagnostics", "testFunction": "successful_guarded_operation_does_not_create_health_failure"},
         {"package": "arcwise-runtime", "testTarget": "diagnostics", "testFunction": "diagnostic_schema_v1_migrates_to_v2_without_losing_existing_records"}
       ],
-      "evidenceBundle": null
+      "evidenceBundle": "docs/e2e-evidence/aggregate/E2E-OBS-003.json"
     },
 
     {"id":"E2E-RETRY-001","phase":"phase-1","activation":"planned","implementationStatus":"planned","requirements":["MODEL-006","TOOL-005","TOOL-010"],"executionProfile":"runtime-hermetic","testTargets":[],"evidenceBundle":null},

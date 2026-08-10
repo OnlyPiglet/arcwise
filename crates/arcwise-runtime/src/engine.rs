@@ -653,6 +653,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 )?;
                 let source_revision_ref = SourceRevisionRef::generate();
                 let source_event_id = EventId::generate();
+                let source_lineage_event_id = EventId::generate();
                 let source_node = LineageNode {
                     node_id: LineageNodeId::generate(),
                     kind: LineageNodeKind::CapturedSource,
@@ -662,7 +663,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                     content_code_point_length: Some(output_text.chars().count() as u64),
                     schema_ref: None,
                     producer_trace_event_id: None,
-                    created_by_event_id: source_event_id.clone(),
+                    created_by_event_id: source_lineage_event_id.clone(),
                     created_at: self.now(),
                 };
                 let mut terminal_events = vec![
@@ -683,10 +684,12 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                             },
                         },
                     ),
-                    self.proposal(
+                    self.proposal_with_id(
+                        source_lineage_event_id,
                         &command.scope,
                         &command.payload.run_id,
                         &turn_id,
+                        Vec::new(),
                         DomainEvent::LineageNodeCreated(source_node),
                     ),
                     self.proposal(
@@ -925,6 +928,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         let source_subject =
             TraceRef::parse(source_revision_ref.as_str()).map_err(EngineError::identifier)?;
         let source_event_id = EventId::generate();
+        let source_lineage_event_id = EventId::generate();
         let source_node = LineageNode {
             node_id: LineageNodeId::generate(),
             kind: LineageNodeKind::CapturedSource,
@@ -936,7 +940,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             ),
             schema_ref: None,
             producer_trace_event_id: None,
-            created_by_event_id: source_event_id.clone(),
+            created_by_event_id: source_lineage_event_id.clone(),
             created_at: self.now(),
         };
         let actor = local_user_actor();
@@ -968,10 +972,12 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                     captured_by: actor.clone(),
                 },
             ),
-            self.proposal(
+            self.proposal_with_id(
+                source_lineage_event_id,
                 &command.scope,
                 &command.payload.run_id,
                 &turn_id,
+                Vec::new(),
                 DomainEvent::LineageNodeCreated(source_node),
             ),
             self.proposal(
@@ -6076,6 +6082,9 @@ const fn lineage_error_code(error: &crate::LineageError) -> ErrorCode {
         crate::LineageError::UnknownNode(_) => ErrorCode::LineageUnknownNode,
         crate::LineageError::UnknownParent(_) => ErrorCode::LineageUnknownParent,
         crate::LineageError::SelfEdge(_) => ErrorCode::LineageSelfEdge,
+        crate::LineageError::CreationEventMismatch { .. } => {
+            ErrorCode::LineageCreationEventMismatch
+        }
         crate::LineageError::Cycle(_) => ErrorCode::LineageCycle,
         crate::LineageError::InvalidRoot(_) => ErrorCode::LineageInvalidRoot,
         crate::LineageError::CoverageGap { .. } => ErrorCode::ProvenanceCoverageGap,

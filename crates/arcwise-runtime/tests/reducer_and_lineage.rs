@@ -1,10 +1,17 @@
 use arcwise_contracts::{
-    ActorRef, DerivationEdge, DerivationEdgeId, DerivationRelation, DomainEvent, EventId,
-    ExternalSideEffectStatus, LineageMapping, LineageNode, LineageNodeId, LineageNodeKind,
-    LineageSelector, MessageId, RunId, RunSnapshot, RunStatus, RunTermination, RunTerminationKind,
-    Sha256Digest, TextRange, ThreadId, Timestamp, TraceEventId, TraceRef, TurnId,
+    ActorRef, ClientInstanceId, CommandEnvelope, CommandId, DerivationEdge, DerivationEdgeId,
+    DerivationRelation, DomainEvent, EventId, EventScope, ExternalSideEffectStatus, IdempotencyKey,
+    LineageMapping, LineageNode, LineageNodeId, LineageNodeKind, LineageSelector, MessageId,
+    RequestId, RunId, RunSnapshot, RunStatus, RunTermination, RunTerminationKind, Sha256Digest,
+    TextRange, ThreadId, Timestamp, TraceEventId, TraceRef, TurnId,
 };
-use arcwise_runtime::{LineageGraph, RunProjection};
+use arcwise_runtime::{
+    EventProposal, LedgerError, LineageError, LineageGraph, RunProjection, SqliteLedger,
+};
+use serde_json::json;
+
+#[path = "support/evidence.rs"]
+mod evidence_support;
 
 #[test]
 fn lineage_batches_are_atomic_when_a_parent_is_unknown() {
@@ -35,6 +42,98 @@ fn lineage_batches_reject_cycles() {
             .is_err()
     );
     assert_eq!(graph.node_count(), 0);
+}
+
+#[test]
+fn canonical_ledger_rejects_every_invalid_lineage_batch_without_partial_events() {
+    let ledger = SqliteLedger::open_in_memory().into_valid();
+    commit_valid_root(&ledger);
+    let records = vec![
+        assert_lineage_commit_rejected(
+            &ledger,
+            "unknown_parent",
+            vec![
+                lineage_proposal(node("unknown-child", LineageNodeKind::ModelGeneration, 5)),
+                lineage_edge_proposal(edge(
+                    "unknown-edge",
+                    "unknown-child",
+                    "missing-parent",
+                    LineageSelector::Whole,
+                )),
+            ],
+            |error| matches!(error, LineageError::UnknownParent(_)),
+        ),
+        assert_lineage_commit_rejected(
+            &ledger,
+            "future_parent",
+            vec![
+                lineage_proposal(node("future-child", LineageNodeKind::ModelGeneration, 5)),
+                lineage_edge_proposal(edge(
+                    "future-edge",
+                    "future-child",
+                    "future-parent",
+                    LineageSelector::Whole,
+                )),
+                lineage_proposal(node("future-parent", LineageNodeKind::CapturedSource, 5)),
+            ],
+            |error| matches!(error, LineageError::UnknownParent(_)),
+        ),
+        assert_lineage_commit_rejected(
+            &ledger,
+            "self_edge",
+            vec![lineage_edge_proposal(edge(
+                "self-edge",
+                "canonical-root",
+                "canonical-root",
+                LineageSelector::Whole,
+            ))],
+            |error| matches!(error, LineageError::SelfEdge(_)),
+        ),
+        assert_lineage_commit_rejected(
+            &ledger,
+            "cycle",
+            vec![
+                lineage_proposal(node("cycle-left", LineageNodeKind::ModelGeneration, 5)),
+                lineage_proposal(node("cycle-right", LineageNodeKind::ToolObservation, 5)),
+                lineage_edge_proposal(edge(
+                    "cycle-left-edge",
+                    "cycle-left",
+                    "cycle-right",
+                    LineageSelector::Whole,
+                )),
+                lineage_edge_proposal(edge(
+                    "cycle-right-edge",
+                    "cycle-right",
+                    "cycle-left",
+                    LineageSelector::Whole,
+                )),
+            ],
+            |error| matches!(error, LineageError::Cycle(_)),
+        ),
+        assert_lineage_commit_rejected(
+            &ledger,
+            "invalid_root",
+            vec![lineage_proposal(node(
+                "invalid-root",
+                LineageNodeKind::DeliverableArtifact,
+                5,
+            ))],
+            |error| matches!(error, LineageError::InvalidRoot(_)),
+        ),
+    ];
+
+    let events = ledger.replay(None, 20).into_valid();
+    assert_eq!(events.len(), 1);
+    let mut graph = LineageGraph::default();
+    graph.apply_event_batch(&events).into_valid();
+    assert_eq!(graph.node_count(), 1);
+    assert!(
+        graph
+            .validate_publication(&LineageNodeId::parse("invalid-root").into_valid())
+            .is_err()
+    );
+    evidence_support::write_non_run_validation_evidence(&["E2E-PROV-004"], &events, &records)
+        .into_valid();
 }
 
 #[test]
@@ -159,6 +258,107 @@ fn edge(id: &str, child: &str, parent: &str, child_selector: LineageSelector) ->
         }],
         producer_trace_event_id: TraceEventId::parse(format!("trace-{id}")).into_valid(),
         created_by_event_id: EventId::parse(format!("event-{id}")).into_valid(),
+    }
+}
+
+fn lineage_proposal(node: LineageNode) -> EventProposal {
+    EventProposal {
+        event_id: node.created_by_event_id.clone(),
+        scope: EventScope::Thread(ThreadId::parse("thread-lineage-validation").into_valid()),
+        run_id: None,
+        turn_id: None,
+        payload_refs: Vec::new(),
+        event: DomainEvent::LineageNodeCreated(node),
+        occurred_at: Timestamp::from_unix_millis(2),
+    }
+}
+
+fn lineage_edge_proposal(edge: DerivationEdge) -> EventProposal {
+    EventProposal {
+        event_id: edge.created_by_event_id.clone(),
+        scope: EventScope::Thread(ThreadId::parse("thread-lineage-validation").into_valid()),
+        run_id: None,
+        turn_id: None,
+        payload_refs: Vec::new(),
+        event: DomainEvent::DerivationEdgeCreated(edge),
+        occurred_at: Timestamp::from_unix_millis(2),
+    }
+}
+
+fn assert_lineage_commit_rejected(
+    ledger: &SqliteLedger,
+    check_id: &str,
+    proposals: Vec<EventProposal>,
+    expected: impl FnOnce(&LineageError) -> bool,
+) -> evidence_support::ValidationEvidenceRecord {
+    let before_event_count = ledger.event_count().into_valid();
+    let command = CommandEnvelope {
+        request_id: RequestId::generate(),
+        command_id: CommandId::generate(),
+        idempotency_key: IdempotencyKey::generate(),
+        client_instance_id: ClientInstanceId::generate(),
+        scope: EventScope::Thread(ThreadId::parse("thread-lineage-validation").into_valid()),
+        expected_scope_sequence: Some(before_event_count),
+        session_control_lease: None,
+        payload: json!({"operation": "invalid-lineage-fixture"}),
+    };
+
+    let error = match ledger.commit_command("lineage.test", "runtime", &command, proposals) {
+        Ok(_) => {
+            eprintln!("invalid lineage batch unexpectedly committed");
+            std::process::abort();
+        }
+        Err(error) => error,
+    };
+    assert!(matches!(&error, LedgerError::Lineage(error) if expected(error)));
+    let after_event_count = ledger.event_count().into_valid();
+    assert_eq!(after_event_count, before_event_count);
+    assert!(
+        ledger
+            .existing_command_receipt("lineage.test", "runtime", &command)
+            .into_valid()
+            .is_none()
+    );
+    evidence_support::ValidationEvidenceRecord {
+        check_id: check_id.to_owned(),
+        stable_code: lineage_stable_code(&error).to_owned(),
+        before_event_count,
+        after_event_count,
+    }
+}
+
+fn commit_valid_root(ledger: &SqliteLedger) {
+    let command = CommandEnvelope {
+        request_id: RequestId::generate(),
+        command_id: CommandId::generate(),
+        idempotency_key: IdempotencyKey::generate(),
+        client_instance_id: ClientInstanceId::generate(),
+        scope: EventScope::Thread(ThreadId::parse("thread-lineage-validation").into_valid()),
+        expected_scope_sequence: Some(0),
+        session_control_lease: None,
+        payload: json!({"operation": "valid-lineage-root"}),
+    };
+    ledger
+        .commit_command(
+            "lineage.test",
+            "runtime",
+            &command,
+            vec![lineage_proposal(node(
+                "canonical-root",
+                LineageNodeKind::CapturedSource,
+                5,
+            ))],
+        )
+        .into_valid();
+}
+
+fn lineage_stable_code(error: &LedgerError) -> &'static str {
+    match error {
+        LedgerError::Lineage(LineageError::UnknownParent(_)) => "LINEAGE_UNKNOWN_PARENT",
+        LedgerError::Lineage(LineageError::SelfEdge(_)) => "LINEAGE_SELF_EDGE",
+        LedgerError::Lineage(LineageError::Cycle(_)) => "LINEAGE_CYCLE",
+        LedgerError::Lineage(LineageError::InvalidRoot(_)) => "LINEAGE_INVALID_ROOT",
+        _ => "LINEAGE_UNEXPECTED_ERROR",
     }
 }
 

@@ -5,6 +5,9 @@ use arcwise_contracts::{
 use arcwise_runtime::{EventProposal, LedgerError, SqliteLedger};
 use serde_json::json;
 
+#[path = "support/evidence.rs"]
+mod evidence_support;
+
 #[test]
 fn repeated_identical_commands_return_the_first_commit_without_duplicate_events() {
     let ledger = SqliteLedger::open_in_memory().into_valid();
@@ -42,6 +45,17 @@ fn a_command_id_cannot_be_reused_with_different_payload() {
         Err(LedgerError::CommandIdempotencyConflict)
     ));
     assert_eq!(ledger.event_count().into_valid(), 1);
+    evidence_support::write_non_run_validation_evidence(
+        &["E2E-CMD-001"],
+        &ledger.replay(None, 100).into_valid(),
+        &[evidence_support::ValidationEvidenceRecord {
+            check_id: "command_id_payload_conflict".to_owned(),
+            stable_code: "COMMAND_IDEMPOTENCY_CONFLICT".to_owned(),
+            before_event_count: 1,
+            after_event_count: ledger.event_count().into_valid(),
+        }],
+    )
+    .into_valid();
 }
 
 #[test]

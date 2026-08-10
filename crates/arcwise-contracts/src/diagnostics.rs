@@ -30,6 +30,7 @@ pub enum ErrorCode {
     LineageUnknownNode,
     LineageUnknownParent,
     LineageSelfEdge,
+    LineageCreationEventMismatch,
     LineageCycle,
     LineageInvalidRoot,
     LineageClosureIncomplete,

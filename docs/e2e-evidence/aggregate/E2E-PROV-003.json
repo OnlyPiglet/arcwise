@@ -1,0 +1,53 @@
+{
+  "schemaVersion": 1,
+  "scenarioId": "E2E-PROV-003",
+  "status": "passing",
+  "executionProfile": "runtime-hermetic",
+  "coverageLedgerHash": "9cf5afe1f5826ca6e26a5542953202b652bbb0781d80610e388da208363fb851",
+  "workspaceSourceHash": "132006c851e87400ed123f77cf04ca3f3638cee82a159d66f9e7ed4dd4925229",
+  "requiredEvidence": [
+    "junit",
+    "ledger-summary",
+    "structured-log",
+    "trace"
+  ],
+  "observedEvidence": [
+    "junit",
+    "ledger-summary",
+    "structured-log",
+    "trace"
+  ],
+  "missingEvidence": [],
+  "targets": [
+    {
+      "package": "arcwise-runtime",
+      "testTarget": "e2e_tool_run",
+      "testFunction": "one_tool_run_tracks_tool_result_and_calls_the_model_again",
+      "sourcePath": "crates/arcwise-runtime/tests/e2e_tool_run.rs",
+      "sourceHash": "80e6971d784aa274076f5cdc44579750be31afd9941597c02fd8d5be66e7fc7f",
+      "status": "passing",
+      "exitCode": 0,
+      "durationMs": 6750,
+      "stdoutHash": "eeeb4cff3b79568a533f0fcaf86f51b10038a3235414113cdbf13729bbc5153e",
+      "stderrHash": "0a238fc371b5b98f6856968c0eaf2294ce2aa53272a19b5cfb5390c43923361b"
+    }
+  ],
+  "targetEvidence": [
+    {
+      "path": "docs/e2e-evidence/targets/E2E-PROV-003/request-370e7b27-687a-4b03-b73d-0b86863b665b/E2E-PROV-003.json",
+      "sha256": "13cd115da3942466bdce63700730a2792f42067ebd8d8f64f605ddcee1063cd6"
+    },
+    {
+      "path": "docs/e2e-evidence/targets/E2E-PROV-003/request-370e7b27-687a-4b03-b73d-0b86863b665b/trace-E2E-PROV-003.json",
+      "sha256": "b30d424ff9c4d77a1dff11315e9cfe88404ef51be604c06586c84ed06e6cf9e4"
+    },
+    {
+      "path": "docs/e2e-evidence/targets/E2E-PROV-003/request-370e7b27-687a-4b03-b73d-0b86863b665b/structured-log-E2E-PROV-003.json",
+      "sha256": "100a1d738be5c850a98bbd5e54442936924c17c16ec19ea2ef114fe2f72a1060"
+    }
+  ],
+  "junit": {
+    "path": "docs/e2e-evidence/aggregate/junit-E2E-PROV-003.xml",
+    "sha256": "0cfed7819df2c63232c7140766c912c1a5b2e84f9b8cd12ebc8f48c0e605ff05"
+  }
+}

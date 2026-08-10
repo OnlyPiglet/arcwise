@@ -1,6 +1,6 @@
 # Arcwise 双版本模块架构
 
-状态：Draft v3.30（架构层、组件分工与交付门禁已确认）
+状态：Draft v3.31（架构层、组件分工与交付门禁已确认）
 日期：2026-08-10
 架构单一事实源：本文档
 已确认组件分工：`CO1-CO48`
@@ -1931,6 +1931,7 @@ pub struct DerivationEdge {
 写入和闭包不变量如下：
 
 - `LineageNode` 与 `DerivationEdge` 由创建相关 Message revision、Observation、Context revision 或 Artifact 的 Runtime command 在同一 Ledger transaction 中提交；客户端、Tool、模型和 DuckDB projection 都不能直接写 canonical lineage；
+- Canonical Event Ledger 在插入 command receipt 或任何事件前，按事件批顺序把既有 lineage 与待提交 node/edge 合并校验。`created_by_event_id` 必须与承载该 node/edge 的 Event ID 完全一致；未知或未来 parent、self-edge、cycle、非法 root 或 creation-event mismatch 任一出现时，整个 command 原子失败，不留下部分事件或幂等回执；
 - node 以稳定 ID 指向不可变 subject revision，并固定内容 hash。内容变化必须创建新 node/revision，禁止原地改写；
 - edge 的 parent 必须已经提交，或在同一原子事件批中排在 child 之前；禁止 self-edge、未知/未授权 ref 和指向未来 commit position 的边。该因果顺序与显式 cycle validation 共同保证 DAG；
 - 除允许的 root 外，每个 node 必须至少有一个 derivation parent。合法 root 只包括带不可变 hash 的原始捕获 Source、Run Snapshot 中锁定的版本化资源，以及由 Runtime 明确分类和记录的 primitive fact；ModelGeneration、ToolObservation、summary、Artifact、HumanEdit 和 ContextRevision 不能自行成为 root；
@@ -2386,7 +2387,7 @@ Session、Thread Context、Trace、Source metadata/revision、Artifact、Provena
 - store owner：同一 canonical store 同时只有一个 Runtime process 持有 OS file lock 和 SQLite writer queue；其他进程只能连接该 Runtime 或得到明确的 owner/incompatible/busy 错误，禁止直接打开 SQLite 写入；
 - client control：同一 Session 同时只有一个 client control lease 可以提交用户 mutation；其他客户端只读。每个 Thread 仍只允许一个 active Run，ctx 额外使用 `expectedRevision`；后台 Run/Team worker 由 Runtime 内部 reducer 写入，不消费 client control lease。
 
-Phase 0 已激活的 key-store adapter 为每个 payload 生成独立随机 data key；同一 Session 和 purpose 也不得复用。持久 key-state 只保存 owner Session、purpose、opaque `key_ref` 和由外部 wrapping key 加密后的 bytes，wrapping key 不进入该文件、SQLite、日志、诊断或 migration backup。当前公共 `XChaChaKeyWrapper` 只实现 wrapping 算法，生产调用方仍必须从平台 secure store adapter 取得 wrapping key；内存 key-store 仅用于确定性测试。Session destruction 原子移除全部 wrapped data key 并持久化 destroyed tombstone，重启或 state 损坏时不得生成替代 key。
+Phase 0 已激活的 key-store adapter 为每个 payload 生成独立随机 data key；同一 Session 和 purpose 也不得复用。持久 key-state 只保存 owner Session、purpose、opaque `key_ref` 和由外部 wrapping key 加密后的 bytes，wrapping key 不进入该文件、SQLite、日志、诊断或 migration backup。当前公共 `XChaChaKeyWrapper` 只实现 wrapping 算法，生产调用方仍必须从平台 secure store adapter 取得 wrapping key；内存 key-store 仅用于确定性测试。Session destruction 原子移除全部 wrapped data key，并在同一持久状态中写入 destroyed tombstone 与不含密钥材料的 `KeyDestructionReceipt`；重复调用返回同一回执。提交前失败保留原 key，提交后但回执返回前进程退出时，重启从持久状态恢复同一回执并保持正文不可解密；state 损坏时明确失败且不得生成替代 key。
 
 Phase 0 canonical schema version 为 v2。冻结的 v1 fixture 只能通过显式 migration runner 升级；普通 `SqliteLedger::open` 先只读检查版本，不得在旧库上执行 `CREATE IF NOT EXISTS` 后才报错。migration runner 必须持有 OS-backed `StoreOwnerLock`，先把数据库和内容寻址 `.blob` 密文写入 XChaCha20-Poly1305 加密 backup，且不包含 wrapped-key state，再在一个 exclusive SQLite transaction 内执行 schema change、Ledger replay、projection rebuild、state hash/integrity check、`migration_history` 和版本切换。backup、schema、rebuild、integrity 与 version switch 前后均有命名 fault checkpoint；最终 commit 前任一点失败都回滚并保持旧版本不可写。
 

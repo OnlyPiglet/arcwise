@@ -1,0 +1,53 @@
+{
+  "schemaVersion": 1,
+  "scenarioId": "E2E-REPLAY-001",
+  "status": "passing",
+  "executionProfile": "runtime-hermetic",
+  "coverageLedgerHash": "9cf5afe1f5826ca6e26a5542953202b652bbb0781d80610e388da208363fb851",
+  "workspaceSourceHash": "132006c851e87400ed123f77cf04ca3f3638cee82a159d66f9e7ed4dd4925229",
+  "requiredEvidence": [
+    "junit",
+    "ledger-summary",
+    "structured-log",
+    "trace"
+  ],
+  "observedEvidence": [
+    "junit",
+    "ledger-summary",
+    "structured-log",
+    "trace"
+  ],
+  "missingEvidence": [],
+  "targets": [
+    {
+      "package": "arcwise-runtime",
+      "testTarget": "e2e_recovery",
+      "testFunction": "run_message_and_artifact_projection_rebuilds_from_ledger_with_same_hash",
+      "sourcePath": "crates/arcwise-runtime/tests/e2e_recovery.rs",
+      "sourceHash": "acac77a504d38ea88d3d073bdfcd65e258999d5e43c73030517ee978a293aa8e",
+      "status": "passing",
+      "exitCode": 0,
+      "durationMs": 6623,
+      "stdoutHash": "e1af0d6db8b643c70b2ce80de022da1ddba4994a830c91a95a207472ff6c1fad",
+      "stderrHash": "fdaca4a2ce2d30a5cd1c845bbe3fa80e12557f781b0de57c53d46a759cb94608"
+    }
+  ],
+  "targetEvidence": [
+    {
+      "path": "docs/e2e-evidence/targets/E2E-REPLAY-001/request-fe4399ec-14d5-4feb-ad5d-1af1127583e6/structured-log-E2E-REPLAY-001.json",
+      "sha256": "81342df6e729e1b156ee64e9ca060b8698d352043fb6875e0ab314fd8a21a6d1"
+    },
+    {
+      "path": "docs/e2e-evidence/targets/E2E-REPLAY-001/request-fe4399ec-14d5-4feb-ad5d-1af1127583e6/E2E-REPLAY-001.json",
+      "sha256": "d20a97341967358f805bc3fe3a66e93c2eab1a94b0cccb414f8a2e08ffca2707"
+    },
+    {
+      "path": "docs/e2e-evidence/targets/E2E-REPLAY-001/request-fe4399ec-14d5-4feb-ad5d-1af1127583e6/trace-E2E-REPLAY-001.json",
+      "sha256": "468a69af8f57c9821986a1ad7e30b7698d032502a7443fc253596642d276ee91"
+    }
+  ],
+  "junit": {
+    "path": "docs/e2e-evidence/aggregate/junit-E2E-REPLAY-001.xml",
+    "sha256": "93e6ee7c7f19efdf01b9d0b82c3fece4609908073e75bbbcc5552e20a1a65649"
+  }
+}

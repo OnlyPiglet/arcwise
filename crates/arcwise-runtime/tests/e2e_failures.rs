@@ -17,6 +17,9 @@ use arcwise_runtime::{
 };
 use serde_json::json;
 
+#[path = "support/evidence.rs"]
+mod evidence_support;
+
 #[test]
 fn model_failure_retains_request_identity_and_never_publishes() {
     let directory = tempfile::tempdir().into_valid();
@@ -98,12 +101,13 @@ fn provider_stream_failure_replays_only_durable_unicode_deltas_and_aborts_messag
             retryable: true,
         }),
     ]]));
+    let diagnostics = Arc::new(arcwise_runtime::DiagnosticStore::open_in_memory().into_valid());
     let engine = Engine::new(
         ledger.clone(),
         payloads.clone(),
         provider.clone(),
         b"policy".to_vec(),
-        Arc::new(arcwise_runtime::DiagnosticStore::open_in_memory().into_valid()),
+        diagnostics.clone(),
     );
     let command = submit_command("stream failure");
 
@@ -169,6 +173,13 @@ fn provider_stream_failure_replays_only_durable_unicode_deltas_and_aborts_messag
         Some("provider-stream-failed-1")
     );
     assert_eq!(failure.provider_error_code, "MODEL_STREAM_DISCONNECTED");
+    evidence_support::write_runtime_domain_evidence(
+        &["E2E-FAIL-003"],
+        &events,
+        diagnostics.as_ref(),
+        std::slice::from_ref(&outcome.run_id),
+    )
+    .into_valid();
 }
 
 #[test]
@@ -251,12 +262,13 @@ fn tool_failure_is_not_observation_or_plausible_success() {
     ));
     let mut registry = ToolRegistry::new();
     registry.register(tool.clone()).into_valid();
+    let diagnostics = Arc::new(arcwise_runtime::DiagnosticStore::open_in_memory().into_valid());
     let engine = Engine::new(
         ledger.clone(),
         payloads,
         provider.clone(),
         b"policy".to_vec(),
-        Arc::new(arcwise_runtime::DiagnosticStore::open_in_memory().into_valid()),
+        diagnostics.clone(),
     )
     .with_tools(Arc::new(registry));
 
@@ -292,6 +304,13 @@ fn tool_failure_is_not_observation_or_plausible_success() {
     assert_eq!(count_events(&events, EventKind::ToolCompleted), 0);
     assert_eq!(count_events(&events, EventKind::ToolObservation), 0);
     assert_eq!(count_events(&events, EventKind::Published), 0);
+    evidence_support::write_runtime_domain_evidence(
+        &["E2E-FAIL-002"],
+        &events,
+        diagnostics.as_ref(),
+        std::slice::from_ref(&outcome.run_id),
+    )
+    .into_valid();
 }
 
 #[test]
@@ -310,12 +329,13 @@ fn event_commit_failure_is_rolled_back_and_never_acknowledged_or_dispatched() {
         },
         usage: ModelUsage::default(),
     })]));
+    let diagnostics = Arc::new(arcwise_runtime::DiagnosticStore::open_in_memory().into_valid());
     let engine = Engine::new(
         ledger.clone(),
         payloads,
         provider.clone(),
         b"policy".to_vec(),
-        Arc::new(arcwise_runtime::DiagnosticStore::open_in_memory().into_valid()),
+        diagnostics.clone(),
     );
     let command = submit_command("commit must fail");
 
@@ -337,6 +357,14 @@ fn event_commit_failure_is_rolled_back_and_never_acknowledged_or_dispatched() {
             .is_none()
     );
     assert_eq!(boundary.attempt_count(), 1);
+    let events = ledger.replay(None, 10).into_valid();
+    evidence_support::write_runtime_domain_evidence(
+        &["E2E-FAIL-004"],
+        &events,
+        diagnostics.as_ref(),
+        &[],
+    )
+    .into_valid();
 }
 
 #[derive(Debug)]

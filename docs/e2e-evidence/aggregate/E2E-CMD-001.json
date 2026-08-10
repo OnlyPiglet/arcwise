@@ -1,0 +1,65 @@
+{
+  "schemaVersion": 1,
+  "scenarioId": "E2E-CMD-001",
+  "status": "passing",
+  "executionProfile": "runtime-hermetic",
+  "coverageLedgerHash": "9cf5afe1f5826ca6e26a5542953202b652bbb0781d80610e388da208363fb851",
+  "workspaceSourceHash": "132006c851e87400ed123f77cf04ca3f3638cee82a159d66f9e7ed4dd4925229",
+  "requiredEvidence": [
+    "junit",
+    "ledger-summary",
+    "structured-log",
+    "trace"
+  ],
+  "observedEvidence": [
+    "junit",
+    "ledger-summary",
+    "structured-log",
+    "trace"
+  ],
+  "missingEvidence": [],
+  "targets": [
+    {
+      "package": "arcwise-runtime",
+      "testTarget": "ledger",
+      "testFunction": "repeated_identical_commands_return_the_first_commit_without_duplicate_events",
+      "sourcePath": "crates/arcwise-runtime/tests/ledger.rs",
+      "sourceHash": "8e4dc390606858be3002b2810fe1bde19dd5ab21ff33851628a82b42bceeab4e",
+      "status": "passing",
+      "exitCode": 0,
+      "durationMs": 6569,
+      "stdoutHash": "b297a84ba2963eb11b2a9a14d8a4b37f00f9d1c4742b9e8993174399738c8556",
+      "stderrHash": "2391caccbb58713ef4cdf01afe898cd6b6d7495313c831515f7fa1318fd40566"
+    },
+    {
+      "package": "arcwise-runtime",
+      "testTarget": "ledger",
+      "testFunction": "a_command_id_cannot_be_reused_with_different_payload",
+      "sourcePath": "crates/arcwise-runtime/tests/ledger.rs",
+      "sourceHash": "8e4dc390606858be3002b2810fe1bde19dd5ab21ff33851628a82b42bceeab4e",
+      "status": "passing",
+      "exitCode": 0,
+      "durationMs": 109,
+      "stdoutHash": "3ae2a33dd9cb1da8ca5039c655cd39dfcf20d3310bc54d1afe68e7bd4600c4c0",
+      "stderrHash": "ebe3593370496766dc65370f6e6ac935b29638067df264f9052bd2de9c3e3b79"
+    }
+  ],
+  "targetEvidence": [
+    {
+      "path": "docs/e2e-evidence/targets/E2E-CMD-001/request-a1861d67-25d4-45f7-91c8-ca0e36370083/structured-log-E2E-CMD-001.json",
+      "sha256": "f904f70e58721d73454c31953b215dcde8c0c084d40e8a690287251a8bfb416b"
+    },
+    {
+      "path": "docs/e2e-evidence/targets/E2E-CMD-001/request-a1861d67-25d4-45f7-91c8-ca0e36370083/E2E-CMD-001.json",
+      "sha256": "94cd3ae99935a7af9df5a0ae553764121ad5526cb875796520da7b3936a013d1"
+    },
+    {
+      "path": "docs/e2e-evidence/targets/E2E-CMD-001/request-a1861d67-25d4-45f7-91c8-ca0e36370083/trace-E2E-CMD-001.json",
+      "sha256": "20aaa0a8430dfb2bdde89347e2e224bb16dfb0733d615bf401fb417e4feb0eaf"
+    }
+  ],
+  "junit": {
+    "path": "docs/e2e-evidence/aggregate/junit-E2E-CMD-001.xml",
+    "sha256": "7a6e76318841fb244cd15c2a9c5f23582872491ab6557a8f857da10d936fc265"
+  }
+}

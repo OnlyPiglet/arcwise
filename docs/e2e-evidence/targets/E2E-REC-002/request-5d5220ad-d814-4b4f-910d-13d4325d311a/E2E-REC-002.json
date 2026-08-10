@@ -1,0 +1,9 @@
+{
+  "scenarioId": "E2E-REC-002",
+  "ledgerEventCount": 38,
+  "predecessorRunId": "run-63a36c2c-0fae-4360-bd21-aef7807764a1",
+  "continuationRunId": "run-f0abb700-cba4-4954-9ab4-4b7a6cebc1ae",
+  "predecessorTerminationCount": 1,
+  "continuationTerminationCount": 1,
+  "adoptedCheckpointRef": "checkpoint-6f852aed-9641-4c21-a79a-b135a2f1c8f0"
+}

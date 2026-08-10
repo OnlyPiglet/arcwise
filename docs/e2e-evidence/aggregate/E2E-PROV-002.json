@@ -1,0 +1,53 @@
+{
+  "schemaVersion": 1,
+  "scenarioId": "E2E-PROV-002",
+  "status": "passing",
+  "executionProfile": "runtime-hermetic",
+  "coverageLedgerHash": "9cf5afe1f5826ca6e26a5542953202b652bbb0781d80610e388da208363fb851",
+  "workspaceSourceHash": "132006c851e87400ed123f77cf04ca3f3638cee82a159d66f9e7ed4dd4925229",
+  "requiredEvidence": [
+    "junit",
+    "ledger-summary",
+    "structured-log",
+    "trace"
+  ],
+  "observedEvidence": [
+    "junit",
+    "ledger-summary",
+    "structured-log",
+    "trace"
+  ],
+  "missingEvidence": [],
+  "targets": [
+    {
+      "package": "arcwise-runtime",
+      "testTarget": "e2e_provenance",
+      "testFunction": "origin_coverage_gap_rejects_partial_deliverable_and_closes_the_run_once",
+      "sourcePath": "crates/arcwise-runtime/tests/e2e_provenance.rs",
+      "sourceHash": "db976aa32dea275e2a2e94147939d2a5558393351979b0a5471d5da5b33446ee",
+      "status": "passing",
+      "exitCode": 0,
+      "durationMs": 6526,
+      "stdoutHash": "071d686dc1e3bc94a55085d61b0dff6659221570ae88bcbaf7248fea705d988d",
+      "stderrHash": "b10f9ccaf989182ace1742638a47500e1e89ec0fe9604943d901e9baae2c498d"
+    }
+  ],
+  "targetEvidence": [
+    {
+      "path": "docs/e2e-evidence/targets/E2E-PROV-002/request-9253df5f-402a-45d5-9a12-b8ca20e64855/E2E-PROV-002.json",
+      "sha256": "b56aa26f5fc20f78b1ef0d8ea8dd4a04d0aa870071fd1ab15e74b483db305699"
+    },
+    {
+      "path": "docs/e2e-evidence/targets/E2E-PROV-002/request-9253df5f-402a-45d5-9a12-b8ca20e64855/structured-log-E2E-PROV-002.json",
+      "sha256": "7723e5fedc7a774f390be170520e53508a925fe64bc64ef3eb5a0fbda91fe748"
+    },
+    {
+      "path": "docs/e2e-evidence/targets/E2E-PROV-002/request-9253df5f-402a-45d5-9a12-b8ca20e64855/trace-E2E-PROV-002.json",
+      "sha256": "a9ef79eccf8f0265277d24af2944ef0ff0314bc5ca9e464cd1b68dbf7618db6a"
+    }
+  ],
+  "junit": {
+    "path": "docs/e2e-evidence/aggregate/junit-E2E-PROV-002.xml",
+    "sha256": "0519fe80a135bc231d0e04af2dcd5a5774be5a84bcce615854b65059152e551c"
+  }
+}

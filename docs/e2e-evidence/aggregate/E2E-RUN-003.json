@@ -1,0 +1,53 @@
+{
+  "schemaVersion": 1,
+  "scenarioId": "E2E-RUN-003",
+  "status": "passing",
+  "executionProfile": "runtime-hermetic",
+  "coverageLedgerHash": "9cf5afe1f5826ca6e26a5542953202b652bbb0781d80610e388da208363fb851",
+  "workspaceSourceHash": "132006c851e87400ed123f77cf04ca3f3638cee82a159d66f9e7ed4dd4925229",
+  "requiredEvidence": [
+    "junit",
+    "ledger-summary",
+    "structured-log",
+    "trace"
+  ],
+  "observedEvidence": [
+    "junit",
+    "ledger-summary",
+    "structured-log",
+    "trace"
+  ],
+  "missingEvidence": [],
+  "targets": [
+    {
+      "package": "arcwise-runtime",
+      "testTarget": "e2e_cancellation",
+      "testFunction": "stop_during_model_wait_cancels_without_publishing_and_thread_remains_usable",
+      "sourcePath": "crates/arcwise-runtime/tests/e2e_cancellation.rs",
+      "sourceHash": "164fe67aa27dd3cb5ff93ac527e544c67e0f099f4817ab850e123f0ab9d34457",
+      "status": "passing",
+      "exitCode": 0,
+      "durationMs": 7345,
+      "stdoutHash": "addc7116536a5d6fb4711a3b6d761743b11cfce33afe19edfa3c1e77db18f27b",
+      "stderrHash": "8f0f580914c7836a90bcbb94bec86a5304b28ac7d47232f25d3dbeecffa9c067"
+    }
+  ],
+  "targetEvidence": [
+    {
+      "path": "docs/e2e-evidence/targets/E2E-RUN-003/request-a1fa678e-f7ad-44bc-8cc9-ac72fbc46bfd/structured-log-E2E-RUN-003.json",
+      "sha256": "1ca12c3bd4923f8a6070a06995b78b3af3f53a9851e954712442d5ce4f815d02"
+    },
+    {
+      "path": "docs/e2e-evidence/targets/E2E-RUN-003/request-a1fa678e-f7ad-44bc-8cc9-ac72fbc46bfd/E2E-RUN-003.json",
+      "sha256": "d448e6544a2349d4db153ea8b05007a69ec0d1e3517519d5470c4bc29bee79db"
+    },
+    {
+      "path": "docs/e2e-evidence/targets/E2E-RUN-003/request-a1fa678e-f7ad-44bc-8cc9-ac72fbc46bfd/trace-E2E-RUN-003.json",
+      "sha256": "6eaf7aa6c84c106961ffe03178d2013f62074f20ea4cea490b1a16cd7313d43d"
+    }
+  ],
+  "junit": {
+    "path": "docs/e2e-evidence/aggregate/junit-E2E-RUN-003.xml",
+    "sha256": "65c396a0b564bd74ec7c3c085f5f6500352fc136cf99dca56a1c630f6a5253c6"
+  }
+}

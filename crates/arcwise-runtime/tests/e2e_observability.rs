@@ -14,6 +14,9 @@ use arcwise_runtime::{
 };
 use serde_json::json;
 
+#[path = "support/evidence.rs"]
+mod evidence_support;
+
 #[test]
 fn model_failure_diagnostic_preserves_context_and_refs_without_body() {
     let directory = tempfile::tempdir().into_valid();
@@ -35,7 +38,7 @@ fn model_failure_diagnostic_preserves_context_and_refs_without_body() {
         retryable: true,
     })]));
     let engine = Engine::new(
-        ledger,
+        ledger.clone(),
         payloads,
         provider,
         b"policy".to_vec(),
@@ -72,11 +75,13 @@ fn model_failure_diagnostic_preserves_context_and_refs_without_body() {
     assert_eq!(record.trace_id, trace_id);
     assert_eq!(record.run_id.as_ref(), Some(&outcome.run_id));
     assert_eq!(record.turn_id.as_ref(), Some(&outcome.turn_id));
+    assert!(record.thread_id.is_some());
     assert_eq!(
         record.call_ref.as_ref(),
         outcome.termination.affected_call_refs.first()
     );
     assert!(!record.ledger_event_refs.is_empty());
+    assert!(!record.resource_refs.is_empty());
     let failure = record.failure.as_ref().into_present();
     assert_eq!(failure.error_code, ErrorCode::ModelProviderFailure);
     assert_eq!(failure.safe_summary, "model request timed out");
@@ -86,6 +91,13 @@ fn model_failure_diagnostic_preserves_context_and_refs_without_body() {
     );
     let encoded = serde_json::to_string(record).into_valid();
     assert!(!encoded.contains("model-secret-body"));
+    evidence_support::write_runtime_domain_evidence(
+        &["E2E-OBS-001"],
+        &ledger.replay(None, 1_000).into_valid(),
+        diagnostics.as_ref(),
+        &[outcome.run_id],
+    )
+    .into_valid();
 }
 
 #[test]
@@ -128,7 +140,7 @@ fn tool_failure_diagnostic_is_a_queryable_child_with_external_effect_status() {
     let mut registry = ToolRegistry::new();
     registry.register(tool).into_valid();
     let engine = Engine::new(
-        ledger,
+        ledger.clone(),
         payloads,
         provider,
         b"policy".to_vec(),
@@ -140,7 +152,7 @@ fn tool_failure_diagnostic_is_a_queryable_child_with_external_effect_status() {
         .submit_text_with_context(
             &command,
             DiagnosticContext {
-                scenario_id: Some("E2E-OBS-002".to_owned()),
+                scenario_id: Some(active_obs_scenario("E2E-OBS-001")),
                 trace_id: Some(TraceId::parse("trace-e2e-obs-002").into_valid()),
                 ..DiagnosticContext::default()
             },
@@ -150,7 +162,7 @@ fn tool_failure_diagnostic_is_a_queryable_child_with_external_effect_status() {
 
     let records = diagnostics
         .query(&DiagnosticQuery {
-            run_id: Some(outcome.run_id),
+            run_id: Some(outcome.run_id.clone()),
             ..DiagnosticQuery::default()
         })
         .into_valid();
@@ -170,6 +182,10 @@ fn tool_failure_diagnostic_is_a_queryable_child_with_external_effect_status() {
         Some(&model.diagnostic_id)
     );
     assert_eq!(tool.call_ref.as_ref(), Some(tool_call_ref));
+    assert!(tool.thread_id.is_some());
+    assert!(tool.run_id.is_some());
+    assert!(tool.turn_id.is_some());
+    assert!(!tool.resource_refs.is_empty());
     assert!(!tool.ledger_event_refs.is_empty());
     let failure = tool.failure.as_ref().into_present();
     assert_eq!(failure.error_code, ErrorCode::ToolExecutionFailed);
@@ -179,6 +195,15 @@ fn tool_failure_diagnostic_is_a_queryable_child_with_external_effect_status() {
     );
     let tree = diagnostics.get_tree(tool_call_ref.as_str()).into_valid();
     assert_eq!(tree.len(), 3);
+    let encoded = serde_json::to_string(&tree).into_valid();
+    assert!(!encoded.contains("tool-observability-input"));
+    evidence_support::write_runtime_domain_evidence(
+        &["E2E-OBS-001", "E2E-OBS-002"],
+        &ledger.replay(None, 1_000).into_valid(),
+        diagnostics.as_ref(),
+        &[outcome.run_id],
+    )
+    .into_valid();
 }
 
 #[test]
@@ -216,7 +241,7 @@ fn invalid_tool_arguments_fail_in_validation_without_an_execution_attempt() {
     let mut registry = ToolRegistry::new();
     registry.register(tool).into_valid();
     let engine = Engine::new(
-        ledger,
+        ledger.clone(),
         payloads,
         provider,
         b"policy".to_vec(),
@@ -236,7 +261,7 @@ fn invalid_tool_arguments_fail_in_validation_without_an_execution_attempt() {
         .into_valid();
     let records = diagnostics
         .query(&DiagnosticQuery {
-            run_id: Some(outcome.run_id),
+            run_id: Some(outcome.run_id.clone()),
             ..DiagnosticQuery::default()
         })
         .into_valid();
@@ -305,7 +330,7 @@ fn successful_tool_run_records_both_model_attempts_and_the_tool_attempt() {
     let mut registry = ToolRegistry::new();
     registry.register(tool).into_valid();
     let engine = Engine::new(
-        ledger,
+        ledger.clone(),
         payloads,
         provider,
         b"policy".to_vec(),
@@ -326,7 +351,7 @@ fn successful_tool_run_records_both_model_attempts_and_the_tool_attempt() {
 
     let records = diagnostics
         .query(&DiagnosticQuery {
-            run_id: Some(outcome.run_id),
+            run_id: Some(outcome.run_id.clone()),
             ..DiagnosticQuery::default()
         })
         .into_valid();
@@ -349,6 +374,13 @@ fn successful_tool_run_records_both_model_attempts_and_the_tool_attempt() {
             .iter()
             .all(|record| record.status == DiagnosticStatus::Succeeded)
     );
+    evidence_support::write_runtime_domain_evidence(
+        &["E2E-OBS-002"],
+        &ledger.replay(None, 1_000).into_valid(),
+        diagnostics.as_ref(),
+        &[outcome.run_id],
+    )
+    .into_valid();
 }
 
 #[test]
@@ -454,6 +486,13 @@ fn submit_command(text: &str) -> CommandEnvelope<SubmitTextCommand> {
             text: text.to_owned(),
         },
     }
+}
+
+fn active_obs_scenario(default: &str) -> String {
+    std::env::var("ARCWISE_E2E_SCENARIO")
+        .ok()
+        .filter(|scenario| matches!(scenario.as_str(), "E2E-OBS-001" | "E2E-OBS-002"))
+        .unwrap_or_else(|| default.to_owned())
 }
 
 trait IntoValid<T> {

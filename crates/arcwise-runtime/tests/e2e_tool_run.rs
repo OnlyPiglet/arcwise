@@ -1,16 +1,19 @@
 use std::sync::Arc;
 
 use arcwise_contracts::{
-    ClientInstanceId, CommandEnvelope, CommandId, DerivationRelation, DomainEvent, EventEnvelope,
-    EventScope, IdempotencyKey, LineageNode, LineageNodeKind, LineageSelector, ModelDirective,
-    ModelResponse, ModelUsage, RequestId, SessionId, Sha256Digest, SubmitTextCommand, ThreadId,
-    ToolEffectClass, ToolOutput,
+    ClientInstanceId, CommandEnvelope, CommandId, DerivationRelation, DomainEvent, ErrorCode,
+    EventEnvelope, EventScope, IdempotencyKey, LineageNode, LineageNodeKind, LineageSelector,
+    ModelDirective, ModelResponse, ModelUsage, RequestId, RunTerminationKind, SessionId,
+    Sha256Digest, SubmitTextCommand, ThreadId, ToolEffectClass, ToolOutput,
 };
 use arcwise_providers::ScriptedProvider;
 use arcwise_runtime::{
     Engine, InMemoryKeyStore, ProtectedPayloadStore, ScriptedTool, SqliteLedger, ToolRegistry,
 };
 use serde_json::json;
+
+#[path = "support/evidence.rs"]
+mod evidence_support;
 
 #[test]
 fn one_tool_run_tracks_tool_result_and_calls_the_model_again() {
@@ -57,12 +60,13 @@ fn one_tool_run_tracks_tool_result_and_calls_the_model_again() {
     ));
     let mut registry = ToolRegistry::new();
     registry.register(tool.clone()).into_valid();
+    let diagnostics = Arc::new(arcwise_runtime::DiagnosticStore::open_in_memory().into_valid());
     let engine = Engine::new(
         ledger.clone(),
         payloads,
         provider.clone(),
         b"policy".to_vec(),
-        Arc::new(arcwise_runtime::DiagnosticStore::open_in_memory().into_valid()),
+        diagnostics.clone(),
     )
     .with_tools(Arc::new(registry));
 
@@ -121,6 +125,13 @@ fn one_tool_run_tracks_tool_result_and_calls_the_model_again() {
     assert_whole_edge(&events, observation_node, intent_node);
     assert_whole_edge(&events, final_generation, observation_node);
     assert_whole_edge(&events, deliverable, final_generation);
+    evidence_support::write_runtime_domain_evidence(
+        &["E2E-RUN-002", "E2E-PROV-003"],
+        &events,
+        diagnostics.as_ref(),
+        std::slice::from_ref(&outcome.run_id),
+    )
+    .into_valid();
 }
 
 #[test]
@@ -153,12 +164,13 @@ fn invalid_tool_arguments_fail_before_execution_and_never_publish() {
     ));
     let mut registry = ToolRegistry::new();
     registry.register(tool.clone()).into_valid();
+    let diagnostics = Arc::new(arcwise_runtime::DiagnosticStore::open_in_memory().into_valid());
     let engine = Engine::new(
         ledger.clone(),
         payloads,
         provider,
         b"policy".to_vec(),
-        Arc::new(arcwise_runtime::DiagnosticStore::open_in_memory().into_valid()),
+        diagnostics.clone(),
     )
     .with_tools(Arc::new(registry));
 
@@ -168,9 +180,34 @@ fn invalid_tool_arguments_fail_before_execution_and_never_publish() {
 
     assert!(outcome.published_text.is_none());
     assert!(outcome.artifact_ref.is_none());
-    assert!(outcome.error.is_some());
+    assert_eq!(
+        outcome.error.as_ref().map(|error| &error.code),
+        Some(&ErrorCode::ToolArgumentInvalid)
+    );
     assert_eq!(tool.request_count(), 0);
     assert_eq!(outcome.termination_count, 1);
+    assert_eq!(outcome.termination.kind, RunTerminationKind::ToolFailure);
+    let events = ledger.replay(None, 200).into_valid();
+    assert!(!events.iter().any(|event| matches!(
+        event.event,
+        DomainEvent::ToolAttemptStarted { .. }
+            | DomainEvent::ToolCallCompleted { .. }
+            | DomainEvent::ArtifactPublished { .. }
+    )));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event.event, DomainEvent::ToolCallFailed { .. }))
+            .count(),
+        1
+    );
+    evidence_support::write_runtime_domain_evidence(
+        &["E2E-FAIL-001"],
+        &events,
+        diagnostics.as_ref(),
+        std::slice::from_ref(&outcome.run_id),
+    )
+    .into_valid();
 }
 
 fn submit_command(text: &str) -> CommandEnvelope<SubmitTextCommand> {

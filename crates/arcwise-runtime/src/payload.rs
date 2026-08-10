@@ -11,7 +11,8 @@ use std::{
 };
 
 use arcwise_contracts::{
-    KeyRef, PayloadDescriptor, PayloadPurpose, PayloadRef, SessionId, Sha256Digest,
+    KeyDestructionReceipt, KeyRef, PayloadDescriptor, PayloadPurpose, PayloadRef, SessionId,
+    Sha256Digest,
 };
 use chacha20poly1305::{
     Key, XChaCha20Poly1305, XNonce,
@@ -74,7 +75,35 @@ pub trait KeyStore: Send + Sync {
         purpose: PayloadPurpose,
     ) -> Result<ResolvedPayloadKey, KeyStoreError>;
 
-    fn destroy_session(&self, session_id: &SessionId) -> Result<(), KeyStoreError>;
+    fn destroy_session(
+        &self,
+        session_id: &SessionId,
+    ) -> Result<KeyDestructionReceipt, KeyStoreError>;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyDestructionStage {
+    BeforeCommit,
+    AfterCommit,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyDestructionFault {
+    pub stable_code: String,
+    pub safe_summary: String,
+}
+
+pub trait KeyDestructionBoundary: fmt::Debug + Send + Sync {
+    fn checkpoint(&self, stage: KeyDestructionStage) -> Result<(), KeyDestructionFault>;
+}
+
+#[derive(Debug)]
+struct AllowKeyDestruction;
+
+impl KeyDestructionBoundary for AllowKeyDestruction {
+    fn checkpoint(&self, _stage: KeyDestructionStage) -> Result<(), KeyDestructionFault> {
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -190,6 +219,7 @@ fn key_wrap_associated_data(context: KeyWrapContext<'_>) -> Vec<u8> {
 struct KeyState {
     keys: BTreeMap<KeyRef, StoredPayloadKey>,
     destroyed_sessions: BTreeSet<SessionId>,
+    destruction_receipts: BTreeMap<SessionId, KeyDestructionReceipt>,
 }
 
 #[derive(Default)]
@@ -262,14 +292,31 @@ impl KeyStore for InMemoryKeyStore {
         Ok(ResolvedPayloadKey::from_bytes(key_ref.clone(), **bytes))
     }
 
-    fn destroy_session(&self, session_id: &SessionId) -> Result<(), KeyStoreError> {
+    fn destroy_session(
+        &self,
+        session_id: &SessionId,
+    ) -> Result<KeyDestructionReceipt, KeyStoreError> {
         self.ensure_unlocked()?;
         let mut state = self.state.lock().map_err(|_| KeyStoreError::StateCorrupt)?;
+        if let Some(receipt) = state.destruction_receipts.get(session_id) {
+            return Ok(receipt.clone());
+        }
+        let key_refs = state
+            .keys
+            .iter()
+            .filter_map(|(key_ref, (owner_session_id, _, _))| {
+                (owner_session_id == session_id).then_some(key_ref.clone())
+            })
+            .collect::<Vec<_>>();
+        let receipt = key_destruction_receipt(session_id, &key_refs)?;
         state
             .keys
             .retain(|_, (owner_session_id, _, _)| owner_session_id != session_id);
         state.destroyed_sessions.insert(session_id.clone());
-        Ok(())
+        state
+            .destruction_receipts
+            .insert(session_id.clone(), receipt.clone());
+        Ok(receipt)
     }
 }
 
@@ -281,6 +328,8 @@ struct PersistentKeyState {
     version: u64,
     keys: BTreeMap<KeyRef, WrappedPayloadKey>,
     destroyed_sessions: BTreeSet<SessionId>,
+    #[serde(default)]
+    destruction_receipts: BTreeMap<SessionId, KeyDestructionReceipt>,
 }
 
 impl Default for PersistentKeyState {
@@ -289,6 +338,7 @@ impl Default for PersistentKeyState {
             version: PERSISTENT_KEY_STATE_VERSION,
             keys: BTreeMap::new(),
             destroyed_sessions: BTreeSet::new(),
+            destruction_receipts: BTreeMap::new(),
         }
     }
 }
@@ -304,6 +354,7 @@ struct WrappedPayloadKey {
 pub struct PersistentKeyStore<W: KeyWrapper> {
     path: PathBuf,
     wrapper: Arc<W>,
+    destruction_boundary: Arc<dyn KeyDestructionBoundary>,
     state: Mutex<PersistentKeyState>,
     locked: AtomicBool,
 }
@@ -322,6 +373,14 @@ impl<W: KeyWrapper> fmt::Debug for PersistentKeyStore<W> {
 
 impl<W: KeyWrapper> PersistentKeyStore<W> {
     pub fn open(path: impl AsRef<Path>, wrapper: Arc<W>) -> Result<Self, KeyStoreError> {
+        Self::open_with_boundary(path, wrapper, Arc::new(AllowKeyDestruction))
+    }
+
+    pub fn open_with_boundary(
+        path: impl AsRef<Path>,
+        wrapper: Arc<W>,
+        destruction_boundary: Arc<dyn KeyDestructionBoundary>,
+    ) -> Result<Self, KeyStoreError> {
         let path = path.as_ref().to_path_buf();
         let state = if path.exists() {
             let bytes = fs::read(&path).map_err(KeyStoreError::io)?;
@@ -335,6 +394,7 @@ impl<W: KeyWrapper> PersistentKeyStore<W> {
         Ok(Self {
             path,
             wrapper,
+            destruction_boundary,
             state: Mutex::new(state),
             locked: AtomicBool::new(false),
         })
@@ -438,20 +498,42 @@ impl<W: KeyWrapper> KeyStore for PersistentKeyStore<W> {
         Ok(ResolvedPayloadKey::from_bytes(key_ref.clone(), bytes))
     }
 
-    fn destroy_session(&self, session_id: &SessionId) -> Result<(), KeyStoreError> {
+    fn destroy_session(
+        &self,
+        session_id: &SessionId,
+    ) -> Result<KeyDestructionReceipt, KeyStoreError> {
         self.ensure_unlocked()?;
         let mut state = self.state.lock().map_err(|_| KeyStoreError::StateCorrupt)?;
-        if state.destroyed_sessions.contains(session_id) {
-            return Ok(());
+        if let Some(receipt) = state.destruction_receipts.get(session_id) {
+            return Ok(receipt.clone());
         }
+        let key_refs = state
+            .keys
+            .iter()
+            .filter_map(|(key_ref, key)| {
+                (&key.owner_session_id == session_id).then_some(key_ref.clone())
+            })
+            .collect::<Vec<_>>();
+        let receipt = key_destruction_receipt(session_id, &key_refs)?;
         let mut staged = state.clone();
         staged
             .keys
             .retain(|_, key| &key.owner_session_id != session_id);
         staged.destroyed_sessions.insert(session_id.clone());
+        staged
+            .destruction_receipts
+            .insert(session_id.clone(), receipt.clone());
+        key_destruction_checkpoint(
+            self.destruction_boundary.as_ref(),
+            KeyDestructionStage::BeforeCommit,
+        )?;
         self.persist(&staged)?;
+        key_destruction_checkpoint(
+            self.destruction_boundary.as_ref(),
+            KeyDestructionStage::AfterCommit,
+        )?;
         *state = staged;
-        Ok(())
+        Ok(receipt)
     }
 }
 
@@ -463,10 +545,48 @@ fn validate_persistent_key_state(state: &PersistentKeyState) -> Result<(), KeySt
     }
     if state.keys.values().any(|key| {
         state.destroyed_sessions.contains(&key.owner_session_id) || key.wrapped_key.is_empty()
-    }) {
+    }) || state
+        .destruction_receipts
+        .iter()
+        .any(|(session_id, receipt)| {
+            session_id != &receipt.session_id || !state.destroyed_sessions.contains(session_id)
+        })
+    {
         return Err(KeyStoreError::PersistentStateInvalid);
     }
     Ok(())
+}
+
+fn key_destruction_receipt(
+    session_id: &SessionId,
+    key_refs: &[KeyRef],
+) -> Result<KeyDestructionReceipt, KeyStoreError> {
+    let destroyed_key_count =
+        u64::try_from(key_refs.len()).map_err(|_| KeyStoreError::KeyCountOutOfRange)?;
+    let mut material = b"arcwise-key-destruction-v1\0".to_vec();
+    material.extend_from_slice(session_id.as_str().as_bytes());
+    for key_ref in key_refs {
+        material.push(0);
+        material.extend_from_slice(key_ref.as_str().as_bytes());
+    }
+    Ok(KeyDestructionReceipt {
+        session_id: session_id.clone(),
+        destroyed_key_count,
+        receipt_hash: Sha256Digest::hash_bytes(&material),
+    })
+}
+
+fn key_destruction_checkpoint(
+    boundary: &dyn KeyDestructionBoundary,
+    stage: KeyDestructionStage,
+) -> Result<(), KeyStoreError> {
+    boundary
+        .checkpoint(stage)
+        .map_err(|fault| KeyStoreError::DestructionFaultInjected {
+            stage,
+            stable_code: fault.stable_code,
+            safe_summary: fault.safe_summary,
+        })
 }
 
 impl InMemoryKeyStore {
@@ -668,6 +788,14 @@ pub enum KeyStoreError {
     PersistentStateVersionUnsupported(u64),
     #[error("persistent key state path is invalid")]
     InvalidStatePath,
+    #[error("key destruction count exceeds the supported range")]
+    KeyCountOutOfRange,
+    #[error("key destruction checkpoint {stage:?} rejected with {stable_code}: {safe_summary}")]
+    DestructionFaultInjected {
+        stage: KeyDestructionStage,
+        stable_code: String,
+        safe_summary: String,
+    },
 }
 
 impl KeyStoreError {

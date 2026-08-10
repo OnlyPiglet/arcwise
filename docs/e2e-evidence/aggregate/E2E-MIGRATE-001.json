@@ -1,0 +1,77 @@
+{
+  "schemaVersion": 1,
+  "scenarioId": "E2E-MIGRATE-001",
+  "status": "passing",
+  "executionProfile": "runtime-hermetic",
+  "coverageLedgerHash": "9cf5afe1f5826ca6e26a5542953202b652bbb0781d80610e388da208363fb851",
+  "workspaceSourceHash": "132006c851e87400ed123f77cf04ca3f3638cee82a159d66f9e7ed4dd4925229",
+  "requiredEvidence": [
+    "junit",
+    "ledger-summary",
+    "structured-log",
+    "trace"
+  ],
+  "observedEvidence": [
+    "junit",
+    "ledger-summary",
+    "structured-log",
+    "trace"
+  ],
+  "missingEvidence": [],
+  "targets": [
+    {
+      "package": "arcwise-runtime",
+      "testTarget": "migration",
+      "testFunction": "prior_schema_migrates_with_encrypted_backup_and_verified_rebuild",
+      "sourcePath": "crates/arcwise-runtime/tests/migration.rs",
+      "sourceHash": "f7a78efe6be1b4568f48638c4712ba1fa36c2aa1b1b568a8d1ccc228c93307ef",
+      "status": "passing",
+      "exitCode": 0,
+      "durationMs": 6583,
+      "stdoutHash": "391e18813d9e57f41650af1668c1a9e32774d72ff42ccbeeee4a2c89fb8df8c7",
+      "stderrHash": "c49c1333c1de9135bc01303932af152933d8266f7933559bd72bf2cddcb63d8a"
+    },
+    {
+      "package": "arcwise-runtime",
+      "testTarget": "migration",
+      "testFunction": "every_migration_checkpoint_failure_rolls_back_and_keeps_store_unwritable",
+      "sourcePath": "crates/arcwise-runtime/tests/migration.rs",
+      "sourceHash": "f7a78efe6be1b4568f48638c4712ba1fa36c2aa1b1b568a8d1ccc228c93307ef",
+      "status": "passing",
+      "exitCode": 0,
+      "durationMs": 566,
+      "stdoutHash": "c6929266ccc6a14e17ca83e9b77940c57aa0d3cc64248b8d79754c9e7b7b2e87",
+      "stderrHash": "f53c158e9980e4b0fab2d225a35ebfd0e3afd8f01ae70dde6eca46c23e9dccef"
+    },
+    {
+      "package": "arcwise-runtime",
+      "testTarget": "migration",
+      "testFunction": "backup_io_failure_leaves_the_prior_store_unchanged_and_blocked",
+      "sourcePath": "crates/arcwise-runtime/tests/migration.rs",
+      "sourceHash": "f7a78efe6be1b4568f48638c4712ba1fa36c2aa1b1b568a8d1ccc228c93307ef",
+      "status": "passing",
+      "exitCode": 0,
+      "durationMs": 129,
+      "stdoutHash": "c10bae932a505d86d3119ba045183e2ef39eb5346ccac424e6dd7c6038c80652",
+      "stderrHash": "d6c3ff4b132b78c58869a6b52c6bb7421161832fdd8221c13fe376a08b1a1157"
+    }
+  ],
+  "targetEvidence": [
+    {
+      "path": "docs/e2e-evidence/targets/E2E-MIGRATE-001/request-1773ec4c-f668-4c86-bdc0-609a8317b263/structured-log-E2E-MIGRATE-001.json",
+      "sha256": "f8ae1e3e28e62afc29b00253c0d6342a4b2b820ac8b363fabc567f7937ba9d99"
+    },
+    {
+      "path": "docs/e2e-evidence/targets/E2E-MIGRATE-001/request-1773ec4c-f668-4c86-bdc0-609a8317b263/E2E-MIGRATE-001.json",
+      "sha256": "86f77c278222d36fc19599ef8c0af96b523e37307fd1072c5f59544054683950"
+    },
+    {
+      "path": "docs/e2e-evidence/targets/E2E-MIGRATE-001/request-1773ec4c-f668-4c86-bdc0-609a8317b263/trace-E2E-MIGRATE-001.json",
+      "sha256": "12dc79ddc848dfafb1dd3777674211b05fe29a69c105a7314299ea6be21fb744"
+    }
+  ],
+  "junit": {
+    "path": "docs/e2e-evidence/aggregate/junit-E2E-MIGRATE-001.xml",
+    "sha256": "f8d0903c72f062d34fd958dc6521a967cf20aaeee56cd3591c7b165dfd7c4df3"
+  }
+}

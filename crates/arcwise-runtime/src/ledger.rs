@@ -11,7 +11,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::{PROJECTION_VERSION, ProjectionSnapshot, build_projection};
+use crate::{LineageError, LineageGraph, PROJECTION_VERSION, ProjectionSnapshot, build_projection};
 
 pub(crate) const SCHEMA_VERSION: u64 = 2;
 const MAX_REPLAY_LIMIT: usize = 10_000;
@@ -228,7 +228,7 @@ impl SqliteLedger {
         let mut next_position = next_commit_position(&transaction)?;
         let mut next_scope_sequence = current_scope_sequence + 1;
         let mut previous_hash = current_scope_hash(&transaction, &scope_key)?;
-        let mut event_ids = Vec::with_capacity(proposals.len());
+        let mut staged_events = Vec::with_capacity(proposals.len());
         let mut first_position = None;
         let mut last_position = None;
 
@@ -251,14 +251,12 @@ impl SqliteLedger {
                 event_hash: Sha256Digest::hash_bytes(b"pending"),
             };
             envelope.event_hash = hash_event(&envelope)?;
-            insert_event(&transaction, &scope_key, &envelope)?;
-
             if first_position.is_none() {
                 first_position = Some(commit_position);
             }
             last_position = Some(commit_position);
             previous_hash = Some(envelope.event_hash.clone());
-            event_ids.push(event_id);
+            staged_events.push(envelope);
             next_position = next_position
                 .checked_add(1)
                 .ok_or(LedgerError::PositionOverflow)?;
@@ -266,6 +264,15 @@ impl SqliteLedger {
                 .checked_add(1)
                 .ok_or(LedgerError::PositionOverflow)?;
         }
+
+        validate_canonical_lineage(&transaction, &staged_events)?;
+        for event in &staged_events {
+            insert_event(&transaction, &scope_key, event)?;
+        }
+        let event_ids = staged_events
+            .iter()
+            .map(|event| event.event_id.clone())
+            .collect();
 
         let receipt = CommitReceipt {
             command_id: command.command_id.clone(),
@@ -743,6 +750,50 @@ fn next_commit_position(transaction: &rusqlite::Transaction<'_>) -> Result<u64, 
     u64::try_from(value).map_err(|_| LedgerError::PositionOverflow)
 }
 
+fn validate_canonical_lineage(
+    transaction: &rusqlite::Transaction<'_>,
+    staged_events: &[EventEnvelope],
+) -> Result<(), LedgerError> {
+    let existing = load_transaction_events(transaction)?;
+    let mut graph = LineageGraph::default();
+    let mut batch_start = 0;
+    while batch_start < existing.len() {
+        let command_id = existing[batch_start].causation_command_id.as_ref();
+        let mut batch_end = batch_start + 1;
+        if command_id.is_some() {
+            while batch_end < existing.len()
+                && existing[batch_end].causation_command_id.as_ref() == command_id
+            {
+                batch_end += 1;
+            }
+        }
+        graph.apply_event_batch(&existing[batch_start..batch_end])?;
+        batch_start = batch_end;
+    }
+    graph.apply_event_batch(staged_events)?;
+    Ok(())
+}
+
+fn load_transaction_events(
+    transaction: &rusqlite::Transaction<'_>,
+) -> Result<Vec<EventEnvelope>, LedgerError> {
+    let mut statement = transaction
+        .prepare(
+            "SELECT commit_position, event_id, scope_json, scope_sequence, run_id, turn_id,
+                    causation_command_id, payload_refs_json, event_json, occurred_at,
+                    previous_hash, event_hash
+               FROM events
+              ORDER BY commit_position ASC",
+        )
+        .map_err(LedgerError::sqlite)?;
+    let mut rows = statement.query([]).map_err(LedgerError::sqlite)?;
+    let mut events = Vec::new();
+    while let Some(row) = rows.next().map_err(LedgerError::sqlite)? {
+        events.push(decode_event_row(row)?);
+    }
+    Ok(events)
+}
+
 fn insert_event(
     transaction: &rusqlite::Transaction<'_>,
     scope_key: &str,
@@ -975,6 +1026,8 @@ pub enum LedgerError {
     ScopeChainInvalid(EventId),
     #[error("global commit positions are not strictly increasing")]
     GlobalPositionInvalid,
+    #[error("canonical lineage validation failed: {0}")]
+    Lineage(#[from] LineageError),
     #[error("persisted data is invalid: {0}")]
     InvalidPersistedData(String),
     #[error("schema version {0} is not supported")]

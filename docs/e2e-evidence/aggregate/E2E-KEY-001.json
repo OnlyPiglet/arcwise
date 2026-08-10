@@ -1,0 +1,77 @@
+{
+  "schemaVersion": 1,
+  "scenarioId": "E2E-KEY-001",
+  "status": "passing",
+  "executionProfile": "runtime-hermetic",
+  "coverageLedgerHash": "9cf5afe1f5826ca6e26a5542953202b652bbb0781d80610e388da208363fb851",
+  "workspaceSourceHash": "132006c851e87400ed123f77cf04ca3f3638cee82a159d66f9e7ed4dd4925229",
+  "requiredEvidence": [
+    "junit",
+    "ledger-summary",
+    "structured-log",
+    "trace"
+  ],
+  "observedEvidence": [
+    "junit",
+    "ledger-summary",
+    "structured-log",
+    "trace"
+  ],
+  "missingEvidence": [],
+  "targets": [
+    {
+      "package": "arcwise-runtime",
+      "testTarget": "protected_payload",
+      "testFunction": "phase_zero_payload_matrix_is_encrypted_and_destroyed_as_one_session",
+      "sourcePath": "crates/arcwise-runtime/tests/protected_payload.rs",
+      "sourceHash": "7ce915f0cada2e133ecf2563d25dacda6c2750795a66042e94013f598dd9b0ce",
+      "status": "passing",
+      "exitCode": 0,
+      "durationMs": 6679,
+      "stdoutHash": "91b6e6ea63d01cf71ea30a3b9ea0ff8f0dc2664646712dd0740593b2f3497054",
+      "stderrHash": "f0f9d5de2f07279332eb543163777339adff72c40c19cbe39cb3883d6a3082ca"
+    },
+    {
+      "package": "arcwise-runtime",
+      "testTarget": "protected_payload",
+      "testFunction": "wrapped_payload_keys_survive_restart_and_session_destruction_does_not",
+      "sourcePath": "crates/arcwise-runtime/tests/protected_payload.rs",
+      "sourceHash": "7ce915f0cada2e133ecf2563d25dacda6c2750795a66042e94013f598dd9b0ce",
+      "status": "passing",
+      "exitCode": 0,
+      "durationMs": 147,
+      "stdoutHash": "79be678812a9c0651ac5af4a8ae2de1c9407e4f3038af32478254bab0dea4afc",
+      "stderrHash": "24391c34c27b8b97385c8f1afbf325db90bc61cdc03e1a54b689ecc8b6069fdd"
+    },
+    {
+      "package": "arcwise-runtime",
+      "testTarget": "protected_payload",
+      "testFunction": "persistent_key_destruction_converges_across_commit_and_receipt_crashes",
+      "sourcePath": "crates/arcwise-runtime/tests/protected_payload.rs",
+      "sourceHash": "7ce915f0cada2e133ecf2563d25dacda6c2750795a66042e94013f598dd9b0ce",
+      "status": "passing",
+      "exitCode": 0,
+      "durationMs": 120,
+      "stdoutHash": "cdb45d1e8cda4e8ec9bd11f1e995b4cb92887c4fdd47e10e6ad03c9245222d13",
+      "stderrHash": "92fd809222622edefb36999893e05444caac2df1fe95bb5ff1bfee9a74d74948"
+    }
+  ],
+  "targetEvidence": [
+    {
+      "path": "docs/e2e-evidence/targets/E2E-KEY-001/request-05641ec9-4607-4086-8248-1228781ca1d2/trace-E2E-KEY-001.json",
+      "sha256": "12fe83b9f79240420a302a8621bc1a15f7ca6ff9a1b6ebc669f983dd7b10cd1a"
+    },
+    {
+      "path": "docs/e2e-evidence/targets/E2E-KEY-001/request-05641ec9-4607-4086-8248-1228781ca1d2/E2E-KEY-001.json",
+      "sha256": "f3f70dc3d36fc0bddcad2bad5e5471bbb6d0a1966b5e477adf972a93acfe09d0"
+    },
+    {
+      "path": "docs/e2e-evidence/targets/E2E-KEY-001/request-05641ec9-4607-4086-8248-1228781ca1d2/structured-log-E2E-KEY-001.json",
+      "sha256": "7efb13934684f21a53fae63f3194b4670a3b02998bc557b218f725c397d053b9"
+    }
+  ],
+  "junit": {
+    "path": "docs/e2e-evidence/aggregate/junit-E2E-KEY-001.xml",
+    "sha256": "6e8dc5829aa80e8c37acf8e5d114a1dc413d9ae16f00c5bfac80bccd5744c66c"
+  }
+}

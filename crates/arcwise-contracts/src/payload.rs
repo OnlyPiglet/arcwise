@@ -31,3 +31,11 @@ pub struct PayloadDescriptor {
     pub ciphertext_hash: Sha256Digest,
     pub nonce: [u8; 24],
 }
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyDestructionReceipt {
+    pub session_id: SessionId,
+    pub destroyed_key_count: u64,
+    pub receipt_hash: Sha256Digest,
+}

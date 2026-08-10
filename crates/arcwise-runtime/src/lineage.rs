@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use arcwise_contracts::{
-    DerivationEdge, DerivationEdgeId, LineageNode, LineageNodeId, LineageSelector,
+    DerivationEdge, DerivationEdgeId, DomainEvent, EventEnvelope, EventId, LineageNode,
+    LineageNodeId, LineageSelector,
 };
 use thiserror::Error;
 
@@ -21,6 +22,36 @@ impl LineageGraph {
         let mut staged = self.clone();
         staged.insert_nodes(nodes)?;
         staged.insert_edges(edges)?;
+        staged.validate_graph()?;
+        *self = staged;
+        Ok(())
+    }
+
+    pub fn apply_event_batch(&mut self, events: &[EventEnvelope]) -> Result<(), LineageError> {
+        let mut staged = self.clone();
+        for event in events {
+            match &event.event {
+                DomainEvent::LineageNodeCreated(node) => {
+                    if node.created_by_event_id != event.event_id {
+                        return Err(LineageError::CreationEventMismatch {
+                            resource_event_id: node.created_by_event_id.clone(),
+                            envelope_event_id: event.event_id.clone(),
+                        });
+                    }
+                    staged.insert_nodes(vec![node.clone()])?;
+                }
+                DomainEvent::DerivationEdgeCreated(edge) => {
+                    if edge.created_by_event_id != event.event_id {
+                        return Err(LineageError::CreationEventMismatch {
+                            resource_event_id: edge.created_by_event_id.clone(),
+                            envelope_event_id: event.event_id.clone(),
+                        });
+                    }
+                    staged.insert_edges(vec![edge.clone()])?;
+                }
+                _ => {}
+            }
+        }
         staged.validate_graph()?;
         *self = staged;
         Ok(())
@@ -226,6 +257,13 @@ pub enum LineageError {
     UnknownParent(LineageNodeId),
     #[error("lineage node {0} cannot derive from itself")]
     SelfEdge(LineageNodeId),
+    #[error(
+        "lineage resource creation event {resource_event_id} does not match envelope {envelope_event_id}"
+    )]
+    CreationEventMismatch {
+        resource_event_id: EventId,
+        envelope_event_id: EventId,
+    },
     #[error("lineage contains a cycle at {0}")]
     Cycle(LineageNodeId),
     #[error("lineage node {0} conflicts with an existing immutable node")]

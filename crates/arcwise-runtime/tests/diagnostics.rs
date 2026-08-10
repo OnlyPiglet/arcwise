@@ -10,6 +10,9 @@ use arcwise_runtime::{
 };
 use rusqlite::{Connection, params};
 
+#[path = "support/evidence.rs"]
+mod evidence_support;
+
 #[test]
 fn diagnostic_stream_queries_attempt_tree_and_retains_tombstone_after_restart() {
     let directory = tempfile::tempdir().into_valid();
@@ -19,7 +22,7 @@ fn diagnostic_stream_queries_attempt_tree_and_retains_tombstone_after_restart() 
     let payload_ref = PayloadRef::parse("payload-diagnostic-1").into_valid();
     let payload_hash = Sha256Digest::hash_bytes(b"protected diagnostic payload");
     let context = DiagnosticContext {
-        scenario_id: Some("E2E-OBS-002".to_owned()),
+        scenario_id: Some("E2E-OBS-003".to_owned()),
         trace_id: Some(trace_id.clone()),
         thread_id: Some(ThreadId::parse("thread-diagnostic-1").into_valid()),
         run_id: Some(RunId::parse("run-diagnostic-1").into_valid()),
@@ -137,6 +140,8 @@ fn diagnostic_stream_queries_attempt_tree_and_retains_tombstone_after_restart() 
             tombstoned: true,
         })
     );
+    evidence_support::write_runtime_domain_evidence(&["E2E-OBS-003"], &[], &reopened, &[])
+        .into_valid();
 }
 
 #[test]
@@ -329,6 +334,7 @@ fn guarded_redaction_and_exporter_failures_are_typed_and_queryable() {
     assert!(
         !format!("{redaction_failure:?} {exporter_failure:?} {health:?}").contains("protected")
     );
+    evidence_support::write_diagnostic_health_evidence(&["E2E-OBS-003"], &store).into_valid();
 }
 
 #[test]
