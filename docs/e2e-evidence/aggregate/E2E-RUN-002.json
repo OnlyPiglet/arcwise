@@ -3,8 +3,8 @@
   "scenarioId": "E2E-RUN-002",
   "status": "passing",
   "executionProfile": "runtime-hermetic",
-  "coverageLedgerHash": "65e344cead49a3cfb82455955b05f6f5710655ed1405c7d65d5d210e87be72b3",
-  "workspaceSourceHash": "1a18ee6284199ec2c512f2ae3d8f6902854515df48dd4ee6aff2915f74f87f90",
+  "coverageLedgerHash": "9fe697f0e201f6ae30b00973dc7be1e732f2fbb2406c91bc5d62de687ae9c8c8",
+  "workspaceSourceHash": "f1f82ce21a63a3c6a4e5551f7b2eab14654282e391379dbfc8fb01d0ecd8c2a0",
   "requiredEvidence": [
     "junit",
     "ledger-summary",
@@ -24,30 +24,54 @@
       "testTarget": "e2e_tool_run",
       "testFunction": "one_tool_run_tracks_tool_result_and_calls_the_model_again",
       "sourcePath": "crates/arcwise-runtime/tests/e2e_tool_run.rs",
-      "sourceHash": "7c640cd44a0fc98ed61473c28dfbf0d5a36196cd28692018ddf0a1a3e1c3e1a6",
+      "sourceHash": "31a344253fdc2822a3dc31b78a026379e861f86c16cc4d00f072fe0bc665d5c0",
       "status": "passing",
       "exitCode": 0,
-      "durationMs": 2873,
-      "stdoutHash": "dc414d0ce7f307073a4ad44af748273f568fc2a2e38136699ad367e3444c8481",
-      "stderrHash": "a2c922103989c1a2a12eb60dfe902289569b6f3e6d7af8ae2d48d4645ebfc2d6"
+      "durationMs": 13115,
+      "stdoutHash": "5a14997631e687c409c97fdb42304e1657fda6a8a502a3f622aa9f3bc16e7d21",
+      "stderrHash": "720255d2a82518a2561294a959afff78fa1d88e98a8511069a669932c1a61056"
+    },
+    {
+      "package": "arcwise-runtime",
+      "testTarget": "e2e_tool_run",
+      "testFunction": "model_can_request_tools_across_multiple_rounds_with_complete_history_and_lineage",
+      "sourcePath": "crates/arcwise-runtime/tests/e2e_tool_run.rs",
+      "sourceHash": "31a344253fdc2822a3dc31b78a026379e861f86c16cc4d00f072fe0bc665d5c0",
+      "status": "passing",
+      "exitCode": 0,
+      "durationMs": 201,
+      "stdoutHash": "7cb28c491ead84c579c5c0e11e0883b8d2717a293606056b3d43747718bfa074",
+      "stderrHash": "a5616f241f548d0cfafb71ee3772d96fab60a229150ce982f24e21bd16075c61"
+    },
+    {
+      "package": "arcwise-runtime",
+      "testTarget": "e2e_hitl",
+      "testFunction": "second_tool_round_approval_recovers_prior_round_history_after_restart",
+      "sourcePath": "crates/arcwise-runtime/tests/e2e_hitl.rs",
+      "sourceHash": "da3dfe3919bb02a747f8ad538bf2665cad3e6aa5889bda1ff94fbd30af65df15",
+      "status": "passing",
+      "exitCode": 0,
+      "durationMs": 4974,
+      "stdoutHash": "f83faa94965fea8abad802f78e3882ca82bdd8b117572e5c28710fa9fd9bd84f",
+      "stderrHash": "28895ff5cc746dd6034d8324ea309e28ad5f34b004301e4132f04073d7ffde56"
     }
   ],
   "targetEvidence": [
     {
-      "path": "docs/e2e-evidence/targets/E2E-RUN-002/request-2d05a9f8-6e98-44f5-90f7-1914227bd3dc/E2E-RUN-002.json",
-      "sha256": "8461bdafd71d57bdff026170d1f235f212ae8e33e38b7a0bb686d20bf52167bb"
+      "path": "docs/e2e-evidence/targets/E2E-RUN-002/request-3943e531-2efe-4b40-9772-b375f95d4a74/E2E-RUN-002.json",
+      "sha256": "d43d43d940e7ebd59e4caabcb299ebe861adc2f5d44849f9326ebe21d63a4aa2"
     },
     {
-      "path": "docs/e2e-evidence/targets/E2E-RUN-002/request-2d05a9f8-6e98-44f5-90f7-1914227bd3dc/structured-log-E2E-RUN-002.json",
-      "sha256": "d56fba905b38928fdb5ee25927870908d4b922815ddc9b82f0f6be8dcdad6fdb"
+      "path": "docs/e2e-evidence/targets/E2E-RUN-002/request-3943e531-2efe-4b40-9772-b375f95d4a74/structured-log-E2E-RUN-002.json",
+      "sha256": "9b1c2971fdaf24062b0e3d8fa9994229dd0242f89880f9b948457e402f0e06e2"
     },
     {
-      "path": "docs/e2e-evidence/targets/E2E-RUN-002/request-2d05a9f8-6e98-44f5-90f7-1914227bd3dc/trace-E2E-RUN-002.json",
-      "sha256": "9e7fd93882be58ed5fc7ff526a2cf621561c05aab9c8bf261816bb86a35b3ef6"
+      "path": "docs/e2e-evidence/targets/E2E-RUN-002/request-3943e531-2efe-4b40-9772-b375f95d4a74/trace-E2E-RUN-002.json",
+      "sha256": "2ab9fe3856f8c353e69869ff267fc956b4cc1f3f6ca2a2cb351ee2a8ec197ef8"
     }
   ],
   "junit": {
     "path": "docs/e2e-evidence/aggregate/junit-E2E-RUN-002.xml",
-    "sha256": "ae6aa7032635b80de84302d3fcc54f2389a7664c9b231a8290eefe5d10a1d869"
+    "sha256": "bfe23c526867e0350a43ed0a3766cbe2cfe0dae09f5ca7676d79799d0c62ae19"
   }
 }

@@ -3,9 +3,9 @@ use std::sync::Arc;
 use arcwise_contracts::{
     ClientInstanceId, CommandEnvelope, CommandId, DerivationRelation, DomainEvent, ErrorCode,
     EventEnvelope, EventScope, ExternalEffectState, IdempotencyKey, LineageNode, LineageNodeKind,
-    LineageSelector, ModelDirective, ModelResponse, ModelToolCall, ModelUsage, PermissionDecision,
-    RequestId, RunTerminationKind, SessionId, Sha256Digest, SubmitTextCommand, ThreadId,
-    ToolEffectClass, ToolFailure, ToolOutput,
+    LineageSelector, ModelDirective, ModelResponse, ModelToolCall, ModelUsage, PayloadPurpose,
+    PermissionDecision, RequestId, RunTerminationKind, SessionId, Sha256Digest, SubmitTextCommand,
+    ThreadId, ToolEffectClass, ToolFailure, ToolOutput,
 };
 use arcwise_providers::ScriptedProvider;
 use arcwise_runtime::{
@@ -210,22 +210,23 @@ fn one_model_response_executes_multiple_tool_calls_and_returns_all_results_toget
     );
     let requests = provider.recorded_requests().into_valid();
     assert_eq!(requests.len(), 2);
-    assert!(requests[0].tool_results.is_empty());
-    assert_eq!(requests[1].tool_results.len(), 2);
+    assert!(requests[0].tool_rounds.is_empty());
+    assert_eq!(requests[1].tool_rounds.len(), 1);
+    assert_eq!(requests[1].tool_rounds[0].results.len(), 2);
     assert_eq!(
-        requests[1].tool_results[0].provider_call_id,
+        requests[1].tool_rounds[0].results[0].provider_call_id,
         "provider-call-a"
     );
     assert_eq!(
-        requests[1].tool_results[1].provider_call_id,
+        requests[1].tool_rounds[0].results[1].provider_call_id,
         "provider-call-b"
     );
     assert_eq!(
-        requests[1].tool_results[0].content,
+        requests[1].tool_rounds[0].results[0].content,
         r#"{"result":"alpha source"}"#
     );
     assert_eq!(
-        requests[1].tool_results[1].content,
+        requests[1].tool_rounds[0].results[1].content,
         r#"{"result":"beta source"}"#
     );
     let events = ledger.replay(None, 300).into_valid();
@@ -246,8 +247,175 @@ fn one_model_response_executes_multiple_tool_calls_and_returns_all_results_toget
             .count(),
         2
     );
+    for event in &events {
+        if let DomainEvent::ToolCallStarted {
+            model_call_ref,
+            argument_payload_ref,
+            argument_hash,
+            ..
+        } = &event.event
+        {
+            assert!(model_call_ref.is_some());
+            let payload_ref = match argument_payload_ref.as_ref() {
+                Some(payload_ref) => payload_ref,
+                None => abort_with("Tool call argument payload is missing"),
+            };
+            assert!(event.payload_refs.contains(payload_ref));
+            let descriptor = match ledger.payload_descriptor(payload_ref).into_valid() {
+                Some(descriptor) => descriptor,
+                None => abort_with("Tool call argument descriptor is missing"),
+            };
+            assert_eq!(descriptor.purpose, PayloadPurpose::ToolIntent);
+            assert_eq!(&descriptor.content_hash, argument_hash);
+        }
+    }
     evidence_support::write_runtime_domain_evidence(
         &["E2E-TOOL-001"],
+        &events,
+        diagnostics.as_ref(),
+        std::slice::from_ref(&outcome.run_id),
+    )
+    .into_valid();
+}
+
+#[test]
+fn model_can_request_tools_across_multiple_rounds_with_complete_history_and_lineage() {
+    let directory = tempfile::tempdir().into_valid();
+    let ledger = Arc::new(SqliteLedger::open_in_memory().into_valid());
+    let payloads = Arc::new(
+        ProtectedPayloadStore::new(
+            directory.path(),
+            ledger.clone(),
+            Arc::new(InMemoryKeyStore::new()),
+        )
+        .into_valid(),
+    );
+    let provider = Arc::new(ScriptedProvider::new(vec![
+        Ok(ModelResponse {
+            provider_request_id: "provider-round-one".to_owned(),
+            directive: ModelDirective::ToolCalls {
+                calls: vec![ModelToolCall {
+                    provider_call_id: "provider-call-round-one".to_owned(),
+                    tool_name: "lookup_alpha".to_owned(),
+                    arguments: json!({"query": "alpha"}),
+                }],
+            },
+            usage: ModelUsage::known(3, 2, 0),
+        }),
+        Ok(ModelResponse {
+            provider_request_id: "provider-round-two".to_owned(),
+            directive: ModelDirective::ToolCalls {
+                calls: vec![ModelToolCall {
+                    provider_call_id: "provider-call-round-two".to_owned(),
+                    tool_name: "lookup_beta".to_owned(),
+                    arguments: json!({"query": "beta"}),
+                }],
+            },
+            usage: ModelUsage::known(5, 2, 0),
+        }),
+        Ok(ModelResponse {
+            provider_request_id: "provider-multi-round-final".to_owned(),
+            directive: ModelDirective::FinalText {
+                content: "multi-round answer".to_owned(),
+            },
+            usage: ModelUsage::known(7, 2, 0),
+        }),
+    ]));
+    let alpha = Arc::new(ScriptedTool::new(
+        "lookup_alpha",
+        object_query_schema(),
+        ToolEffectClass::ReadOnly,
+        vec![Ok(ToolOutput {
+            content: json!({"result": "alpha source"}),
+        })],
+    ));
+    let beta = Arc::new(ScriptedTool::new(
+        "lookup_beta",
+        object_query_schema(),
+        ToolEffectClass::ReadOnly,
+        vec![Ok(ToolOutput {
+            content: json!({"result": "beta source"}),
+        })],
+    ));
+    let mut registry = ToolRegistry::new();
+    registry.register(alpha.clone()).into_valid();
+    registry.register(beta.clone()).into_valid();
+    let diagnostics = Arc::new(arcwise_runtime::DiagnosticStore::open_in_memory().into_valid());
+    let engine = Engine::new(
+        ledger.clone(),
+        payloads,
+        provider.clone(),
+        b"policy".to_vec(),
+        diagnostics.clone(),
+    )
+    .with_tools(Arc::new(registry));
+
+    let outcome = engine
+        .submit_text(&submit_command("research alpha, then beta"))
+        .into_valid();
+
+    assert_eq!(
+        outcome.published_text.as_deref(),
+        Some("multi-round answer")
+    );
+    assert_eq!(provider.request_count(), 3);
+    assert_eq!(alpha.request_count(), 1);
+    assert_eq!(beta.request_count(), 1);
+    assert_eq!(outcome.tool_results.len(), 2);
+    let requests = provider.recorded_requests().into_valid();
+    assert!(requests[0].tool_rounds.is_empty());
+    assert_eq!(requests[1].tool_rounds.len(), 1);
+    assert_eq!(requests[1].tool_rounds[0].results.len(), 1);
+    assert_eq!(requests[2].tool_rounds.len(), 2);
+    assert_eq!(requests[2].tool_rounds[0].results.len(), 1);
+    assert_eq!(requests[2].tool_rounds[1].results.len(), 1);
+    assert_eq!(
+        requests[2].tool_rounds[0].results[0].provider_call_id,
+        "provider-call-round-one"
+    );
+    assert_eq!(
+        requests[2].tool_rounds[1].results[0].provider_call_id,
+        "provider-call-round-two"
+    );
+
+    let events = ledger.replay(None, 500).into_valid();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event.event, DomainEvent::ModelCallCompleted { .. }))
+            .count(),
+        3
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event.event, DomainEvent::ToolCallCompleted { .. }))
+            .count(),
+        2
+    );
+    let final_hash = Sha256Digest::hash_bytes(b"multi-round answer");
+    let (_, final_generation) = node_for(&events, LineageNodeKind::ModelGeneration, &final_hash);
+    let observation_nodes: Vec<_> = events
+        .iter()
+        .filter_map(|event| match &event.event {
+            DomainEvent::LineageNodeCreated(node)
+                if node.kind == LineageNodeKind::ToolObservation =>
+            {
+                Some(node)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(observation_nodes.len(), 2);
+    for observation in observation_nodes {
+        assert!(lineage_reaches(
+            &events,
+            &final_generation.node_id,
+            &observation.node_id
+        ));
+    }
+    evidence_support::write_runtime_domain_evidence(
+        &["E2E-RUN-002", "E2E-TOOL-001", "E2E-PROV-003"],
         &events,
         diagnostics.as_ref(),
         std::slice::from_ref(&outcome.run_id),
@@ -602,6 +770,22 @@ fn assert_tool_hashes(
     assert_eq!(output_hash, Some(expected_output_hash));
 }
 
+fn lineage_reaches(
+    events: &[EventEnvelope],
+    child: &arcwise_contracts::LineageNodeId,
+    ancestor: &arcwise_contracts::LineageNodeId,
+) -> bool {
+    if child == ancestor {
+        return true;
+    }
+    events.iter().any(|event| match &event.event {
+        DomainEvent::DerivationEdgeCreated(edge) if &edge.child_node_id == child => {
+            lineage_reaches(events, &edge.parent_node_id, ancestor)
+        }
+        _ => false,
+    })
+}
+
 trait IntoValid<T> {
     fn into_valid(self) -> T;
 }
@@ -616,4 +800,9 @@ impl<T, E: core::fmt::Debug> IntoValid<T> for Result<T, E> {
             }
         }
     }
+}
+
+fn abort_with(message: &str) -> ! {
+    eprintln!("{message}");
+    std::process::abort();
 }

@@ -19,14 +19,14 @@ use arcwise_contracts::{
     InteractionView, LineageMapping, LineageNode, LineageNodeId, LineageNodeKind, LineageSelector,
     MessageContentType, MessageEndReason, MessageId, ModelAttemptId, ModelDirective, ModelFailure,
     ModelInput, ModelInputRole, ModelRequest, ModelResponse, ModelStreamEvent, ModelToolCall,
-    ModelToolResult, ModelUsage, OperationKind, OperationStage, PayloadPurpose, PendingInteraction,
-    PermissionDecision, ProviderCheckpointRef, QueryExternalOutcomeCommand, RequestId,
-    ResolveExternalOutcomeCommand, ResolvedRetryPolicy, ResolvedRunBudgets,
-    RespondInteractionCommand, RunId, RunSnapshot, RunStatus, RunTermination, RunTerminationKind,
-    SerializedError, SessionId, Sha256Digest, SourceRevisionRef, StopRunCommand, SubmitTextCommand,
-    Timestamp, ToolAttemptId, ToolDescriptor, ToolEffectClass, ToolFailure,
-    ToolOutcomeQueryRequest, ToolOutcomeQuerySupport, ToolPermissionScope, ToolRequest,
-    TraceEventId, TraceId, TraceRef, TurnId, UserActionId, UserActionKind,
+    ModelToolResult, ModelToolRound, ModelUsage, OperationKind, OperationStage, PayloadPurpose,
+    PayloadRef, PendingInteraction, PermissionDecision, ProviderCheckpointRef,
+    QueryExternalOutcomeCommand, RequestId, ResolveExternalOutcomeCommand, ResolvedRetryPolicy,
+    ResolvedRunBudgets, RespondInteractionCommand, RunId, RunSnapshot, RunStatus, RunTermination,
+    RunTerminationKind, SerializedError, SessionId, Sha256Digest, SourceRevisionRef,
+    StopRunCommand, SubmitTextCommand, Timestamp, ToolAttemptId, ToolDescriptor, ToolEffectClass,
+    ToolFailure, ToolOutcomeQueryRequest, ToolOutcomeQuerySupport, ToolPermissionScope,
+    ToolRequest, TraceEventId, TraceId, TraceRef, TurnId, UserActionId, UserActionKind,
 };
 use arcwise_providers::{CancellationToken, ModelProvider};
 use serde::{Deserialize, Serialize};
@@ -135,9 +135,12 @@ struct InteractionResume {
     interaction: PendingInteraction,
 }
 
+#[derive(Clone)]
 struct PersistedToolStart {
+    model_call_ref: Option<CallRef>,
     provider_call_id: String,
     tool_name: String,
+    argument_payload_ref: Option<PayloadRef>,
     argument_hash: Sha256Digest,
     effect_class: ToolEffectClass,
     operation_ref: Option<ExternalOperationRef>,
@@ -156,9 +159,16 @@ struct PlannedToolCall {
 struct ToolBatchState {
     pending: VecDeque<PlannedToolCall>,
     results: Vec<ModelToolResult>,
+    observation_nodes: Vec<LineageNode>,
     model_call_completed: bool,
     side_effect_statuses: Vec<ExternalSideEffectStatus>,
     preapproved: bool,
+}
+
+#[derive(Default)]
+struct ModelLoopState {
+    tool_rounds: Vec<ModelToolRound>,
+    side_effect_statuses: Vec<ExternalSideEffectStatus>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -557,16 +567,8 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 persisted: true,
             });
         }
-        let (first_model_call_ref, provider_request_id) = run_events
-            .iter()
-            .find_map(|event| match &event.event {
-                DomainEvent::ModelCallCompleted {
-                    call_ref,
-                    provider_request_id,
-                } => Some((call_ref.clone(), provider_request_id.clone())),
-                _ => None,
-            })
-            .ok_or(EngineError::InteractionModelCallMissing)?;
+        let (first_model_call_ref, provider_request_id) =
+            interaction_model_call(&run_events, &view.interaction)?;
         if let Some((call_ref, code, stable_code, safe_summary)) = interaction_validation_failure {
             let diagnostic_context = DiagnosticContext {
                 trace_id: Some(TraceId::generate()),
@@ -613,11 +615,8 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 _ => None,
             })
             .collect();
-        let input_context_node = input_nodes
-            .iter()
-            .find(|node| node.kind == LineageNodeKind::CapturedSource)
-            .cloned()
-            .ok_or(EngineError::InteractionInputLineageMissing)?;
+        let input_context_node =
+            interaction_input_context_node(&input_nodes, &input_edges, &view.interaction)?;
         let (input_payload_ref, input_hash) = run_events
             .iter()
             .find_map(|event| match &event.event {
@@ -667,9 +666,12 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             command: command.clone(),
             interaction: view.interaction,
         };
+        let loop_state =
+            self.reconstruct_model_loop_state(&run_events, &command.payload.session_id)?;
         let batch = ToolBatchState {
             pending: planned_calls,
             results: Vec::new(),
+            observation_nodes: Vec::new(),
             model_call_completed: true,
             side_effect_statuses: Vec::new(),
             preapproved: true,
@@ -687,6 +689,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             model_inputs,
             provider_request_id,
             batch,
+            loop_state,
             &diagnostic_context,
             &interaction_diagnostic_id,
             Some(resume),
@@ -1824,7 +1827,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             turn_id: turn_id.clone(),
             snapshot_hash: snapshot_hash.clone(),
             inputs: model_inputs.clone(),
-            tool_results: Vec::new(),
+            tool_rounds: Vec::new(),
         })?;
         let model_context = normalize_model_context(
             diagnostic_context,
@@ -2034,7 +2037,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             turn_id: turn_id.clone(),
             snapshot_hash: snapshot_hash.clone(),
             inputs: model_inputs.clone(),
-            tool_results: Vec::new(),
+            tool_rounds: Vec::new(),
         })?;
         let initial_events = vec![
             EventProposal {
@@ -2169,7 +2172,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             turn_id: turn_id.clone(),
             snapshot_hash,
             inputs: model_inputs.clone(),
-            tool_results: Vec::new(),
+            tool_rounds: Vec::new(),
         };
         let execution = self.invoke_model_with_retries(
             &scope,
@@ -2340,6 +2343,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 model_inputs,
                 provider_request_id,
                 tool_calls,
+                ModelLoopState::default(),
                 &model_context,
                 &model_diagnostic_id,
             );
@@ -3471,6 +3475,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         model_inputs: Vec<ModelInput>,
         provider_request_id: String,
         tool_calls: Vec<ModelToolCall>,
+        loop_state: ModelLoopState,
         diagnostic_context: &DiagnosticContext,
         parent_diagnostic_id: &DiagnosticId,
     ) -> Result<(), EngineError> {
@@ -3636,6 +3641,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         let batch = ToolBatchState {
             pending: planned,
             results: Vec::new(),
+            observation_nodes: Vec::new(),
             model_call_completed: false,
             side_effect_statuses: Vec::new(),
             preapproved: batch_preapproved,
@@ -3652,6 +3658,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             model_inputs,
             provider_request_id,
             batch,
+            loop_state,
             diagnostic_context,
             parent_diagnostic_id,
             None,
@@ -3708,6 +3715,15 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             let argument_bytes =
                 serde_json::to_vec(&call.arguments).map_err(EngineError::serialization)?;
             let argument_hash = Sha256Digest::hash_bytes(&argument_bytes);
+            let argument_payload = self.payloads.seal(
+                session_id,
+                PayloadPurpose::ToolIntent,
+                "application/json",
+                &argument_bytes,
+            )?;
+            if argument_payload.content_hash != argument_hash {
+                return Err(EngineError::InteractionRequestPayloadMismatch);
+            }
             let idempotency_key_hash = Sha256Digest::hash_bytes(
                 format!("{}\0{}", call.call_ref.as_str(), argument_hash.as_str()).as_bytes(),
             );
@@ -3770,14 +3786,18 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                     DomainEvent::DerivationEdgeCreated(intent_edge),
                 ),
             ]);
-            started_events.push(self.proposal(
+            started_events.push(self.proposal_with_id(
+                EventId::generate(),
                 scope,
                 run_id,
                 turn_id,
+                vec![argument_payload.payload_ref.clone()],
                 DomainEvent::ToolCallStarted {
                     call_ref: call.call_ref.clone(),
+                    model_call_ref: Some(model_call_ref.clone()),
                     provider_call_id: call.provider_call_id.clone(),
                     tool_name: descriptor.name.clone(),
+                    argument_payload_ref: Some(argument_payload.payload_ref),
                     argument_hash: argument_hash.clone(),
                     effect_class: descriptor.effect_class,
                     operation_ref,
@@ -3927,6 +3947,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         model_inputs: Vec<ModelInput>,
         provider_request_id: String,
         mut tool_batch: ToolBatchState,
+        mut loop_state: ModelLoopState,
         diagnostic_context: &DiagnosticContext,
         parent_diagnostic_id: &DiagnosticId,
         interaction_resume: Option<InteractionResume>,
@@ -4076,7 +4097,8 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             ));
         }
         if let Some(persisted) = &persisted_start
-            && (persisted.provider_call_id != provider_call_id
+            && (persisted.model_call_ref.as_ref() != Some(first_model_call_ref)
+                || persisted.provider_call_id != provider_call_id
                 || persisted.tool_name != descriptor.name
                 || persisted.argument_hash != argument_hash
                 || persisted.effect_class != descriptor.effect_class
@@ -4101,6 +4123,35 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             )?;
             return Ok(());
         }
+        let argument_payload_ref = if let Some(persisted) = &persisted_start {
+            let payload_ref = persisted.argument_payload_ref.clone().ok_or_else(|| {
+                interaction_resume
+                    .as_ref()
+                    .map_or(EngineError::ControlStateCorrupt, |resume| {
+                        EngineError::InteractionToolStateMismatch(
+                            resume.interaction.interaction_id.clone(),
+                        )
+                    })
+            })?;
+            let persisted_arguments =
+                self.payloads
+                    .open(&payload_ref, session_id, PayloadPurpose::ToolIntent)?;
+            if persisted_arguments != argument_bytes {
+                return Err(EngineError::InteractionRequestPayloadMismatch);
+            }
+            payload_ref
+        } else {
+            let payload = self.payloads.seal(
+                session_id,
+                PayloadPurpose::ToolIntent,
+                "application/json",
+                &argument_bytes,
+            )?;
+            if payload.content_hash != argument_hash {
+                return Err(EngineError::InteractionRequestPayloadMismatch);
+            }
+            payload.payload_ref
+        };
         let operation_ref = persisted_start
             .as_ref()
             .and_then(|persisted| persisted.operation_ref.clone())
@@ -4217,6 +4268,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                         &tool_call_ref,
                         provider_request_id.clone(),
                         &descriptor,
+                        argument_payload_ref.clone(),
                         argument_hash,
                         idempotency_key_hash,
                         operation_ref,
@@ -4246,6 +4298,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 &tool_call_ref,
                 provider_request_id.clone(),
                 &descriptor,
+                argument_payload_ref,
                 argument_hash,
                 idempotency_key_hash,
                 operation_ref,
@@ -4267,15 +4320,21 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         if permission_decision == PermissionDecision::Ask {
             let interaction_id = InteractionId::generate();
             let checkpoint_ref = CheckpointRef::generate();
+            let request_payload_bytes = serde_json::to_vec(&PersistedToolBatchPayload {
+                calls: vec![PersistedToolCallPayload {
+                    call_ref: tool_call_ref.clone(),
+                    provider_call_id: provider_call_id.clone(),
+                    tool_name: descriptor.name.clone(),
+                    arguments: intent_value["arguments"].clone(),
+                }],
+            })
+            .map_err(EngineError::serialization)?;
             let request_payload = self.payloads.seal(
                 session_id,
                 PayloadPurpose::ToolIntent,
                 "application/json",
-                &argument_bytes,
+                &request_payload_bytes,
             )?;
-            if request_payload.content_hash != argument_hash {
-                return Err(EngineError::InteractionRequestPayloadMismatch);
-            }
             let mut waiting_events = Vec::new();
             if !tool_batch.model_call_completed {
                 waiting_events.push(self.proposal(
@@ -4314,14 +4373,18 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                         status: RunStatus::WaitingForUserApproval,
                     },
                 ),
-                self.proposal(
+                self.proposal_with_id(
+                    EventId::generate(),
                     scope,
                     run_id,
                     turn_id,
+                    vec![argument_payload_ref.clone()],
                     DomainEvent::ToolCallStarted {
                         call_ref: tool_call_ref.clone(),
+                        model_call_ref: Some(first_model_call_ref.clone()),
                         provider_call_id: provider_call_id.clone(),
                         tool_name: descriptor.name.clone(),
+                        argument_payload_ref: Some(argument_payload_ref.clone()),
                         argument_hash: argument_hash.clone(),
                         effect_class: descriptor.effect_class,
                         operation_ref,
@@ -4504,14 +4567,18 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                             status: RunStatus::WaitingForTool,
                         },
                     ),
-                    self.proposal(
+                    self.proposal_with_id(
+                        EventId::generate(),
                         scope,
                         run_id,
                         turn_id,
+                        vec![argument_payload_ref.clone()],
                         DomainEvent::ToolCallStarted {
                             call_ref: tool_call_ref.clone(),
+                            model_call_ref: Some(first_model_call_ref.clone()),
                             provider_call_id: provider_call_id.clone(),
                             tool_name: descriptor.name.clone(),
+                            argument_payload_ref: Some(argument_payload_ref.clone()),
                             argument_hash: argument_hash.clone(),
                             effect_class: descriptor.effect_class,
                             operation_ref: operation_ref.clone(),
@@ -4883,6 +4950,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             content_hash: output_payload.content_hash.clone(),
         };
         tool_batch.results.push(tool_result);
+        tool_batch.observation_nodes.push(observation_node.clone());
         tool_batch
             .side_effect_statuses
             .push(side_effect_status.clone());
@@ -4960,6 +5028,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 model_inputs,
                 provider_request_id,
                 tool_batch,
+                loop_state,
                 diagnostic_context,
                 parent_diagnostic_id,
                 None,
@@ -4974,7 +5043,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             turn_id,
             &second_model_call_ref,
             &tool_batch.results,
-            &input_nodes,
+            &tool_batch.observation_nodes,
         )?;
         for event in &aggregate_events {
             match &event.event {
@@ -4984,13 +5053,20 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             }
         }
         completed_events.extend(aggregate_events);
+        loop_state.tool_rounds.push(ModelToolRound {
+            model_call_ref: first_model_call_ref.clone(),
+            results: tool_batch.results,
+        });
+        loop_state
+            .side_effect_statuses
+            .extend(tool_batch.side_effect_statuses);
         let second_request = ModelRequest {
             call_ref: second_model_call_ref.clone(),
             run_id: run_id.clone(),
             turn_id: turn_id.clone(),
             snapshot_hash: self.run_snapshot_hash(run_id)?,
-            inputs: model_inputs,
-            tool_results: tool_batch.results,
+            inputs: model_inputs.clone(),
+            tool_rounds: loop_state.tool_rounds.clone(),
         };
         let second_request_hash = model_request_hash(&second_request)?;
         let second_model_context = child_diagnostic_context(
@@ -4999,7 +5075,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             parent_diagnostic_id,
         );
         let aggregate_side_effect_status =
-            self.aggregate_side_effect_status(&tool_batch.side_effect_statuses);
+            self.aggregate_side_effect_status(&loop_state.side_effect_statuses);
         completed_events.extend([
             self.proposal(
                 scope,
@@ -5089,7 +5165,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             Ok(response) => Some(response.provider_request_id.clone()),
             Err(failure) => failure.provider_request_id.clone(),
         };
-        let _owner = self
+        let owner = self
             .owner_lock
             .lock()
             .map_err(|_| EngineError::OwnerStateCorrupt)?;
@@ -5137,7 +5213,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 response,
             )?;
         }
-        match provider_result {
+        let next_tool_turn = match provider_result {
             Ok(response) => match response.directive {
                 ModelDirective::FinalText { content } if !content.is_empty() => {
                     self.commit_final_text_or_reject(
@@ -5146,16 +5222,17 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                         run_id,
                         turn_id,
                         &second_model_call_ref,
-                        input_nodes,
-                        input_edges,
-                        final_context_node.node_id,
-                        aggregate_side_effect_status,
+                        input_nodes.clone(),
+                        input_edges.clone(),
+                        final_context_node.node_id.clone(),
+                        aggregate_side_effect_status.clone(),
                         &response.provider_request_id,
                         content,
                         diagnostic_context,
                         &second_model_diagnostic_id,
                         streamed_message.as_ref(),
                     )?;
+                    None
                 }
                 ModelDirective::FinalText { .. } => {
                     self.commit_model_failure(
@@ -5170,21 +5247,20 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                         streamed_message.as_ref(),
                         None,
                     )?;
+                    None
                 }
-                ModelDirective::ToolCall { .. } | ModelDirective::ToolCalls { .. } => {
-                    self.commit_model_failure(
-                        scope,
-                        run_id,
-                        turn_id,
-                        &second_model_call_ref,
-                        Some(response.provider_request_id),
-                        "PHASE1_TOOL_ROUND_LIMIT",
-                        "the current run slice permits one Tool-call response round",
-                        ErrorCode::InvalidStateTransition,
-                        streamed_message.as_ref(),
-                        None,
-                    )?;
-                }
+                ModelDirective::ToolCall {
+                    tool_name,
+                    arguments,
+                } => Some((
+                    response.provider_request_id,
+                    vec![ModelToolCall {
+                        provider_call_id: String::new(),
+                        tool_name,
+                        arguments,
+                    }],
+                )),
+                ModelDirective::ToolCalls { calls } => Some((response.provider_request_id, calls)),
             },
             Err(failure) => {
                 self.commit_model_failure(
@@ -5203,7 +5279,35 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                         usage: failure.usage,
                     }),
                 )?;
+                None
             }
+        };
+        drop(owner);
+        if let Some((provider_request_id, tool_calls)) = next_tool_turn {
+            let tool_result = self.execute_tool_batch(
+                scope,
+                session_id,
+                run_id,
+                turn_id,
+                &second_model_call_ref,
+                input_nodes,
+                input_edges,
+                final_context_node,
+                model_inputs,
+                provider_request_id,
+                tool_calls,
+                loop_state,
+                &second_model_context,
+                &second_model_diagnostic_id,
+            );
+            self.finish_model_attempt_diagnostic_from_ledger(
+                &second_model_diagnostic_id,
+                run_id,
+                &second_model_call_ref,
+                &second_model_attempt_id,
+            )?;
+            tool_result?;
+            return Ok(());
         }
         self.finish_model_attempt_diagnostic_from_ledger(
             &second_model_diagnostic_id,
@@ -5222,20 +5326,21 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         turn_id: &TurnId,
         model_call_ref: &CallRef,
         results: &[ModelToolResult],
-        input_nodes: &[LineageNode],
+        observations: &[LineageNode],
     ) -> Result<(LineageNode, Vec<EventProposal>), EngineError> {
-        let observations: Vec<_> = input_nodes
-            .iter()
-            .filter(|node| node.kind == LineageNodeKind::ToolObservation)
-            .cloned()
-            .collect();
-        if observations.len() != results.len() || observations.is_empty() {
+        if observations.len() != results.len()
+            || observations.is_empty()
+            || observations
+                .iter()
+                .any(|node| node.kind != LineageNodeKind::ToolObservation)
+        {
             return Err(EngineError::ControlStateCorrupt);
         }
         if observations.len() == 1 {
             return observations
-                .into_iter()
+                .iter()
                 .next()
+                .cloned()
                 .map(|node| (node, Vec::new()))
                 .ok_or(EngineError::ControlStateCorrupt);
         }
@@ -5286,7 +5391,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 DomainEvent::DerivationEdgeCreated(DerivationEdge {
                     edge_id: DerivationEdgeId::generate(),
                     child_node_id: node.node_id.clone(),
-                    parent_node_id: observation.node_id,
+                    parent_node_id: observation.node_id.clone(),
                     relation: DerivationRelation::DerivedFrom,
                     mappings: vec![LineageMapping {
                         child_selector: LineageSelector::Whole,
@@ -6951,20 +7056,24 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 .filter_map(|event| match event.event {
                     DomainEvent::ToolCallStarted {
                         call_ref,
+                        model_call_ref,
                         provider_call_id,
                         tool_name,
+                        argument_payload_ref,
                         argument_hash,
                         effect_class,
                         operation_ref,
                         idempotency_key_hash,
                         outcome_query_support,
                     } if &call_ref == tool_call_ref => Some(PersistedToolStart {
+                        model_call_ref,
                         provider_call_id: if provider_call_id.is_empty() {
                             legacy_provider_call_id(&call_ref)
                         } else {
                             provider_call_id
                         },
                         tool_name,
+                        argument_payload_ref,
                         argument_hash,
                         effect_class,
                         operation_ref,
@@ -6982,6 +7091,140 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         Ok(first)
     }
 
+    fn reconstruct_model_loop_state(
+        &self,
+        events: &[EventEnvelope],
+        session_id: &SessionId,
+    ) -> Result<ModelLoopState, EngineError> {
+        let mut round_order = Vec::new();
+        let mut starts = BTreeMap::new();
+        let mut start_order = Vec::new();
+        let mut completions = BTreeMap::new();
+
+        for event in events {
+            match &event.event {
+                DomainEvent::ModelCallCompleted { call_ref, .. } => {
+                    if !round_order.contains(call_ref) {
+                        round_order.push(call_ref.clone());
+                    }
+                }
+                DomainEvent::ToolCallStarted {
+                    call_ref,
+                    model_call_ref,
+                    provider_call_id,
+                    tool_name,
+                    argument_payload_ref,
+                    argument_hash,
+                    effect_class,
+                    operation_ref,
+                    idempotency_key_hash,
+                    outcome_query_support,
+                } => {
+                    let start = PersistedToolStart {
+                        model_call_ref: model_call_ref.clone(),
+                        provider_call_id: if provider_call_id.is_empty() {
+                            legacy_provider_call_id(call_ref)
+                        } else {
+                            provider_call_id.clone()
+                        },
+                        tool_name: tool_name.clone(),
+                        argument_payload_ref: argument_payload_ref.clone(),
+                        argument_hash: argument_hash.clone(),
+                        effect_class: *effect_class,
+                        operation_ref: operation_ref.clone(),
+                        idempotency_key_hash: idempotency_key_hash.clone(),
+                        outcome_query_support: *outcome_query_support,
+                    };
+                    if starts.insert(call_ref.clone(), start).is_some() {
+                        return Err(EngineError::InteractionToolCallDuplicated(call_ref.clone()));
+                    }
+                    start_order.push(call_ref.clone());
+                }
+                DomainEvent::ToolCallCompleted {
+                    call_ref,
+                    payload_ref,
+                    output_hash,
+                    side_effect_status,
+                } => match completions.entry(call_ref.clone()) {
+                    std::collections::btree_map::Entry::Vacant(entry) => {
+                        entry.insert((
+                            payload_ref.clone(),
+                            output_hash.clone(),
+                            side_effect_status.clone(),
+                        ));
+                    }
+                    std::collections::btree_map::Entry::Occupied(_) => {
+                        return Err(EngineError::ControlStateCorrupt);
+                    }
+                },
+                _ => {}
+            }
+        }
+
+        let mut state = ModelLoopState::default();
+        let mut adopted_completions = BTreeSet::new();
+        for model_call_ref in round_order {
+            let mut results = Vec::new();
+            for call_ref in &start_order {
+                let start = starts
+                    .get(call_ref)
+                    .ok_or(EngineError::ControlStateCorrupt)?;
+                if start.model_call_ref.as_ref() != Some(&model_call_ref) {
+                    continue;
+                }
+                let Some((output_payload_ref, output_hash, side_effect_status)) =
+                    completions.get(call_ref)
+                else {
+                    continue;
+                };
+                let argument_payload_ref = start
+                    .argument_payload_ref
+                    .as_ref()
+                    .ok_or(EngineError::ControlStateCorrupt)?;
+                let argument_bytes = self.payloads.open(
+                    argument_payload_ref,
+                    session_id,
+                    PayloadPurpose::ToolIntent,
+                )?;
+                if Sha256Digest::hash_bytes(&argument_bytes) != start.argument_hash {
+                    return Err(EngineError::InteractionRequestPayloadMismatch);
+                }
+                let arguments =
+                    serde_json::from_slice(&argument_bytes).map_err(EngineError::serialization)?;
+                let output_bytes = self.payloads.open(
+                    output_payload_ref,
+                    session_id,
+                    PayloadPurpose::ToolResult,
+                )?;
+                if Sha256Digest::hash_bytes(&output_bytes) != *output_hash {
+                    return Err(EngineError::InteractionRequestPayloadMismatch);
+                }
+                let content = String::from_utf8(output_bytes)
+                    .map_err(|_| EngineError::ToolResultInvalidUtf8(call_ref.clone()))?;
+                results.push(ModelToolResult {
+                    call_ref: call_ref.clone(),
+                    provider_call_id: start.provider_call_id.clone(),
+                    tool_name: start.tool_name.clone(),
+                    arguments,
+                    content,
+                    content_hash: output_hash.clone(),
+                });
+                state.side_effect_statuses.push(side_effect_status.clone());
+                adopted_completions.insert(call_ref.clone());
+            }
+            if !results.is_empty() {
+                state.tool_rounds.push(ModelToolRound {
+                    model_call_ref,
+                    results,
+                });
+            }
+        }
+        if adopted_completions.len() != completions.len() {
+            return Err(EngineError::ControlStateCorrupt);
+        }
+        Ok(state)
+    }
+
     fn commit_non_allow_interaction_response(
         &self,
         command: &CommandEnvelope<RespondInteractionCommand>,
@@ -6993,13 +7236,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 interaction.interaction_id.clone(),
             ));
         }
-        let model_call_ref = run_events
-            .iter()
-            .find_map(|event| match &event.event {
-                DomainEvent::ModelCallCompleted { call_ref, .. } => Some(call_ref.clone()),
-                _ => None,
-            })
-            .ok_or(EngineError::InteractionModelCallMissing)?;
+        let (model_call_ref, _) = interaction_model_call(run_events, interaction)?;
         let terminal_event_id = EventId::generate();
         let responded_at = self.now();
         let (interaction_terminal, termination_kind, terminal_status, error_ref) =
@@ -7500,6 +7737,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         tool_call_ref: &CallRef,
         provider_request_id: String,
         descriptor: &ToolDescriptor,
+        argument_payload_ref: PayloadRef,
         argument_hash: Sha256Digest,
         idempotency_key_hash: Sha256Digest,
         operation_ref: Option<ExternalOperationRef>,
@@ -7573,14 +7811,18 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 Vec::new(),
                 DomainEvent::DerivationEdgeCreated(intent_edge),
             ),
-            self.proposal(
+            self.proposal_with_id(
+                EventId::generate(),
                 scope,
                 run_id,
                 turn_id,
+                vec![argument_payload_ref.clone()],
                 DomainEvent::ToolCallStarted {
                     call_ref: tool_call_ref.clone(),
+                    model_call_ref: Some(model_call_ref.clone()),
                     provider_call_id: legacy_provider_call_id(tool_call_ref),
                     tool_name: descriptor.name.clone(),
+                    argument_payload_ref: Some(argument_payload_ref),
                     argument_hash,
                     effect_class: descriptor.effect_class,
                     operation_ref,
@@ -9394,6 +9636,67 @@ fn model_request_hash(request: &ModelRequest) -> Result<Sha256Digest, EngineErro
 
 fn legacy_provider_call_id(call_ref: &CallRef) -> String {
     format!("arcwise-{}", call_ref.as_str())
+}
+
+fn interaction_model_call(
+    events: &[EventEnvelope],
+    interaction: &PendingInteraction,
+) -> Result<(CallRef, String), EngineError> {
+    let request_index = events
+        .iter()
+        .position(|event| {
+            matches!(
+                &event.event,
+                DomainEvent::InteractionRequested { interaction: recorded, .. }
+                    if recorded.interaction_id == interaction.interaction_id
+            )
+        })
+        .ok_or_else(|| EngineError::UnknownInteraction(interaction.interaction_id.clone()))?;
+    events[..=request_index]
+        .iter()
+        .rev()
+        .find_map(|event| match &event.event {
+            DomainEvent::ModelCallCompleted {
+                call_ref,
+                provider_request_id,
+            } => Some((call_ref.clone(), provider_request_id.clone())),
+            _ => None,
+        })
+        .ok_or(EngineError::InteractionModelCallMissing)
+}
+
+fn interaction_input_context_node(
+    nodes: &[LineageNode],
+    edges: &[DerivationEdge],
+    interaction: &PendingInteraction,
+) -> Result<LineageNode, EngineError> {
+    let mut parent_id = None;
+    for call_ref in &interaction.tool_call_refs {
+        let subject_ref = TraceRef::parse(call_ref.as_str()).map_err(EngineError::identifier)?;
+        let intent = nodes
+            .iter()
+            .find(|node| {
+                node.kind == LineageNodeKind::ModelGeneration && node.subject_ref == subject_ref
+            })
+            .ok_or(EngineError::InteractionInputLineageMissing)?;
+        let edge = edges
+            .iter()
+            .find(|edge| edge.child_node_id == intent.node_id)
+            .ok_or(EngineError::InteractionInputLineageMissing)?;
+        match &parent_id {
+            Some(expected) if expected != &edge.parent_node_id => {
+                return Err(EngineError::InteractionInputLineageMissing);
+            }
+            Some(_) => {}
+            None => parent_id = Some(edge.parent_node_id.clone()),
+        }
+    }
+    let parent_id = parent_id.ok_or(EngineError::InteractionInputLineageMissing)?;
+    nodes
+        .iter()
+        .find(|node| node.node_id == parent_id)
+        .cloned()
+        .ok_or(EngineError::InteractionInputLineageMissing)
 }
 
 fn interaction_request_hash(

@@ -185,9 +185,13 @@ pub enum DomainEvent {
     },
     ToolCallStarted {
         call_ref: CallRef,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model_call_ref: Option<CallRef>,
         #[serde(default)]
         provider_call_id: String,
         tool_name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        argument_payload_ref: Option<PayloadRef>,
         argument_hash: Sha256Digest,
         effect_class: ToolEffectClass,
         operation_ref: Option<ExternalOperationRef>,

@@ -1,0 +1,56 @@
+{
+  "scenarioId": "E2E-REPLAY-001",
+  "structuredLogRecordCount": 2,
+  "log": {
+    "schemaVersion": 1,
+    "records": [
+      {
+        "diagnosticId": "diagnostic-b8f11bbf-5f63-442d-bd70-e3b06bee17f8",
+        "traceId": "trace-25f60403-a164-4b4e-bc87-5e5cc6ebac58",
+        "parentDiagnosticId": null,
+        "operationKind": "model_attempt",
+        "stage": "external_call",
+        "status": "succeeded",
+        "scenarioId": null,
+        "threadId": "thread-103fcc7c-5a5e-4e24-8e8f-87efa2887e14",
+        "runId": "run-71ab4474-a161-416f-b0c9-2ae8865c7e8b",
+        "turnId": "turn-4e3f5210-5ed4-4148-98e5-571381ace47b",
+        "callRef": "call-add4ffd8-34ca-46b7-9cd5-7904f4a824bd",
+        "causationCommandId": "command-05b97f1c-b124-4dcc-9b16-b0be80d48683",
+        "ledgerEventRefs": [
+          "event-a2e7ab6b-90bf-4694-86fa-b8d18bc2f0f3"
+        ],
+        "startedAt": 1,
+        "endedAt": 9,
+        "attempt": 1,
+        "errorCode": null,
+        "failureClass": null,
+        "externalEffectState": null
+      },
+      {
+        "diagnosticId": "diagnostic-3e178aa0-6439-4c5c-ad2b-3469c1dca56c",
+        "traceId": "trace-25f60403-a164-4b4e-bc87-5e5cc6ebac58",
+        "parentDiagnosticId": "diagnostic-b8f11bbf-5f63-442d-bd70-e3b06bee17f8",
+        "operationKind": "provenance_validation",
+        "stage": "result_validation",
+        "status": "succeeded",
+        "scenarioId": null,
+        "threadId": "thread-103fcc7c-5a5e-4e24-8e8f-87efa2887e14",
+        "runId": "run-71ab4474-a161-416f-b0c9-2ae8865c7e8b",
+        "turnId": "turn-4e3f5210-5ed4-4148-98e5-571381ace47b",
+        "callRef": "call-add4ffd8-34ca-46b7-9cd5-7904f4a824bd",
+        "causationCommandId": "command-05b97f1c-b124-4dcc-9b16-b0be80d48683",
+        "ledgerEventRefs": [
+          "event-baa2b90f-dd49-4c0e-9e0e-cbc3c6956470"
+        ],
+        "startedAt": 11,
+        "endedAt": 27,
+        "attempt": 1,
+        "errorCode": null,
+        "failureClass": null,
+        "externalEffectState": null
+      }
+    ],
+    "stateHash": "58d44badefd9679cca0601667bea1afc32b944043bcdc16a6b5ae194ebd06001"
+  }
+}

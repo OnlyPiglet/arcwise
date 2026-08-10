@@ -1,0 +1,16 @@
+{
+  "scenarioId": "E2E-PROV-004",
+  "ledgerEventCount": 1,
+  "validationRecordCount": 5,
+  "events": [
+    {
+      "eventId": "event-canonical-root",
+      "commitPosition": 1,
+      "scopeSequence": 1,
+      "runId": null,
+      "turnId": null,
+      "kind": "lineage_node_created",
+      "eventHash": "548abbd4bccb4b6217ef579a64641119c38c73b3fcf43a96a8f31c28602d24fb"
+    }
+  ]
+}

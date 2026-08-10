@@ -3,8 +3,8 @@
   "scenarioId": "E2E-FAIL-003",
   "status": "passing",
   "executionProfile": "runtime-hermetic",
-  "coverageLedgerHash": "65e344cead49a3cfb82455955b05f6f5710655ed1405c7d65d5d210e87be72b3",
-  "workspaceSourceHash": "1a18ee6284199ec2c512f2ae3d8f6902854515df48dd4ee6aff2915f74f87f90",
+  "coverageLedgerHash": "9fe697f0e201f6ae30b00973dc7be1e732f2fbb2406c91bc5d62de687ae9c8c8",
+  "workspaceSourceHash": "f1f82ce21a63a3c6a4e5551f7b2eab14654282e391379dbfc8fb01d0ecd8c2a0",
   "requiredEvidence": [
     "junit",
     "ledger-summary",
@@ -24,22 +24,22 @@
       "testTarget": "openai_compatible_provider",
       "testFunction": "openai_compatible_provider_reports_early_stream_disconnect",
       "sourcePath": "crates/arcwise-providers/tests/openai_compatible_provider.rs",
-      "sourceHash": "cae87201d6831bd52805746fc6e22386e71eb74fca47d886b03c47e1d7a8a116",
+      "sourceHash": "2fe97f30849ab3ecc41e04e26d155ff4dd3ad0c3360e18e766c6c3085e3062a5",
       "status": "passing",
       "exitCode": 0,
-      "durationMs": 5605,
+      "durationMs": 11699,
       "stdoutHash": "446c638f1676245bf6385deafac332798e4c8fac266aa865cc7d7624b92d163c",
-      "stderrHash": "350c2f6c5aefae3bc17fdb53c43cc26ebe5044b0bc752fea4570f3d02e5aa0d1"
+      "stderrHash": "95fae907c860e2c5767fd8a819acec28cc385d0826fb447b8871a853a07e5a7a"
     },
     {
       "package": "arcwise-providers",
       "testTarget": "openai_compatible_provider",
       "testFunction": "openai_compatible_provider_rejects_a_changed_stream_request_id",
       "sourcePath": "crates/arcwise-providers/tests/openai_compatible_provider.rs",
-      "sourceHash": "cae87201d6831bd52805746fc6e22386e71eb74fca47d886b03c47e1d7a8a116",
+      "sourceHash": "2fe97f30849ab3ecc41e04e26d155ff4dd3ad0c3360e18e766c6c3085e3062a5",
       "status": "passing",
       "exitCode": 0,
-      "durationMs": 96,
+      "durationMs": 81,
       "stdoutHash": "b1eac6a677c23f6327d39e27de50a75857ce0b17ac9dafa4f3243e47d9688c1e",
       "stderrHash": "e3c0b0e31f4cddaf181a2c8b677027981f6684b1e2b4f5acde9bb47c0c318199"
     },
@@ -51,27 +51,27 @@
       "sourceHash": "9f1402e4a3de15f4fa07b28fd09cbff7d8ddff40c6de3d1a18da5d90c750665c",
       "status": "passing",
       "exitCode": 0,
-      "durationMs": 166,
-      "stdoutHash": "4a6ff8c1a4ebaeaede5a151c234d84c2c92e0b0f3b337d6cdfb18633cd972276",
-      "stderrHash": "d44d56c725869e12d59b3a4427f95ba38ae29d6032052f73255b56f9780fc0cd"
+      "durationMs": 7820,
+      "stdoutHash": "688372829a940db4c9d5795aa8a923efd3bc8454de9d951a32ff2b9c365cf246",
+      "stderrHash": "c25e3c1830e0471fd9307fabb4985a48f062d374a4ca92d7889dfec3f623d3c1"
     }
   ],
   "targetEvidence": [
     {
-      "path": "docs/e2e-evidence/targets/E2E-FAIL-003/request-cd3e3472-1234-4846-930a-68e041722477/trace-E2E-FAIL-003.json",
-      "sha256": "f89f6f8df987d5c901bf4a8292f807ba588fd05239aae9a756b41b5f6dd98bbf"
+      "path": "docs/e2e-evidence/targets/E2E-FAIL-003/request-d2f1308c-cf0b-44ff-8315-f2859ecce886/trace-E2E-FAIL-003.json",
+      "sha256": "484d55477a41b9779bfb6b940d826443640298a9302defe54fdc133f95f61ce2"
     },
     {
-      "path": "docs/e2e-evidence/targets/E2E-FAIL-003/request-cd3e3472-1234-4846-930a-68e041722477/structured-log-E2E-FAIL-003.json",
-      "sha256": "49c3a594f60a571c44bf491e7a4e8002cbc543eebdc4ae8c949d06c4fa018eb0"
+      "path": "docs/e2e-evidence/targets/E2E-FAIL-003/request-d2f1308c-cf0b-44ff-8315-f2859ecce886/structured-log-E2E-FAIL-003.json",
+      "sha256": "abcb346971ba50c5d96e4da82c1ba7aa05e192d0c8d599ca876a2412a077b702"
     },
     {
-      "path": "docs/e2e-evidence/targets/E2E-FAIL-003/request-cd3e3472-1234-4846-930a-68e041722477/E2E-FAIL-003.json",
-      "sha256": "97e6452f0f9ce86b62dd701f5741b58cb3382b6795ec7e6372436846c066ea30"
+      "path": "docs/e2e-evidence/targets/E2E-FAIL-003/request-d2f1308c-cf0b-44ff-8315-f2859ecce886/E2E-FAIL-003.json",
+      "sha256": "4f124a18536636e74eb67b9f5cae32c5f2e9646e3eb7135400fff30915f14414"
     }
   ],
   "junit": {
     "path": "docs/e2e-evidence/aggregate/junit-E2E-FAIL-003.xml",
-    "sha256": "f49ee9b781235241aa2885c2d541f95a7f924be43124ef20a93d40b50ebb7054"
+    "sha256": "4103c41796e2b831d4b46a0eb541e1e011cc45ea3f2f1006634f2db763edc95e"
   }
 }

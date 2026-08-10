@@ -160,6 +160,153 @@ fn mutating_tool_waits_durably_and_resumes_the_same_run_once_after_restart() {
 }
 
 #[test]
+fn second_tool_round_approval_recovers_prior_round_history_after_restart() {
+    let directory = tempfile::tempdir().into_valid();
+    let ledger = Arc::new(SqliteLedger::open_in_memory().into_valid());
+    let payloads = Arc::new(
+        ProtectedPayloadStore::new(
+            directory.path(),
+            ledger.clone(),
+            Arc::new(InMemoryKeyStore::new()),
+        )
+        .into_valid(),
+    );
+    let provider = Arc::new(ScriptedProvider::new(vec![
+        Ok(ModelResponse {
+            provider_request_id: "multi-round-read".to_owned(),
+            directive: ModelDirective::ToolCalls {
+                calls: vec![ModelToolCall {
+                    provider_call_id: "multi-round-read-call".to_owned(),
+                    tool_name: "lookup".to_owned(),
+                    arguments: json!({"text": "source"}),
+                }],
+            },
+            usage: ModelUsage::known(2, 1, 0),
+        }),
+        Ok(ModelResponse {
+            provider_request_id: "multi-round-write".to_owned(),
+            directive: ModelDirective::ToolCalls {
+                calls: vec![ModelToolCall {
+                    provider_call_id: "multi-round-write-call".to_owned(),
+                    tool_name: "write_note".to_owned(),
+                    arguments: json!({"text": "adopted source"}),
+                }],
+            },
+            usage: ModelUsage::known(3, 1, 0),
+        }),
+        Ok(ModelResponse {
+            provider_request_id: "multi-round-approved-final".to_owned(),
+            directive: ModelDirective::FinalText {
+                content: "saved after two rounds".to_owned(),
+            },
+            usage: ModelUsage::known(4, 1, 0),
+        }),
+    ]));
+    let lookup = Arc::new(ScriptedTool::new(
+        "lookup",
+        text_argument_schema(),
+        ToolEffectClass::ReadOnly,
+        vec![Ok(ToolOutput {
+            content: json!({"result": "source material"}),
+        })],
+    ));
+    let write = Arc::new(ScriptedTool::new(
+        "write_note",
+        text_argument_schema(),
+        ToolEffectClass::LocalMutation,
+        vec![Ok(ToolOutput {
+            content: json!({"saved": true}),
+        })],
+    ));
+    let mut registry = ToolRegistry::new();
+    registry.register(lookup.clone()).into_valid();
+    registry.register(write.clone()).into_valid();
+    let tools = Arc::new(registry);
+    let diagnostics = Arc::new(arcwise_runtime::DiagnosticStore::open_in_memory().into_valid());
+    let submit = submit_command("read, then save");
+    let first_engine = Engine::new(
+        ledger.clone(),
+        payloads.clone(),
+        provider.clone(),
+        b"policy".to_vec(),
+        diagnostics.clone(),
+    )
+    .with_tools(tools.clone());
+
+    let pending_error = first_engine.submit_text(&submit).into_error();
+    let (run_id, interaction_id) = match pending_error {
+        EngineError::InteractionPending {
+            run_id,
+            interaction_id,
+        } => (run_id, interaction_id),
+        other => abort_with(&format!("expected second-round interaction, got {other}")),
+    };
+    assert_eq!(provider.request_count(), 2);
+    assert_eq!(lookup.request_count(), 1);
+    assert_eq!(write.request_count(), 0);
+    let pending = first_engine.pending_interactions().into_valid();
+    assert_eq!(pending.len(), 1);
+    let request_hash = pending[0].interaction.request_hash.clone();
+
+    let reopened = Engine::new(
+        ledger.clone(),
+        payloads,
+        provider.clone(),
+        b"policy".to_vec(),
+        diagnostics.clone(),
+    )
+    .with_tools(tools);
+    assert!(reopened.recover_incomplete_runs().into_valid().is_empty());
+    let response = respond_command(&submit, interaction_id, request_hash);
+    let outcome = reopened.respond_interaction(&response).into_valid();
+
+    assert_eq!(outcome.run_id, run_id);
+    assert_eq!(
+        outcome.published_text.as_deref(),
+        Some("saved after two rounds")
+    );
+    assert_eq!(provider.request_count(), 3);
+    assert_eq!(lookup.request_count(), 1);
+    assert_eq!(write.request_count(), 1);
+    assert_eq!(outcome.tool_results.len(), 2);
+    let requests = match provider.recorded_requests() {
+        Ok(requests) => requests,
+        Err(error) => abort_with(&format!("request history unavailable: {error:?}")),
+    };
+    assert_eq!(requests[2].tool_rounds.len(), 2);
+    assert_eq!(
+        requests[2].tool_rounds[0].results[0].provider_call_id,
+        "multi-round-read-call"
+    );
+    assert_eq!(
+        requests[2].tool_rounds[1].results[0].provider_call_id,
+        "multi-round-write-call"
+    );
+    let events = ledger.replay(None, 700).into_valid();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event.event, DomainEvent::InteractionResponded { .. }))
+            .count(),
+        1
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event.event, DomainEvent::ToolCallCompleted { .. }))
+            .count(),
+        2
+    );
+    evidence_support::write_runtime_domain_evidence(
+        &["E2E-RUN-002"],
+        &events,
+        diagnostics.as_ref(),
+        &[run_id],
+    )
+    .into_valid();
+}
+
+#[test]
 fn multi_tool_permission_persists_every_call_and_resumes_the_batch_after_restart() {
     let directory = tempfile::tempdir().into_valid();
     let ledger = Arc::new(SqliteLedger::open_in_memory().into_valid());
@@ -267,7 +414,8 @@ fn multi_tool_permission_persists_every_call_and_resumes_the_batch_after_restart
         Err(error) => abort_with(&format!("request history unavailable: {error:?}")),
     };
     assert_eq!(requests.len(), 2);
-    assert_eq!(requests[1].tool_results.len(), 2);
+    assert_eq!(requests[1].tool_rounds.len(), 1);
+    assert_eq!(requests[1].tool_rounds[0].results.len(), 2);
     let events = ledger.replay(None, 600).into_valid();
     assert_eq!(
         events

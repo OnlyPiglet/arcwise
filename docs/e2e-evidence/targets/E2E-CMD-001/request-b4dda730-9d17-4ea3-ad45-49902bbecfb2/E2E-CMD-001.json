@@ -1,0 +1,16 @@
+{
+  "scenarioId": "E2E-CMD-001",
+  "ledgerEventCount": 1,
+  "validationRecordCount": 1,
+  "events": [
+    {
+      "eventId": "event-1497d2e4-a11b-4d1e-a537-aca4084e621b",
+      "commitPosition": 1,
+      "scopeSequence": 1,
+      "runId": "run-1",
+      "turnId": "turn-1",
+      "kind": "run_started",
+      "eventHash": "73b2037bba57d3e07c11dfaba7eaad23bf45644b41e5e253272e295418ac79cc"
+    }
+  ]
+}

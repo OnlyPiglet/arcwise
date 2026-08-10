@@ -1533,7 +1533,11 @@ provider token/chunk 先通过有界 transient channel 驱动低延迟 UI；它�
 
 Phase 1 当前实现对首次 Model call、恢复 continuation 和 Tool 完成后的 Model call 使用同一套有限重试路径。每次重试复用完全相同的 `ModelRequest`、call ref、snapshot hash、输入和 request hash，只更换 attempt ID；任一 durable stream delta 已被采用后禁止自动重试。失败、成功和 Runtime 恢复中止分别写入 `model.attempt.failed`、`completed` 或 `aborted`，逻辑 Model call 与 Run 必须在活动 attempt 闭合后才能终止。
 
-`ModelDirective::ToolCalls` 保存 provider 返回的稳定调用顺序，每项包含非空且批次内唯一的 `provider_call_id`、Tool 名称和结构化参数。Runtime 为每项生成独立逻辑 call ref，并在任何 dispatch 前解析整批 Tool 和参数 schema；任一项无效时整批保持未执行。当前实现按固定顺序执行已获准调用，避免并发修改共享状态；每项拥有独立 `tool.call.started -> attempt* -> call terminal`、结果 payload 和 Observation lineage。全部成功后，下一次 `ModelRequest.tool_results` 同时携带每项逻辑 call ref、provider call ID、Tool 名称、原参数、结果和内容 hash；OpenAI-compatible adapter 据此先还原 assistant tool calls，再发送带对应 `tool_call_id` 的 Tool result message，不能靠数组位置或 Tool 名称猜测关联。多个 Observation 先汇成有真实父边的输入节点，再作为最终生成的 lineage parent。若后项执行失败或停止，Run termination 必须汇总并引用此前已完成、当前和已持久化待执行的全部相关调用及副作用状态；已持久化但尚未 dispatch 的后续调用以明确 `not_dispatched` 终态闭合，不能让已终止 Run 留下悬空 ToolCall，也不能用后项状态覆盖前项已经发生的影响。当前只激活一次 Tool-call 响应轮；下一次 Model 响应再次请求 Tool 会明确以 `PHASE1_TOOL_ROUND_LIMIT` 失败，不伪装成完成。
+`ModelDirective::ToolCalls` 保存 provider 返回的稳定调用顺序，每项包含非空且本轮唯一的 `provider_call_id`、Tool 名称和结构化参数。Runtime 为每项生成独立逻辑 call ref，并在任何 dispatch 前解析整批 Tool 和参数 schema；任一项无效时整批保持未执行。当前实现按固定顺序执行已获准调用，避免并发修改共享状态；每项拥有独立 `tool.call.started -> attempt* -> call terminal`、结果 payload 和 Observation lineage。`tool.call.started` 同时保存来源 Model call 和独立加密的参数 payload ref；Canonical Ledger 在同一事务内检查来源引用已在同一 scope、Run 和 Turn 完成，payload 已声明、用途为 Tool intent、媒体类型和内容 hash 一致。旧事件缺少新增字段时仍可重放，新提交不能继续使用旧格式。
+
+一次或多次 Tool 调用全部成功后，下一次 `ModelRequest.tool_rounds` 携带本 Run 已采用的有序完整历史；每轮单独保存来源 Model call，并逐项携带逻辑 call ref、provider call ID、Tool 名称、原参数、结果和内容 hash。OpenAI-compatible adapter 按轮依次还原 assistant tool calls 和带对应 `tool_call_id` 的 Tool result message，不能把多轮压成一个伪造的 assistant 响应，也不能靠数组位置或 Tool 名称猜测关联。当前轮的多个 Observation 先汇成有真实父边的输入节点；下一轮 Tool intent 从该节点派生，因此最终生成可沿 lineage 递归覆盖所有已采用轮次。模型再次请求 Tool 时继续同一个 Run，直到正式回答、明确失败、等待用户、预算门禁或停止生效。
+
+PendingInteraction 在任意 Tool 轮都形成 save point。Runtime 重启后从 `ModelCallCompleted -> ToolCallStarted -> ToolCallCompleted` 的已提交事件重建轮次，逐项解密并校验参数/结果 hash，再从待确认 Tool intent 的真实 lineage 父边恢复当前输入节点；缺字段、无法解密、hash 不符或轮次关联不完整会显式失败，不能重新选择上下文。若同一批次后项执行失败或停止，Run termination 必须汇总并引用此前已完成、当前和已持久化待执行的全部相关调用及副作用状态；已持久化但尚未 dispatch 的后续调用以明确 `not_dispatched` 终态闭合，不能让已终止 Run 留下悬空 ToolCall，也不能用后项状态覆盖前项或前一轮已经发生的影响。`RUN-007` 的 max turns、Tool calls 和分级预算提醒仍是后续切片，不能仅凭多轮循环已可运行就标记完成。
 
 `ModelUsage` 将 token 计数和 cost 分别表示为已知值或未知。OpenAI-compatible provider 返回 token usage 时记录准确 token，但没有价格结算信息时 cost 保持未知；在 usage 返回前中断则两者都未知，禁止写成零。有限 token/cost 预算只有在已用量与下一 attempt 预留都可证明不超限时才允许重试；任一受约束维度未知、溢出或超限都在 dispatch 前按 typed budget termination 失败关闭。
 
@@ -3846,6 +3850,7 @@ Arcwise 将端到端自动化作为纵向切片和发布的强制门禁。规范
 ### Phase 1：让单 Agent 闭环可靠
 
 - 完成流式 backpressure、timeout、取消和 provider protocol failure 矩阵，并在已有 Tool attempt events 上增加模型有限重试、deadline 与 token/cost budget 联合裁决；
+- 允许模型在同一 Run 中连续多轮请求 Tool，并在每轮边界保存可恢复的完整 Tool 对话和 lineage；
 - 增加多 ToolCall 的一对一 call/result 关联，不用单个 Step 覆盖多个结果；
 - 增加 `allow/deny/ask`、持久 PendingInteraction 和 checkpoint resume；
 - 增加最小 Artifact sealing，以及 deliverable validation/publish 状态；
@@ -3853,7 +3858,7 @@ Arcwise 将端到端自动化作为纵向切片和发布的强制门禁。规范
 - 完成 Runtime Base Agent Policy 装配和 hash；
 - 保持公共 Rust command/event interface 可由 TUI 进程内调用；helper transport 延后到 Desktop 切片，不为路线图预建空进程边界。
 
-当前已激活并通过 `E2E-RETRY-001/002`、`E2E-TOOL-001`、`E2E-HITL-001/002/003/004` 与 `E2E-ART-002` 的纵向切片包括：Model/Tool 有限重试、逐 attempt 终态和诊断、用量未知的诚实表达、token/cost/deadline fail-closed 门禁、外部副作用 `outcome_unknown` 的查询/人工补录/放弃/恢复、单次 Model 响应内多 ToolCall 的整批预检查与逐项 call/result/lineage 关联、单项/同风险批次的持久权限确认、checkpoint resume 和 TUI 逐项确认界面，以及最终文本的独立 Artifact payload、不可重复封存、显式状态链和 canonical publication gate。下一轮 Model 再次请求 Tool、完整授权范围与 Desktop 确认界面、批次逐项取消选择、参数 revision、Artifact candidate/revision family/更正/导出、真实隔离 Tool 等其余项目仍未激活，不能因 Phase 1 已进入实施就声称完成。
+当前已激活并通过 `E2E-RUN-002`、`E2E-RETRY-001/002`、`E2E-TOOL-001`、`E2E-HITL-001/002/003/004` 与 `E2E-ART-002` 的纵向切片包括：Model/Tool 有限重试、逐 attempt 终态和诊断、用量未知的诚实表达、token/cost/deadline fail-closed 门禁、外部副作用 `outcome_unknown` 的查询/人工补录/放弃/恢复、同一 Run 内连续多轮 Tool、按轮保存并回送完整 Tool 历史、任意轮次的持久确认和重启恢复、单次 Model 响应内多 ToolCall 的整批预检查与逐项 call/result/lineage 关联、checkpoint resume 和 TUI 逐项确认界面，以及最终文本的独立 Artifact payload、不可重复封存、显式状态链和 canonical publication gate。完整授权范围与 Desktop 确认界面、批次逐项取消选择、参数 revision、max turns/Tool calls、Artifact candidate/revision family/更正/导出、真实隔离 Tool 等其余项目仍未激活，不能因 Phase 1 已进入实施就声称完成。
 
 验收：带多个 ToolCall 和一次 `ask -> pause -> restart -> resume` 的 Run 可重放；重复 command 幂等；外部副作用结果未知时显式停在 `outcome_unknown`；published deliverable 的 origin coverage 完整。
 

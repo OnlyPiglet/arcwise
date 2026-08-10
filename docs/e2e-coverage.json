@@ -85,7 +85,9 @@
       "requirements": ["RUN-004", "TOOL-002", "TOOL-006", "RUN-006"],
       "executionProfile": "runtime-hermetic",
       "testTargets": [
-        {"package": "arcwise-runtime", "testTarget": "e2e_tool_run", "testFunction": "one_tool_run_tracks_tool_result_and_calls_the_model_again"}
+        {"package": "arcwise-runtime", "testTarget": "e2e_tool_run", "testFunction": "one_tool_run_tracks_tool_result_and_calls_the_model_again"},
+        {"package": "arcwise-runtime", "testTarget": "e2e_tool_run", "testFunction": "model_can_request_tools_across_multiple_rounds_with_complete_history_and_lineage"},
+        {"package": "arcwise-runtime", "testTarget": "e2e_hitl", "testFunction": "second_tool_round_approval_recovers_prior_round_history_after_restart"}
       ],
       "evidenceBundle": "docs/e2e-evidence/aggregate/E2E-RUN-002.json"
     },

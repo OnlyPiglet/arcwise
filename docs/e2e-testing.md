@@ -104,7 +104,7 @@ Harness 不得自动接受新 golden、删除失败断言、创建永远通过�
 | 场景 | 功能 ID | 行为与关键断言 |
 | --- | --- | --- |
 | `E2E-RUN-001` | `RUN-001`, `RUN-003`, `RUN-010`, `RUN-015`, `ART-013` | TUI 提交文本，fake model 无 Tool 完成；恰好一个 termination，published deliverable origin coverage 完整 |
-| `E2E-RUN-002` | `RUN-004`, `TOOL-002`, `TOOL-006`, `RUN-006` | model 提议一个合法 ToolCall；参数、result、observation、第二次 model call 和 deliverable 可追踪 |
+| `E2E-RUN-002` | `RUN-004`, `TOOL-002`, `TOOL-006`, `RUN-006` | model 连续一轮或多轮提议合法 ToolCall；每轮参数、result、observation、下一次 model call 和 deliverable 可追踪，重启后从已提交轮次恢复而不改写模型输入 |
 | `E2E-RUN-003` | `RUN-005`, `RUN-017`, `RUN-019` | 用户在 model wait 时取消；Run 为 user-requested termination，不发布伪完成结果 |
 | `E2E-RUN-004` | `RUN-005`, `RUN-017`, `RUN-020`, `TOOL-005`, `REC-006` | 用户在 Tool 执行时取消；记录 side-effect 状态，结果未知时阻止自动继续/重试，Thread 保持可用 |
 | `E2E-FAIL-001` | `TOOL-002`, `TOOL-005`, `TOOL-007` | Tool 参数 schema 无效；Tool 不执行，typed failure 可见 |

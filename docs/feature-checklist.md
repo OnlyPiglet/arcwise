@@ -147,7 +147,7 @@ ExpertTeam 是多个 Expert 的受控协作编排，拥有 Coordinator、成员�
 - [ ] `RUN-001` Turn 和 Run 创建
 - [ ] `RUN-002` Run Snapshot 激活前原子创建；输入、Context 水位、资源版本、设置、权限、预算、重试和授权冻结
 - [ ] `RUN-003` Run 状态机和状态展示
-- [ ] `RUN-004` Model/Tool 多轮 Agent Loop
+- [x] `RUN-004` Model/Tool 多轮 Agent Loop
 - [ ] `RUN-005` Run 暂停、恢复、取消和失败
 - [ ] `RUN-006` Run、Turn、Message 和 Artifact 关联
 - [ ] `RUN-007` max turns、Tool calls、token、时间和总预算

@@ -29,7 +29,7 @@ pub struct ModelRequest {
     pub snapshot_hash: Sha256Digest,
     pub inputs: Vec<ModelInput>,
     #[serde(default)]
-    pub tool_results: Vec<ModelToolResult>,
+    pub tool_rounds: Vec<ModelToolRound>,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
@@ -49,6 +49,13 @@ pub struct ModelToolResult {
     pub arguments: serde_json::Value,
     pub content: String,
     pub content_hash: Sha256Digest,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelToolRound {
+    pub model_call_ref: CallRef,
+    pub results: Vec<ModelToolResult>,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]

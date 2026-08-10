@@ -812,57 +812,67 @@ fn openai_messages(request: &ModelRequest) -> Result<Vec<OpenAiMessage>, ModelFa
             tool_call_id: None,
         })
         .collect();
-    if request.tool_results.is_empty() {
+    if request.tool_rounds.is_empty() {
         return Ok(messages);
     }
 
-    let mut provider_call_ids = BTreeSet::new();
-    let mut calls = Vec::with_capacity(request.tool_results.len());
-    for result in &request.tool_results {
-        if result.provider_call_id.is_empty()
-            || result.tool_name.is_empty()
-            || !provider_call_ids.insert(result.provider_call_id.clone())
-            || arcwise_contracts::Sha256Digest::hash_bytes(result.content.as_bytes())
-                != result.content_hash
-        {
-            return Err(ModelFailure {
+    let mut model_call_refs = BTreeSet::new();
+    for round in &request.tool_rounds {
+        if round.results.is_empty() || !model_call_refs.insert(round.model_call_ref.clone()) {
+            return Err(invalid_tool_history());
+        }
+        let mut provider_call_ids = BTreeSet::new();
+        let mut calls = Vec::with_capacity(round.results.len());
+        for result in &round.results {
+            if result.provider_call_id.is_empty()
+                || result.tool_name.is_empty()
+                || !provider_call_ids.insert(result.provider_call_id.clone())
+                || arcwise_contracts::Sha256Digest::hash_bytes(result.content.as_bytes())
+                    != result.content_hash
+            {
+                return Err(invalid_tool_history());
+            }
+            let arguments = serde_json::to_string(&result.arguments).map_err(|_| ModelFailure {
                 provider_request_id: None,
-                stable_code: "MODEL_TOOL_RESULT_INVALID".to_owned(),
-                safe_summary: "model request contains an invalid Tool result association"
+                stable_code: "MODEL_TOOL_ARGUMENTS_INVALID".to_owned(),
+                safe_summary: "model request contains Tool arguments that cannot be encoded"
                     .to_owned(),
                 retryable: false,
                 usage: ModelUsage::default(),
+            })?;
+            calls.push(OpenAiRequestToolCall {
+                id: result.provider_call_id.clone(),
+                kind: "function",
+                function: OpenAiRequestFunctionCall {
+                    name: result.tool_name.clone(),
+                    arguments,
+                },
             });
         }
-        let arguments = serde_json::to_string(&result.arguments).map_err(|_| ModelFailure {
-            provider_request_id: None,
-            stable_code: "MODEL_TOOL_ARGUMENTS_INVALID".to_owned(),
-            safe_summary: "model request contains Tool arguments that cannot be encoded".to_owned(),
-            retryable: false,
-            usage: ModelUsage::default(),
-        })?;
-        calls.push(OpenAiRequestToolCall {
-            id: result.provider_call_id.clone(),
-            kind: "function",
-            function: OpenAiRequestFunctionCall {
-                name: result.tool_name.clone(),
-                arguments,
-            },
+        messages.push(OpenAiMessage {
+            role: "assistant",
+            content: None,
+            tool_calls: Some(calls),
+            tool_call_id: None,
         });
+        messages.extend(round.results.iter().map(|result| OpenAiMessage {
+            role: "tool",
+            content: Some(result.content.clone()),
+            tool_calls: None,
+            tool_call_id: Some(result.provider_call_id.clone()),
+        }));
     }
-    messages.push(OpenAiMessage {
-        role: "assistant",
-        content: None,
-        tool_calls: Some(calls),
-        tool_call_id: None,
-    });
-    messages.extend(request.tool_results.iter().map(|result| OpenAiMessage {
-        role: "tool",
-        content: Some(result.content.clone()),
-        tool_calls: None,
-        tool_call_id: Some(result.provider_call_id.clone()),
-    }));
     Ok(messages)
+}
+
+fn invalid_tool_history() -> ModelFailure {
+    ModelFailure {
+        provider_request_id: None,
+        stable_code: "MODEL_TOOL_RESULT_INVALID".to_owned(),
+        safe_summary: "model request contains an invalid Tool result history".to_owned(),
+        retryable: false,
+        usage: ModelUsage::default(),
+    }
 }
 
 fn send_openai_request(

@@ -273,6 +273,7 @@ impl SqliteLedger {
         validate_canonical_lineage(&existing_events, &staged_events)?;
         validate_canonical_artifacts(&existing_events, &staged_events)?;
         validate_artifact_payload_descriptors(&transaction, &staged_events)?;
+        validate_tool_intent_payload_descriptors(&transaction, &existing_events, &staged_events)?;
         for event in &staged_events {
             insert_event(&transaction, &scope_key, event)?;
         }
@@ -859,6 +860,112 @@ fn validate_artifact_payload_descriptors(
     Ok(())
 }
 
+fn validate_tool_intent_payload_descriptors(
+    transaction: &rusqlite::Transaction<'_>,
+    existing_events: &[EventEnvelope],
+    staged_events: &[EventEnvelope],
+) -> Result<(), LedgerError> {
+    let mut completed_model_calls = existing_events
+        .iter()
+        .filter_map(|event| match &event.event {
+            DomainEvent::ModelCallCompleted { call_ref, .. } => Some((
+                call_ref.clone(),
+                (
+                    event.scope.clone(),
+                    event.run_id.clone(),
+                    event.turn_id.clone(),
+                ),
+            )),
+            _ => None,
+        })
+        .collect::<BTreeMap<_, _>>();
+    for envelope in staged_events {
+        if let DomainEvent::ModelCallCompleted { call_ref, .. } = &envelope.event {
+            completed_model_calls.insert(
+                call_ref.clone(),
+                (
+                    envelope.scope.clone(),
+                    envelope.run_id.clone(),
+                    envelope.turn_id.clone(),
+                ),
+            );
+            continue;
+        }
+        let DomainEvent::ToolCallStarted {
+            call_ref,
+            model_call_ref,
+            argument_payload_ref,
+            argument_hash,
+            ..
+        } = &envelope.event
+        else {
+            continue;
+        };
+        let model_call_ref = model_call_ref
+            .as_ref()
+            .ok_or_else(|| LedgerError::ToolOriginModelCallMissing(call_ref.clone()))?;
+        let Some((model_scope, model_run_id, model_turn_id)) =
+            completed_model_calls.get(model_call_ref)
+        else {
+            return Err(LedgerError::ToolOriginModelCallUnknown {
+                call_ref: call_ref.clone(),
+                model_call_ref: model_call_ref.clone(),
+            });
+        };
+        if model_scope != &envelope.scope
+            || model_run_id.as_ref() != envelope.run_id.as_ref()
+            || model_turn_id.as_ref() != envelope.turn_id.as_ref()
+            || envelope.run_id.is_none()
+            || envelope.turn_id.is_none()
+        {
+            return Err(LedgerError::ToolOriginModelCallContextMismatch {
+                call_ref: call_ref.clone(),
+                model_call_ref: model_call_ref.clone(),
+            });
+        }
+        let payload_ref = argument_payload_ref
+            .as_ref()
+            .ok_or_else(|| LedgerError::ToolIntentPayloadMissing(call_ref.clone()))?;
+        if !envelope.payload_refs.contains(payload_ref) {
+            return Err(LedgerError::ToolIntentPayloadReferenceMissing {
+                call_ref: call_ref.clone(),
+                payload_ref: payload_ref.clone(),
+            });
+        }
+        let descriptor_json: Option<String> = transaction
+            .query_row(
+                "SELECT descriptor_json FROM payloads WHERE payload_ref = ?1",
+                [payload_ref.as_str()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(LedgerError::sqlite)?;
+        let descriptor_json =
+            descriptor_json.ok_or_else(|| LedgerError::ToolIntentPayloadUnknown {
+                call_ref: call_ref.clone(),
+                payload_ref: payload_ref.clone(),
+            })?;
+        let descriptor: PayloadDescriptor =
+            serde_json::from_str(&descriptor_json).map_err(LedgerError::serialization)?;
+        if descriptor.purpose != PayloadPurpose::ToolIntent {
+            return Err(LedgerError::ToolIntentPayloadPurposeMismatch {
+                call_ref: call_ref.clone(),
+                payload_ref: payload_ref.clone(),
+            });
+        }
+        if descriptor.payload_ref != *payload_ref
+            || descriptor.media_type != "application/json"
+            || descriptor.content_hash != *argument_hash
+        {
+            return Err(LedgerError::ToolIntentPayloadDescriptorMismatch {
+                call_ref: call_ref.clone(),
+                payload_ref: payload_ref.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
 fn load_transaction_events(
     transaction: &rusqlite::Transaction<'_>,
 ) -> Result<Vec<EventEnvelope>, LedgerError> {
@@ -1121,6 +1228,42 @@ pub enum LedgerError {
     UnsupportedSchemaVersion(i64),
     #[error("payload {0} conflicts with an existing immutable descriptor")]
     PayloadConflict(PayloadRef),
+    #[error("Tool call {0} does not identify its originating Model call")]
+    ToolOriginModelCallMissing(arcwise_contracts::CallRef),
+    #[error("Tool call {call_ref} references incomplete or unknown Model call {model_call_ref}")]
+    ToolOriginModelCallUnknown {
+        call_ref: arcwise_contracts::CallRef,
+        model_call_ref: arcwise_contracts::CallRef,
+    },
+    #[error(
+        "Tool call {call_ref} references Model call {model_call_ref} from another execution context"
+    )]
+    ToolOriginModelCallContextMismatch {
+        call_ref: arcwise_contracts::CallRef,
+        model_call_ref: arcwise_contracts::CallRef,
+    },
+    #[error("Tool call {0} does not reference its protected argument payload")]
+    ToolIntentPayloadMissing(arcwise_contracts::CallRef),
+    #[error("Tool call {call_ref} payload {payload_ref} is not declared by its event")]
+    ToolIntentPayloadReferenceMissing {
+        call_ref: arcwise_contracts::CallRef,
+        payload_ref: PayloadRef,
+    },
+    #[error("Tool call {call_ref} references unknown payload {payload_ref}")]
+    ToolIntentPayloadUnknown {
+        call_ref: arcwise_contracts::CallRef,
+        payload_ref: PayloadRef,
+    },
+    #[error("Tool call {call_ref} payload {payload_ref} is not a Tool intent")]
+    ToolIntentPayloadPurposeMismatch {
+        call_ref: arcwise_contracts::CallRef,
+        payload_ref: PayloadRef,
+    },
+    #[error("Tool call {call_ref} payload {payload_ref} does not match its descriptor")]
+    ToolIntentPayloadDescriptorMismatch {
+        call_ref: arcwise_contracts::CallRef,
+        payload_ref: PayloadRef,
+    },
     #[error("projection rebuild or validation failed: {0}")]
     Projection(String),
     #[error("projection version mismatch: expected {expected}, got {actual}")]

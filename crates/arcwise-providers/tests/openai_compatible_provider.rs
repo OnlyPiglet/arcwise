@@ -7,7 +7,7 @@ use std::{
 
 use arcwise_contracts::{
     CallRef, ModelDirective, ModelInput, ModelInputRole, ModelRequest, ModelStreamEvent,
-    ModelToolCall, ModelToolResult, RunId, Sha256Digest, TurnId,
+    ModelToolCall, ModelToolResult, ModelToolRound, RunId, Sha256Digest, TurnId,
 };
 use arcwise_providers::{
     CancellationToken, ModelProvider, OpenAiCompatibleConfig, OpenAiCompatibleProvider,
@@ -221,9 +221,18 @@ fn openai_compatible_provider_sends_assistant_calls_and_correlated_tool_results(
     })
     .into_valid();
     let mut model_request = request();
-    model_request.tool_results = vec![
-        tool_result("tool-call-a", "alpha", r#"{"result":"a"}"#),
-        tool_result("tool-call-b", "beta", r#"{"result":"b"}"#),
+    model_request.tool_rounds = vec![
+        ModelToolRound {
+            model_call_ref: CallRef::generate(),
+            results: vec![
+                tool_result("tool-call-a", "alpha", r#"{"result":"a"}"#),
+                tool_result("tool-call-b", "beta", r#"{"result":"b"}"#),
+            ],
+        },
+        ModelToolRound {
+            model_call_ref: CallRef::generate(),
+            results: vec![tool_result("tool-call-c", "gamma", r#"{"result":"c"}"#)],
+        },
     ];
 
     let response = provider
@@ -242,13 +251,18 @@ fn openai_compatible_provider_sends_assistant_calls_and_correlated_tool_results(
         .map_or("", |(_, body)| body);
     let json: serde_json::Value = serde_json::from_str(body).into_valid();
     let messages = json["messages"].as_array().into_present();
-    assert_eq!(messages.len(), 4);
+    assert_eq!(messages.len(), 6);
     assert_eq!(messages[1]["role"], "assistant");
     assert_eq!(messages[1]["tool_calls"][0]["id"], "tool-call-a");
     assert_eq!(messages[1]["tool_calls"][1]["id"], "tool-call-b");
     assert_eq!(messages[2]["role"], "tool");
     assert_eq!(messages[2]["tool_call_id"], "tool-call-a");
     assert_eq!(messages[3]["tool_call_id"], "tool-call-b");
+    assert_eq!(messages[4]["role"], "assistant");
+    assert_eq!(messages[4]["tool_calls"].as_array().into_present().len(), 1);
+    assert_eq!(messages[4]["tool_calls"][0]["id"], "tool-call-c");
+    assert_eq!(messages[5]["role"], "tool");
+    assert_eq!(messages[5]["tool_call_id"], "tool-call-c");
     server.join().into_valid();
 }
 
@@ -471,7 +485,7 @@ fn request() -> ModelRequest {
             content: "question".to_owned(),
             content_hash: Sha256Digest::hash_bytes(b"question"),
         }],
-        tool_results: Vec::new(),
+        tool_rounds: Vec::new(),
     }
 }
 
