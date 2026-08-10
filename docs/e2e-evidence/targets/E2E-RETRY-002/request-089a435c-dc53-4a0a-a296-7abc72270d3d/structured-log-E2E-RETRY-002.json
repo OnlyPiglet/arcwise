@@ -1,0 +1,102 @@
+{
+  "scenarioId": "E2E-RETRY-002",
+  "structuredLogRecordCount": 4,
+  "log": {
+    "schemaVersion": 1,
+    "records": [
+      {
+        "diagnosticId": "diagnostic-2b8ba83a-786c-49e0-a2ae-11d406cdde72",
+        "traceId": "trace-9070e405-4eac-4769-8109-3db410b7728e",
+        "parentDiagnosticId": null,
+        "operationKind": "model_attempt",
+        "stage": "external_call",
+        "status": "succeeded",
+        "scenarioId": null,
+        "threadId": "thread-797f3dcf-419e-4278-a013-ae0f08d634d5",
+        "runId": "run-08d1ae84-96f3-4a3d-90be-2335951bb8ac",
+        "turnId": "turn-6734ca52-c1a5-434c-8d65-fce8e97a6700",
+        "callRef": "call-32616f4c-94bb-46d5-a297-e8dc61e11a15",
+        "causationCommandId": "command-cb1f2b3a-a354-4a3c-8690-370e620abe2c",
+        "ledgerEventRefs": [
+          "event-c2d3895e-d60c-4871-a884-4848239298b8"
+        ],
+        "startedAt": 1,
+        "endedAt": 9,
+        "attempt": 1,
+        "errorCode": null,
+        "failureClass": null,
+        "externalEffectState": null
+      },
+      {
+        "diagnosticId": "diagnostic-78609de8-ec2f-413e-99f0-e46c370bef41",
+        "traceId": "trace-9070e405-4eac-4769-8109-3db410b7728e",
+        "parentDiagnosticId": "diagnostic-2b8ba83a-786c-49e0-a2ae-11d406cdde72",
+        "operationKind": "tool_validation",
+        "stage": "preflight",
+        "status": "succeeded",
+        "scenarioId": null,
+        "threadId": "thread-797f3dcf-419e-4278-a013-ae0f08d634d5",
+        "runId": "run-08d1ae84-96f3-4a3d-90be-2335951bb8ac",
+        "turnId": "turn-6734ca52-c1a5-434c-8d65-fce8e97a6700",
+        "callRef": "call-dd9308da-0a32-4d08-a259-947e773c1025",
+        "causationCommandId": "command-cb1f2b3a-a354-4a3c-8690-370e620abe2c",
+        "ledgerEventRefs": [
+          "event-a1686ac3-15ce-45c7-94d4-ca95883b9681"
+        ],
+        "startedAt": 10,
+        "endedAt": 17,
+        "attempt": 1,
+        "errorCode": null,
+        "failureClass": null,
+        "externalEffectState": null
+      },
+      {
+        "diagnosticId": "diagnostic-1af3ee9d-b0af-45c6-aed0-fe05831ba032",
+        "traceId": "trace-9070e405-4eac-4769-8109-3db410b7728e",
+        "parentDiagnosticId": "diagnostic-2b8ba83a-786c-49e0-a2ae-11d406cdde72",
+        "operationKind": "tool_execution",
+        "stage": "external_call",
+        "status": "failed",
+        "scenarioId": null,
+        "threadId": "thread-797f3dcf-419e-4278-a013-ae0f08d634d5",
+        "runId": "run-08d1ae84-96f3-4a3d-90be-2335951bb8ac",
+        "turnId": "turn-6734ca52-c1a5-434c-8d65-fce8e97a6700",
+        "callRef": "call-dd9308da-0a32-4d08-a259-947e773c1025",
+        "causationCommandId": "command-cb1f2b3a-a354-4a3c-8690-370e620abe2c",
+        "ledgerEventRefs": [
+          "event-70aad1db-e08f-457a-a6af-4bb9f56166d1"
+        ],
+        "startedAt": 19,
+        "endedAt": 23,
+        "attempt": 1,
+        "errorCode": "tool_execution_failed",
+        "failureClass": "tool",
+        "externalEffectState": "outcome_unknown"
+      },
+      {
+        "diagnosticId": "diagnostic-4d58bd59-6d04-46c7-89f9-f822165a4b0b",
+        "traceId": "trace-7b9a9488-e3e7-484d-846f-1ac2184e95b7",
+        "parentDiagnosticId": null,
+        "operationKind": "external_outcome_query",
+        "stage": "external_call",
+        "status": "abandoned",
+        "scenarioId": null,
+        "threadId": "thread-797f3dcf-419e-4278-a013-ae0f08d634d5",
+        "runId": "run-08d1ae84-96f3-4a3d-90be-2335951bb8ac",
+        "turnId": "turn-6734ca52-c1a5-434c-8d65-fce8e97a6700",
+        "callRef": "call-2a0e77ac-1110-4cbc-85b1-948238b761ea",
+        "causationCommandId": "command-deb827f2-c04a-4826-b17f-57878005447f",
+        "ledgerEventRefs": [
+          "event-744da694-9c71-4e70-a4bd-2f053494cf30"
+        ],
+        "startedAt": 25,
+        "endedAt": 25,
+        "attempt": 1,
+        "errorCode": "runtime_restart_interrupted",
+        "failureClass": "runtime",
+        "externalEffectState": "outcome_unknown"
+      }
+    ],
+    "stateHash": "aeabde7382129580c465e8318a5d3d8d49bb2b0d22b63e281984a00051601256"
+  }
+}

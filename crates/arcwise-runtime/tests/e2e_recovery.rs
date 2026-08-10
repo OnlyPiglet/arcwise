@@ -1437,6 +1437,7 @@ impl ToolExecutor for QueryableRecoveryTool {
             }),
             effect_class: ToolEffectClass::IdempotentExternalMutation,
             outcome_query_support: ToolOutcomeQuerySupport::OperationStatus,
+            permission_requirements: Vec::new(),
         }
     }
 
@@ -1509,6 +1510,7 @@ impl ToolExecutor for ImmediateUnknownQueryableTool {
             }),
             effect_class: ToolEffectClass::IdempotentExternalMutation,
             outcome_query_support: ToolOutcomeQuerySupport::OperationStatus,
+            permission_requirements: Vec::new(),
         }
     }
 
@@ -1565,6 +1567,7 @@ impl ToolExecutor for BlockingStatusQueryTool {
             }),
             effect_class: ToolEffectClass::IdempotentExternalMutation,
             outcome_query_support: ToolOutcomeQuerySupport::OperationStatus,
+            permission_requirements: Vec::new(),
         }
     }
 
@@ -1678,6 +1681,7 @@ impl ToolExecutor for RecoveryBlockingTool {
             }),
             effect_class: ToolEffectClass::IdempotentExternalMutation,
             outcome_query_support: ToolOutcomeQuerySupport::Unsupported,
+            permission_requirements: Vec::new(),
         }
     }
 

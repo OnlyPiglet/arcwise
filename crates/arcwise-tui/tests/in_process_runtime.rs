@@ -7,8 +7,9 @@ use std::{
 };
 
 use arcwise_contracts::{
-    ModelDirective, ModelFailure, ModelRequest, ModelResponse, ModelUsage, SessionId, ThreadId,
-    ToolEffectClass, ToolOutput,
+    ModelDirective, ModelFailure, ModelRequest, ModelResponse, ModelUsage, PermissionAccess,
+    PermissionRisk, PermissionScopeKind, PermissionTargetSource, SessionId, ThreadId,
+    ToolEffectClass, ToolOutput, ToolPermissionRequirement,
 };
 use arcwise_providers::{CancellationToken, ModelProvider};
 use arcwise_runtime::{
@@ -120,19 +121,30 @@ fn in_process_client_restores_and_allows_committed_tool_permission() {
             usage: ModelUsage::default(),
         }),
     ]));
-    let tool = Arc::new(ScriptedTool::new(
-        "write_note",
-        json!({
-            "type": "object",
-            "properties": {"text": {"type": "string"}},
-            "required": ["text"],
-            "additionalProperties": false
-        }),
-        ToolEffectClass::LocalMutation,
-        vec![Ok(ToolOutput {
-            content: json!({"saved": true}),
-        })],
-    ));
+    let tool = Arc::new(
+        ScriptedTool::new(
+            "write_note",
+            json!({
+                "type": "object",
+                "properties": {"text": {"type": "string"}},
+                "required": ["text"],
+                "additionalProperties": false
+            }),
+            ToolEffectClass::LocalMutation,
+            vec![Ok(ToolOutput {
+                content: json!({"saved": true}),
+            })],
+        )
+        .with_permission_requirements(vec![ToolPermissionRequirement {
+            kind: PermissionScopeKind::ThreadContext,
+            access: PermissionAccess::Write,
+            target: PermissionTargetSource::Literal {
+                value: "notes.current".to_owned(),
+            },
+            purpose: "save_note".to_owned(),
+            risk: PermissionRisk::Standard,
+        }]),
+    );
     let mut registry = ToolRegistry::new();
     registry.register(tool.clone()).into_valid();
     let diagnostics = Arc::new(arcwise_runtime::DiagnosticStore::open_in_memory().into_valid());
@@ -162,6 +174,7 @@ fn in_process_client_restores_and_allows_committed_tool_permission() {
         ToolEffectClass::LocalMutation
     );
     assert_eq!(request.items[0].argument_hash.as_str().len(), 64);
+    assert_eq!(request.items[0].targets.len(), 2);
     assert_eq!(tool.request_count(), 0);
     assert_eq!(provider.request_count(), 1);
 
@@ -172,6 +185,9 @@ fn in_process_client_restores_and_allows_committed_tool_permission() {
     assert!(waiting_screen.contains("waiting for approval"));
     assert!(waiting_screen.contains("write_note"));
     assert!(waiting_screen.contains("local mutation"));
+    assert!(waiting_screen.contains("Thread context /"));
+    assert!(waiting_screen.contains("notes.current"));
+    assert!(waiting_screen.contains("save_note / standard"));
     assert!(waiting_screen.contains("[A] Allow"));
 
     app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));

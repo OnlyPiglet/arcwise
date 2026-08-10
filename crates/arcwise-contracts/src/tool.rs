@@ -2,7 +2,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    CallRef, ExternalEffectState, ExternalOperationRef, RunId, Sha256Digest, ToolAttemptId, TurnId,
+    CallRef, ExternalEffectState, ExternalOperationRef, RunId, Sha256Digest, ToolAttemptId,
+    ToolPermissionRequirement, TurnId,
 };
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
@@ -30,6 +31,8 @@ pub struct ToolDescriptor {
     pub effect_class: ToolEffectClass,
     #[serde(default)]
     pub outcome_query_support: ToolOutcomeQuerySupport,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub permission_requirements: Vec<ToolPermissionRequirement>,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]

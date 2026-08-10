@@ -607,6 +607,7 @@ impl ToolExecutor for CancellableTool {
             argument_schema: integer_value_schema(),
             effect_class: self.effect_class,
             outcome_query_support: ToolOutcomeQuerySupport::Unsupported,
+            permission_requirements: Vec::new(),
         }
     }
 

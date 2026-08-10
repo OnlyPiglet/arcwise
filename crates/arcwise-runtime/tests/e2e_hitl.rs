@@ -3,9 +3,11 @@ use std::sync::Arc;
 use arcwise_contracts::{
     ActorRef, ClientInstanceId, CommandEnvelope, CommandId, DiagnosticQuery, DiagnosticStatus,
     DomainEvent, EventScope, IdempotencyKey, InteractionResponse, InteractionState, ModelDirective,
-    ModelResponse, ModelToolCall, ModelUsage, PermissionDecision, RequestId,
+    ModelResponse, ModelToolCall, ModelUsage, PermissionAccess, PermissionDecision, PermissionRisk,
+    PermissionScopeKind, PermissionTarget, PermissionTargetSource, RequestId,
     RespondInteractionCommand, RunStatus, RunTerminationKind, SessionId, Sha256Digest,
     StopRunCommand, SubmitTextCommand, ThreadId, ToolEffectClass, ToolOutput,
+    ToolPermissionRequirement,
 };
 use arcwise_providers::ScriptedProvider;
 use arcwise_runtime::{
@@ -153,6 +155,115 @@ fn mutating_tool_waits_durably_and_resumes_the_same_run_once_after_restart() {
     evidence_support::write_runtime_domain_evidence(
         &["E2E-HITL-001"],
         &events,
+        diagnostics.as_ref(),
+        &[run_id],
+    )
+    .into_valid();
+}
+
+#[test]
+fn resource_permission_targets_are_persisted_and_survive_restart() {
+    let directory = tempfile::tempdir().into_valid();
+    let ledger = Arc::new(SqliteLedger::open_in_memory().into_valid());
+    let payloads = Arc::new(
+        ProtectedPayloadStore::new(
+            directory.path(),
+            ledger.clone(),
+            Arc::new(InMemoryKeyStore::new()),
+        )
+        .into_valid(),
+    );
+    let provider = Arc::new(ScriptedProvider::new(vec![
+        Ok(ModelResponse {
+            provider_request_id: "resource-permission-intent".to_owned(),
+            directive: ModelDirective::ToolCall {
+                tool_name: "scoped.inspect".to_owned(),
+                arguments: json!({
+                    "paths": ["src/lib.rs", "Cargo.toml"],
+                    "endpoint": "https://example.test/api"
+                }),
+            },
+            usage: ModelUsage::known(2, 1, 0),
+        }),
+        Ok(ModelResponse {
+            provider_request_id: "resource-permission-final".to_owned(),
+            directive: ModelDirective::FinalText {
+                content: "inspected".to_owned(),
+            },
+            usage: ModelUsage::known(2, 1, 0),
+        }),
+    ]));
+    let tool = Arc::new(
+        ScriptedTool::new(
+            "scoped.inspect",
+            scoped_argument_schema(),
+            ToolEffectClass::ReadOnly,
+            vec![Ok(ToolOutput {
+                content: json!({"inspected": true}),
+            })],
+        )
+        .with_permission_requirements(scoped_permission_requirements()),
+    );
+    let mut registry = ToolRegistry::new();
+    registry.register(tool.clone()).into_valid();
+    let tools = Arc::new(registry);
+    let diagnostics = Arc::new(arcwise_runtime::DiagnosticStore::open_in_memory().into_valid());
+    let submit = submit_command("inspect exact resources");
+    let first_engine = Engine::new(
+        ledger.clone(),
+        payloads.clone(),
+        provider.clone(),
+        b"policy".to_vec(),
+        diagnostics.clone(),
+    )
+    .with_tools(tools.clone());
+
+    let (run_id, interaction_id) = match first_engine.submit_text(&submit).into_error() {
+        EngineError::InteractionPending {
+            run_id,
+            interaction_id,
+        } => (run_id, interaction_id),
+        other => abort_with(&format!("expected resource approval, got {other}")),
+    };
+    let pending = first_engine.pending_interactions().into_valid().remove(0);
+    assert_eq!(pending.interaction.permission_scopes.len(), 1);
+    assert_eq!(
+        pending.interaction.permission_scopes[0].targets,
+        scoped_permission_targets()
+    );
+    let events_before_restart = ledger.replay(None, 500).into_valid();
+    let recorded_targets = events_before_restart
+        .iter()
+        .find_map(|event| match &event.event {
+            DomainEvent::InteractionRequested { interaction, .. }
+                if interaction.interaction_id == interaction_id =>
+            {
+                interaction
+                    .permission_scopes
+                    .first()
+                    .map(|scope| scope.targets.clone())
+            }
+            _ => None,
+        });
+    assert_eq!(recorded_targets, Some(scoped_permission_targets()));
+    assert_eq!(tool.request_count(), 0);
+
+    let reopened = Engine::new(
+        ledger.clone(),
+        payloads,
+        provider,
+        b"policy".to_vec(),
+        diagnostics.clone(),
+    )
+    .with_tools(tools);
+    assert!(reopened.recover_incomplete_runs().into_valid().is_empty());
+    let response = respond_command(&submit, interaction_id, pending.interaction.request_hash);
+    let outcome = reopened.respond_interaction(&response).into_valid();
+    assert_eq!(outcome.published_text.as_deref(), Some("inspected"));
+    assert_eq!(tool.request_count(), 1);
+    evidence_support::write_runtime_domain_evidence(
+        &["E2E-HITL-001"],
+        &ledger.replay(None, 600).into_valid(),
         diagnostics.as_ref(),
         &[run_id],
     )
@@ -1022,6 +1133,107 @@ fn approval_rejects_a_changed_tool_permission_scope_before_dispatch() {
     .into_valid();
 }
 
+#[test]
+fn approval_rejects_changed_resource_targets_after_restart() {
+    let directory = tempfile::tempdir().into_valid();
+    let ledger = Arc::new(SqliteLedger::open_in_memory().into_valid());
+    let payloads = Arc::new(
+        ProtectedPayloadStore::new(
+            directory.path(),
+            ledger.clone(),
+            Arc::new(InMemoryKeyStore::new()),
+        )
+        .into_valid(),
+    );
+    let provider = Arc::new(ScriptedProvider::new(vec![Ok(ModelResponse {
+        provider_request_id: "changed-resource-permission-intent".to_owned(),
+        directive: ModelDirective::ToolCall {
+            tool_name: "scoped.inspect".to_owned(),
+            arguments: json!({
+                "paths": ["src/lib.rs", "Cargo.toml"],
+                "endpoint": "https://example.test/api"
+            }),
+        },
+        usage: ModelUsage::known(2, 1, 0),
+    })]));
+    let original_tool = Arc::new(
+        ScriptedTool::new(
+            "scoped.inspect",
+            scoped_argument_schema(),
+            ToolEffectClass::ReadOnly,
+            vec![Ok(ToolOutput {
+                content: json!({"inspected": true}),
+            })],
+        )
+        .with_permission_requirements(scoped_permission_requirements()),
+    );
+    let mut registry = ToolRegistry::new();
+    registry.register(original_tool.clone()).into_valid();
+    let diagnostics = Arc::new(arcwise_runtime::DiagnosticStore::open_in_memory().into_valid());
+    let submit = submit_command("inspect only the approved resources");
+    let first_engine = Engine::new(
+        ledger.clone(),
+        payloads.clone(),
+        provider,
+        b"policy".to_vec(),
+        diagnostics.clone(),
+    )
+    .with_tools(Arc::new(registry));
+    let interaction_id = match first_engine.submit_text(&submit).into_error() {
+        EngineError::InteractionPending { interaction_id, .. } => interaction_id,
+        other => abort_with(&format!("expected resource approval, got {other}")),
+    };
+    let pending = first_engine.pending_interactions().into_valid().remove(0);
+
+    let mut changed_requirements = scoped_permission_requirements();
+    changed_requirements[0].access = PermissionAccess::Write;
+    let changed_tool = Arc::new(
+        ScriptedTool::new(
+            "scoped.inspect",
+            scoped_argument_schema(),
+            ToolEffectClass::ReadOnly,
+            vec![Ok(ToolOutput {
+                content: json!({"inspected": true}),
+            })],
+        )
+        .with_permission_requirements(changed_requirements),
+    );
+    let mut changed_registry = ToolRegistry::new();
+    changed_registry.register(changed_tool.clone()).into_valid();
+    let reopened = Engine::new(
+        ledger.clone(),
+        payloads,
+        Arc::new(ScriptedProvider::new(Vec::new())),
+        b"policy".to_vec(),
+        diagnostics.clone(),
+    )
+    .with_tools(Arc::new(changed_registry));
+    let response = respond_command(&submit, interaction_id, pending.interaction.request_hash);
+
+    let outcome = reopened.respond_interaction(&response).into_valid();
+
+    assert_eq!(outcome.termination.kind, RunTerminationKind::ToolFailure);
+    assert_eq!(
+        outcome.error.as_ref().map(|error| &error.code),
+        Some(&arcwise_contracts::ErrorCode::PermissionScopeChanged)
+    );
+    assert_eq!(original_tool.request_count(), 0);
+    assert_eq!(changed_tool.request_count(), 0);
+    let events = ledger.replay(None, 600).into_valid();
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event.event, DomainEvent::ToolAttemptStarted { .. }))
+    );
+    evidence_support::write_runtime_domain_evidence(
+        &["E2E-HITL-002"],
+        &events,
+        diagnostics.as_ref(),
+        &[outcome.run_id],
+    )
+    .into_valid();
+}
+
 #[derive(Debug)]
 struct FailingToolPermissionPolicy;
 
@@ -1123,6 +1335,106 @@ fn text_argument_schema() -> serde_json::Value {
         "required": ["text"],
         "additionalProperties": false
     })
+}
+
+fn scoped_argument_schema() -> serde_json::Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "paths": {"type": "array", "items": {"type": "string"}},
+            "endpoint": {"type": "string"}
+        },
+        "required": ["paths", "endpoint"],
+        "additionalProperties": false
+    })
+}
+
+fn scoped_permission_requirements() -> Vec<ToolPermissionRequirement> {
+    vec![
+        ToolPermissionRequirement {
+            kind: PermissionScopeKind::File,
+            access: PermissionAccess::Read,
+            target: PermissionTargetSource::Argument {
+                json_pointer: "/paths".to_owned(),
+            },
+            purpose: "inspect_inputs".to_owned(),
+            risk: PermissionRisk::Standard,
+        },
+        ToolPermissionRequirement {
+            kind: PermissionScopeKind::Network,
+            access: PermissionAccess::Connect,
+            target: PermissionTargetSource::Argument {
+                json_pointer: "/endpoint".to_owned(),
+            },
+            purpose: "fetch_metadata".to_owned(),
+            risk: PermissionRisk::Standard,
+        },
+        ToolPermissionRequirement {
+            kind: PermissionScopeKind::ThreadContext,
+            access: PermissionAccess::Read,
+            target: PermissionTargetSource::Literal {
+                value: "project.preferences".to_owned(),
+            },
+            purpose: "read_preferences".to_owned(),
+            risk: PermissionRisk::Standard,
+        },
+        ToolPermissionRequirement {
+            kind: PermissionScopeKind::Sandbox,
+            access: PermissionAccess::Execute,
+            target: PermissionTargetSource::Literal {
+                value: "strong".to_owned(),
+            },
+            purpose: "inspect_in_isolation".to_owned(),
+            risk: PermissionRisk::Standard,
+        },
+    ]
+}
+
+fn scoped_permission_targets() -> Vec<PermissionTarget> {
+    vec![
+        PermissionTarget {
+            kind: PermissionScopeKind::Tool,
+            access: PermissionAccess::Invoke,
+            value: "scoped.inspect".to_owned(),
+            purpose: "invoke_tool".to_owned(),
+            risk: PermissionRisk::Standard,
+        },
+        PermissionTarget {
+            kind: PermissionScopeKind::File,
+            access: PermissionAccess::Read,
+            value: "src/lib.rs".to_owned(),
+            purpose: "inspect_inputs".to_owned(),
+            risk: PermissionRisk::Standard,
+        },
+        PermissionTarget {
+            kind: PermissionScopeKind::File,
+            access: PermissionAccess::Read,
+            value: "Cargo.toml".to_owned(),
+            purpose: "inspect_inputs".to_owned(),
+            risk: PermissionRisk::Standard,
+        },
+        PermissionTarget {
+            kind: PermissionScopeKind::Network,
+            access: PermissionAccess::Connect,
+            value: "https://example.test/api".to_owned(),
+            purpose: "fetch_metadata".to_owned(),
+            risk: PermissionRisk::Standard,
+        },
+        PermissionTarget {
+            kind: PermissionScopeKind::ThreadContext,
+            access: PermissionAccess::Read,
+            value: "project.preferences".to_owned(),
+            purpose: "read_preferences".to_owned(),
+            risk: PermissionRisk::Standard,
+        },
+        PermissionTarget {
+            kind: PermissionScopeKind::Sandbox,
+            access: PermissionAccess::Execute,
+            value: "strong".to_owned(),
+            purpose: "inspect_in_isolation".to_owned(),
+            risk: PermissionRisk::Standard,
+        },
+    ]
 }
 
 fn respond_command(

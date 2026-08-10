@@ -522,13 +522,17 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                         view.interaction.interaction_id.clone(),
                     )
                 })?;
-            match self.tools.resolve(&call.tool_name, &call.arguments) {
-                Ok(descriptor)
+            match self
+                .tools
+                .resolve_permission_scope(&call.tool_name, &call.arguments)
+            {
+                Ok((descriptor, resolved_scope))
                     if persisted.provider_call_id == call.provider_call_id
                         && persisted.tool_name == descriptor.name
                         && persisted.argument_hash == permission_scope.argument_hash
                         && persisted.effect_class == descriptor.effect_class
-                        && persisted.outcome_query_support == descriptor.outcome_query_support => {}
+                        && persisted.outcome_query_support == descriptor.outcome_query_support
+                        && &resolved_scope == permission_scope => {}
                 Ok(_) => {
                     interaction_validation_failure.get_or_insert((
                         call.call_ref.clone(),
@@ -553,6 +557,14 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                         ErrorCode::ToolArgumentInvalid,
                         "TOOL_ARGUMENT_INVALID",
                         "tool arguments do not match the registered schema",
+                    ));
+                }
+                Err(ToolDispatchError::PermissionTargetInvalid) => {
+                    interaction_validation_failure.get_or_insert((
+                        call.call_ref.clone(),
+                        ErrorCode::PermissionScopeChanged,
+                        "TOOL_PERMISSION_SCOPE_CHANGED",
+                        "tool permission scope changed after approval was requested",
                     ));
                 }
                 Err(ToolDispatchError::Execution(_)) => {
@@ -3532,7 +3544,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         let mut batch_preapproved = false;
         let invalid_index = planned.iter().position(|call| {
             self.tools
-                .resolve(&call.tool_name, &call.arguments)
+                .resolve_permission_scope(&call.tool_name, &call.arguments)
                 .is_err()
         });
         if let Some(invalid_index) = invalid_index {
@@ -3545,18 +3557,16 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             let mut decisions = Vec::with_capacity(planned.len());
             let mut non_allow_index = None;
             for (index, call) in planned.iter().enumerate() {
-                let descriptor = self
+                let (descriptor, permission_scope) = self
                     .tools
-                    .resolve(&call.tool_name, &call.arguments)
+                    .resolve_permission_scope(&call.tool_name, &call.arguments)
                     .map_err(|_| EngineError::ControlStateCorrupt)?;
-                let argument_bytes =
-                    serde_json::to_vec(&call.arguments).map_err(EngineError::serialization)?;
                 let decision = self.permission_policy.decide(&ToolPermissionRequest {
                     run_id: run_id.clone(),
                     turn_id: turn_id.clone(),
                     call_ref: call.call_ref.clone(),
                     descriptor: descriptor.clone(),
-                    argument_hash: Sha256Digest::hash_bytes(&argument_bytes),
+                    permission_scope,
                 });
                 match decision {
                     Ok(decision) => {
@@ -3708,9 +3718,9 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         let mut validation_diagnostics = Vec::with_capacity(planned.len());
 
         for call in planned {
-            let descriptor = self
+            let (descriptor, permission_scope) = self
                 .tools
-                .resolve(&call.tool_name, &call.arguments)
+                .resolve_permission_scope(&call.tool_name, &call.arguments)
                 .map_err(|_| EngineError::ControlStateCorrupt)?;
             let argument_bytes =
                 serde_json::to_vec(&call.arguments).map_err(EngineError::serialization)?;
@@ -3822,11 +3832,10 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                     payload: None,
                 })?,
             ));
-            permission_scopes.push(ToolPermissionScope {
-                tool_name: descriptor.name,
-                effect_class: descriptor.effect_class,
-                argument_hash,
-            });
+            if permission_scope.argument_hash != argument_hash {
+                return Err(EngineError::ControlStateCorrupt);
+            }
+            permission_scopes.push(permission_scope);
             tool_call_refs.push(call.call_ref.clone());
             persisted_calls.push(PersistedToolCallPayload {
                 call_ref: call.call_ref,
@@ -4004,36 +4013,76 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             attempt: 1,
             payload: None,
         })?;
-        let descriptor = match self.tools.resolve(&tool_name, &arguments) {
-            Ok(descriptor) => descriptor,
-            Err(error) => {
-                let (code, stable_code, summary) = match error {
-                    ToolDispatchError::UnknownTool(_) => (
-                        ErrorCode::ToolNotFound,
-                        "TOOL_NOT_FOUND",
-                        "requested tool is not registered",
-                    ),
-                    ToolDispatchError::ArgumentsInvalid
-                    | ToolDispatchError::ArgumentHashMismatch => (
-                        ErrorCode::ToolArgumentInvalid,
-                        "TOOL_ARGUMENT_INVALID",
-                        "tool arguments do not match the registered schema",
-                    ),
-                    ToolDispatchError::Execution(_) => (
-                        ErrorCode::InternalInvariantViolation,
-                        "TOOL_DISPATCH_INVALID_STATE",
-                        "tool execution was reached before dispatch",
-                    ),
-                };
-                if let Some(resume) = &interaction_resume {
-                    self.commit_interaction_validation_failure(
-                        &resume.command,
-                        &resume.interaction,
+        let (descriptor, permission_scope) =
+            match self.tools.resolve_permission_scope(&tool_name, &arguments) {
+                Ok(resolved) => resolved,
+                Err(error) => {
+                    let (code, stable_code, summary) = match error {
+                        ToolDispatchError::UnknownTool(_) => (
+                            ErrorCode::ToolNotFound,
+                            "TOOL_NOT_FOUND",
+                            "requested tool is not registered",
+                        ),
+                        ToolDispatchError::ArgumentsInvalid
+                        | ToolDispatchError::ArgumentHashMismatch => (
+                            ErrorCode::ToolArgumentInvalid,
+                            "TOOL_ARGUMENT_INVALID",
+                            "tool arguments do not match the registered schema",
+                        ),
+                        ToolDispatchError::PermissionTargetInvalid => (
+                            ErrorCode::ToolArgumentInvalid,
+                            "TOOL_PERMISSION_TARGET_INVALID",
+                            "tool permission target is missing, empty, duplicated, or not text",
+                        ),
+                        ToolDispatchError::Execution(_) => (
+                            ErrorCode::InternalInvariantViolation,
+                            "TOOL_DISPATCH_INVALID_STATE",
+                            "tool execution was reached before dispatch",
+                        ),
+                    };
+                    if let Some(resume) = &interaction_resume {
+                        self.commit_interaction_validation_failure(
+                            &resume.command,
+                            &resume.interaction,
+                            first_model_call_ref,
+                            &tool_call_ref,
+                            code,
+                            stable_code,
+                            summary,
+                        )?;
+                        self.finish_tool_validation_from_ledger(
+                            &validation_diagnostic_id,
+                            run_id,
+                            &tool_call_ref,
+                        )?;
+                        return Ok(());
+                    }
+                    let prefix = vec![self.proposal(
+                        scope,
+                        run_id,
+                        turn_id,
+                        DomainEvent::ModelCallCompleted {
+                            call_ref: first_model_call_ref.clone(),
+                            provider_request_id: provider_request_id.clone(),
+                        },
+                    )];
+                    self.commit_tool_failure(
+                        scope,
+                        run_id,
+                        turn_id,
                         first_model_call_ref,
                         &tool_call_ref,
                         code,
                         stable_code,
                         summary,
+                        self.side_effect_status(
+                            ExternalEffectState::NotDispatched,
+                            Some(idempotency_key_hash),
+                        ),
+                        &tool_batch.results,
+                        &tool_batch.side_effect_statuses,
+                        &tool_batch.pending,
+                        prefix,
                     )?;
                     self.finish_tool_validation_from_ledger(
                         &validation_diagnostic_id,
@@ -4042,41 +4091,10 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                     )?;
                     return Ok(());
                 }
-                let prefix = vec![self.proposal(
-                    scope,
-                    run_id,
-                    turn_id,
-                    DomainEvent::ModelCallCompleted {
-                        call_ref: first_model_call_ref.clone(),
-                        provider_request_id: provider_request_id.clone(),
-                    },
-                )];
-                self.commit_tool_failure(
-                    scope,
-                    run_id,
-                    turn_id,
-                    first_model_call_ref,
-                    &tool_call_ref,
-                    code,
-                    stable_code,
-                    summary,
-                    self.side_effect_status(
-                        ExternalEffectState::NotDispatched,
-                        Some(idempotency_key_hash),
-                    ),
-                    &tool_batch.results,
-                    &tool_batch.side_effect_statuses,
-                    &tool_batch.pending,
-                    prefix,
-                )?;
-                self.finish_tool_validation_from_ledger(
-                    &validation_diagnostic_id,
-                    run_id,
-                    &tool_call_ref,
-                )?;
-                return Ok(());
-            }
-        };
+            };
+        if permission_scope.argument_hash != argument_hash {
+            return Err(EngineError::ControlStateCorrupt);
+        }
         let persisted_start = if planned_call_persisted || interaction_resume.is_some() {
             self.persisted_tool_start(run_id, &tool_call_ref)?
         } else {
@@ -4256,7 +4274,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 turn_id: turn_id.clone(),
                 call_ref: tool_call_ref.clone(),
                 descriptor: descriptor.clone(),
-                argument_hash: argument_hash.clone(),
+                permission_scope: permission_scope.clone(),
             }) {
                 Ok(decision) => decision,
                 Err(_) => {
@@ -4401,11 +4419,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             let checkpoint_sequence = current_sequence
                 .checked_add(pending_event_count)
                 .ok_or(EngineError::InteractionCheckpointSequenceOverflow)?;
-            let permission_scopes = vec![ToolPermissionScope {
-                tool_name: descriptor.name.clone(),
-                effect_class: descriptor.effect_class,
-                argument_hash: argument_hash.clone(),
-            }];
+            let permission_scopes = vec![permission_scope];
             let tool_call_refs = vec![tool_call_ref.clone()];
             let request_hash = interaction_request_hash(&InteractionRequestHashInput {
                 interaction_id: &interaction_id,
@@ -4845,7 +4859,8 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 Err(
                     ToolDispatchError::UnknownTool(_)
                     | ToolDispatchError::ArgumentsInvalid
-                    | ToolDispatchError::ArgumentHashMismatch,
+                    | ToolDispatchError::ArgumentHashMismatch
+                    | ToolDispatchError::PermissionTargetInvalid,
                 ) => {
                     self.remove_cancellation(run_id)?;
                     let mut side_effect_status = self.side_effect_status_with_operation(
@@ -5620,7 +5635,8 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             Err(
                 ToolDispatchError::UnknownTool(_)
                 | ToolDispatchError::ArgumentsInvalid
-                | ToolDispatchError::ArgumentHashMismatch,
+                | ToolDispatchError::ArgumentHashMismatch
+                | ToolDispatchError::PermissionTargetInvalid,
             ) => {
                 let stable_code = "TOOL_VALIDATION_CHANGED_DURING_CANCELLATION";
                 let mut status = self.side_effect_status_with_operation(

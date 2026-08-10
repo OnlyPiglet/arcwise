@@ -8,8 +8,9 @@ use std::{
 use arcwise_contracts::{
     ActorRef, ClientInstanceId, CommandEnvelope, CommandId, EventScope, IdempotencyKey,
     InteractionId, InteractionResponse, InteractionView, LineageNodeKind, LineageSelector,
-    RequestId, RespondInteractionCommand, RunId, RunStatus, SessionId, Sha256Digest,
-    SubmitTextCommand, ThreadId, ToolEffectClass,
+    PermissionAccess, PermissionRisk, PermissionScopeKind, PermissionTarget, RequestId,
+    RespondInteractionCommand, RunId, RunStatus, SessionId, Sha256Digest, SubmitTextCommand,
+    ThreadId, ToolEffectClass,
 };
 use arcwise_providers::ModelProvider;
 use arcwise_runtime::{Engine, EngineError, KeyStore, RunOutcome};
@@ -174,6 +175,7 @@ fn permission_submission(view: InteractionView) -> SubmissionView {
                     tool_name: scope.tool_name,
                     effect_class: scope.effect_class,
                     argument_hash: scope.argument_hash,
+                    targets: scope.targets,
                 })
                 .collect(),
         }),
@@ -231,6 +233,33 @@ const fn effect_class_label(effect_class: ToolEffectClass) -> &'static str {
         ToolEffectClass::LocalMutation => "local mutation",
         ToolEffectClass::IdempotentExternalMutation => "repeat-safe external mutation",
         ToolEffectClass::NonIdempotentExternalMutation => "non-repeatable external mutation",
+    }
+}
+
+const fn permission_scope_label(kind: PermissionScopeKind) -> &'static str {
+    match kind {
+        PermissionScopeKind::Tool => "Tool",
+        PermissionScopeKind::File => "File",
+        PermissionScopeKind::Network => "Network",
+        PermissionScopeKind::ThreadContext => "Thread context",
+        PermissionScopeKind::Sandbox => "Sandbox",
+    }
+}
+
+const fn permission_access_label(access: PermissionAccess) -> &'static str {
+    match access {
+        PermissionAccess::Invoke => "invoke",
+        PermissionAccess::Read => "read",
+        PermissionAccess::Write => "write",
+        PermissionAccess::Connect => "connect",
+        PermissionAccess::Execute => "execute",
+    }
+}
+
+const fn permission_risk_label(risk: PermissionRisk) -> &'static str {
+    match risk {
+        PermissionRisk::Standard => "standard",
+        PermissionRisk::HighImpact => "high impact",
     }
 }
 
@@ -355,6 +384,7 @@ pub struct PermissionRequestItemSummary {
     pub tool_name: String,
     pub effect_class: ToolEffectClass,
     pub argument_hash: Sha256Digest,
+    pub targets: Vec<PermissionTarget>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -556,9 +586,9 @@ impl<C: RuntimeClient> TuiApp<C> {
             let columns = Layout::default()
                 .direction(Direction::Horizontal)
                 .constraints([
-                    Constraint::Length(22),
+                    Constraint::Length(20),
                     Constraint::Min(36),
-                    Constraint::Length(32),
+                    Constraint::Length(40),
                 ])
                 .split(outer[1]);
             self.render_navigation(frame, columns[0]);
@@ -732,6 +762,19 @@ impl<C: RuntimeClient> TuiApp<C> {
                         "   Arguments hash  {}",
                         item.argument_hash
                     )));
+                    for target in &item.targets {
+                        lines.push(Line::from(format!(
+                            "   {} / {} / {}",
+                            permission_scope_label(target.kind),
+                            permission_access_label(target.access),
+                            target.value
+                        )));
+                        lines.push(Line::from(format!(
+                            "      {} / {}",
+                            target.purpose,
+                            permission_risk_label(target.risk)
+                        )));
+                    }
                 }
                 lines.push(Line::default());
                 lines.push(Line::from("[A] Allow  [D] Deny  [C] Cancel"));

@@ -1,6 +1,9 @@
 use std::{collections::VecDeque, sync::Mutex};
 
-use arcwise_contracts::{InteractionId, Sha256Digest, ToolEffectClass};
+use arcwise_contracts::{
+    InteractionId, PermissionAccess, PermissionRisk, PermissionScopeKind, PermissionTarget,
+    Sha256Digest, ToolEffectClass,
+};
 use arcwise_tui::{
     ArtifactSummary, PermissionAction, PermissionRequestItemSummary, PermissionRequestSummary,
     RunDisplayStatus, RuntimeClient, SourceBlockSummary, SubmissionView, ToolResultSummary, TuiApp,
@@ -108,9 +111,14 @@ fn tui_renders_permission_request_blocks_composer_and_allows_it() {
     type_and_submit(&mut app, "保存笔记");
 
     let waiting = render(&mut app, 100, 30);
+    let compact_waiting = compact(&waiting);
     assert!(waiting.contains("waiting for approval"));
     assert!(waiting.contains("write_note"));
     assert!(waiting.contains("local mutation"));
+    assert!(compact_waiting.contains("Tool/invoke/write_note"));
+    assert!(waiting.contains("Thread context / write /"));
+    assert!(waiting.contains("notes.current"));
+    assert!(waiting.contains("save_note / standard"));
     assert!(waiting.contains("0123456789abcdef"));
     assert!(waiting.contains("[A] Allow"));
     assert!(waiting.contains("[D] Deny"));
@@ -142,16 +150,26 @@ fn tui_lists_every_item_in_a_batch_permission_request() {
         tool_name: "write_index".to_owned(),
         effect_class: ToolEffectClass::LocalMutation,
         argument_hash: Sha256Digest::parse("fedcba9876543210".repeat(4)).into_valid(),
+        targets: vec![PermissionTarget {
+            kind: PermissionScopeKind::File,
+            access: PermissionAccess::Write,
+            value: "index.json".to_owned(),
+            purpose: "update_index".to_owned(),
+            risk: PermissionRisk::HighImpact,
+        }],
     });
     let client = FakeClient::with_pending(Ok(Some(waiting_submission(request))));
     let mut app = TuiApp::new(client, "Local Workspace", "Batch Permission").into_valid();
 
     let rendered = render(&mut app, 100, 30);
+    let compact_rendered = compact(&rendered);
 
     assert!(rendered.contains("1. Tool  write_note"));
     assert!(rendered.contains("2. Tool  write_index"));
     assert!(rendered.contains("0123456789abcdef"));
     assert!(rendered.contains("fedcba9876543210"));
+    assert!(compact_rendered.contains("File/write/index.json"));
+    assert!(compact_rendered.contains("update_index/highimpact"));
 }
 
 #[test]
@@ -200,8 +218,8 @@ fn tui_keeps_permission_request_when_response_fails() {
 
     let rendered = render(&mut app, 100, 30);
     assert!(rendered.contains("waiting for approval"));
-    assert!(rendered.contains("permission response was not"));
-    assert!(rendered.contains("committed"));
+    assert!(rendered.contains("runtime request failed: permission"));
+    assert!(rendered.contains("response was not committed"));
     assert!(rendered.contains("[A] Allow"));
     assert_eq!(
         app.client().interaction_responses(),
@@ -339,6 +357,22 @@ fn permission_request() -> PermissionRequestSummary {
             tool_name: "write_note".to_owned(),
             effect_class: ToolEffectClass::LocalMutation,
             argument_hash: Sha256Digest::parse("0123456789abcdef".repeat(4)).into_valid(),
+            targets: vec![
+                PermissionTarget {
+                    kind: PermissionScopeKind::Tool,
+                    access: PermissionAccess::Invoke,
+                    value: "write_note".to_owned(),
+                    purpose: "invoke_tool".to_owned(),
+                    risk: PermissionRisk::Standard,
+                },
+                PermissionTarget {
+                    kind: PermissionScopeKind::ThreadContext,
+                    access: PermissionAccess::Write,
+                    value: "notes.current".to_owned(),
+                    purpose: "save_note".to_owned(),
+                    risk: PermissionRisk::Standard,
+                },
+            ],
         }],
     }
 }

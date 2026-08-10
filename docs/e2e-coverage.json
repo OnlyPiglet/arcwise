@@ -399,7 +399,8 @@
       "requirements": ["HITL-001", "HITL-003", "HITL-008", "HITL-009"],
       "executionProfile": "runtime-hermetic",
       "testTargets": [
-        {"package": "arcwise-runtime", "testTarget": "e2e_hitl", "testFunction": "mutating_tool_waits_durably_and_resumes_the_same_run_once_after_restart"}
+        {"package": "arcwise-runtime", "testTarget": "e2e_hitl", "testFunction": "mutating_tool_waits_durably_and_resumes_the_same_run_once_after_restart"},
+        {"package": "arcwise-runtime", "testTarget": "e2e_hitl", "testFunction": "resource_permission_targets_are_persisted_and_survive_restart"}
       ],
       "evidenceBundle": "docs/e2e-evidence/aggregate/E2E-HITL-001.json"
     },
@@ -418,7 +419,8 @@
         {"package": "arcwise-runtime", "testTarget": "e2e_hitl", "testFunction": "runtime_policy_deny_is_terminal_and_never_creates_an_interaction_or_attempt"},
         {"package": "arcwise-runtime", "testTarget": "e2e_hitl", "testFunction": "runtime_policy_failure_closes_the_run_and_diagnostics_without_dispatch"},
         {"package": "arcwise-runtime", "testTarget": "e2e_hitl", "testFunction": "approval_revalidates_the_registered_tool_schema_before_dispatch"},
-        {"package": "arcwise-runtime", "testTarget": "e2e_hitl", "testFunction": "approval_rejects_a_changed_tool_permission_scope_before_dispatch"}
+        {"package": "arcwise-runtime", "testTarget": "e2e_hitl", "testFunction": "approval_rejects_a_changed_tool_permission_scope_before_dispatch"},
+        {"package": "arcwise-runtime", "testTarget": "e2e_hitl", "testFunction": "approval_rejects_changed_resource_targets_after_restart"}
       ],
       "evidenceBundle": "docs/e2e-evidence/aggregate/E2E-HITL-002.json"
     },

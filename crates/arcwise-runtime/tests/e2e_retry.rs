@@ -639,6 +639,7 @@ impl ToolExecutor for RecordingRetryTool {
             }),
             effect_class: self.effect_class,
             outcome_query_support: arcwise_contracts::ToolOutcomeQuerySupport::Unsupported,
+            permission_requirements: Vec::new(),
         }
     }
 

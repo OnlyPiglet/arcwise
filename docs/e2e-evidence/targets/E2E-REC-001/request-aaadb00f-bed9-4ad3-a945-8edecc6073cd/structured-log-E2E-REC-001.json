@@ -1,0 +1,56 @@
+{
+  "scenarioId": "E2E-REC-001",
+  "structuredLogRecordCount": 2,
+  "log": {
+    "schemaVersion": 1,
+    "records": [
+      {
+        "diagnosticId": "diagnostic-24bf8118-4367-49ff-a199-ade2b9a2df7f",
+        "traceId": "trace-8a927b7c-94fb-4210-9dd3-ae8b316b0552",
+        "parentDiagnosticId": null,
+        "operationKind": "model_attempt",
+        "stage": "external_call",
+        "status": "succeeded",
+        "scenarioId": null,
+        "threadId": "thread-recovery-1",
+        "runId": "run-0300c56a-2472-4353-8b4a-a8f20f7c3762",
+        "turnId": "turn-b43dda0c-b336-4217-a864-2cd4366e3e2a",
+        "callRef": "call-084ea603-7466-4362-aef8-eea0e35ae7b5",
+        "causationCommandId": "command-recovery-1",
+        "ledgerEventRefs": [
+          "event-eb4f34ed-7203-4062-9998-e781d70d49dd"
+        ],
+        "startedAt": 1,
+        "endedAt": 9,
+        "attempt": 1,
+        "errorCode": null,
+        "failureClass": null,
+        "externalEffectState": null
+      },
+      {
+        "diagnosticId": "diagnostic-538ddb67-3f72-447b-b39d-f3db423a8874",
+        "traceId": "trace-8a927b7c-94fb-4210-9dd3-ae8b316b0552",
+        "parentDiagnosticId": "diagnostic-24bf8118-4367-49ff-a199-ade2b9a2df7f",
+        "operationKind": "provenance_validation",
+        "stage": "result_validation",
+        "status": "succeeded",
+        "scenarioId": null,
+        "threadId": "thread-recovery-1",
+        "runId": "run-0300c56a-2472-4353-8b4a-a8f20f7c3762",
+        "turnId": "turn-b43dda0c-b336-4217-a864-2cd4366e3e2a",
+        "callRef": "call-084ea603-7466-4362-aef8-eea0e35ae7b5",
+        "causationCommandId": "command-recovery-1",
+        "ledgerEventRefs": [
+          "event-fb4fba32-c4f5-4e09-b53f-68a95f537491"
+        ],
+        "startedAt": 11,
+        "endedAt": 27,
+        "attempt": 1,
+        "errorCode": null,
+        "failureClass": null,
+        "externalEffectState": null
+      }
+    ],
+    "stateHash": "f50f0777b92e4c663e8eba6390757861798a4776e7fc5c86e61ed646d655953d"
+  }
+}

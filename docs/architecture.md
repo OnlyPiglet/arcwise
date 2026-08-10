@@ -1667,20 +1667,22 @@ pub struct PendingInteraction {
     pub checkpoint_sequence: u64,
     pub kind: InteractionKind,
     pub tool_call_refs: Vec<CallRef>,
-    pub permission_scope: ToolPermissionScope,
+    pub permission_scopes: Vec<ToolPermissionScope>,
     pub requested_from: ActorRef,
     pub expires_at: Option<Timestamp>,
     pub request_hash: Sha256Digest,
 }
 ```
 
-当前 Phase 1 已通过 `E2E-HITL-001/002/003/004` 激活单项和同风险多 ToolCall 权限确认链。默认 Runtime policy 允许 `ReadOnly` Tool，`LocalMutation`、幂等外部修改和非幂等外部修改返回 `ask`；policy 直接返回 `deny` 时立即终止，既不创建 interaction，也不开始 Tool attempt。`ask` 把包含每项 provider call ID、逻辑 call ref、Tool 名称和原始参数的批次以 `PayloadPurpose::ToolIntent` 加密封存，并在一个 Ledger transaction 中提交 ModelCall 完成、每项意图 lineage、Run 等待状态、每个 ToolCall 与一个 `interaction.requested`；其中 request event 的真实 scope sequence 就是 checkpoint sequence。公共 projection 从 Ledger 确定性给出 interaction 的 pending/responded/cancelled/expired 状态。批准时先核对整批 payload hash、逐项参数 hash、注册 schema、effect class 和 provider/call 关联，任一项失效都会在首次 dispatch 前结束整批；批准只产生一次 `interaction.responded`，随后每项仍有独立 attempt 和终态。
+每个 `ToolPermissionScope` 保存 Tool 名称、影响类型、参数 hash 和有序的精确目标。每个目标明确写出种类（Tool、文件、网络、Thread Context 或 Sandbox）、动作（调用、读、写、连接或执行）、目标值、用途和风险；Runtime 自动加入当前 Tool 的调用目标，Tool manifest 只能额外声明允许的资源种类与动作。声明的目标来源只能是固定值或参数 JSON Pointer；参数 schema 通过后，字符串解析为一个目标，非空字符串数组按原顺序解析为多个目标。空值、非文本、控制字符、找不到的 Pointer、重复声明或重复解析结果都在 policy 求值和 dispatch 前失败。
 
-批准时 Runtime 重新读取并校验参数 purpose/hash、request hash、responder、Session/Thread、checkpoint、Run 等待状态、当前 Tool schema 和原 permission scope；`interaction.responded(allow)` 与首次 `tool.attempt.started` 原子提交，然后恢复同一个 Run。相同响应命令按 command idempotency 返回同一结果，另一条响应不能再次消费 interaction 或重复 dispatch。Tool schema 或 effect/outcome-query scope 变化会消费这次 allow 并以明确失败终止，不能把旧批准留成可重复尝试的 pending 请求。拒绝、取消、Runtime 过期和等待期间停止分别写准确的 interaction、Tool 与 Run 终态；Runtime policy 求值失败也会 fail closed 并闭合 Run/诊断。恢复扫描保留仍有合法 pending interaction 的 waiting Run，不把它误终止为重启中断。
+当前 Phase 1 已通过 `E2E-HITL-001/002/003/004` 激活单项和同风险多 ToolCall 权限确认链。默认 Runtime policy 只直接允许没有额外资源目标的 `ReadOnly` Tool；只读 Tool 一旦要求文件、网络、Thread Context 或 Sandbox 目标也返回 `ask`，所有状态改变型 Tool 同样返回 `ask`。policy 直接返回 `deny` 时立即终止，既不创建 interaction，也不开始 Tool attempt。`ask` 把包含每项 provider call ID、逻辑 call ref、Tool 名称和原始参数的批次以 `PayloadPurpose::ToolIntent` 加密封存，并把每项已解析的有序目标纳入 PendingInteraction 和 request hash；随后在一个 Ledger transaction 中提交 ModelCall 完成、每项意图 lineage、Run 等待状态、每个 ToolCall 与一个 `interaction.requested`，其中 request event 的真实 scope sequence 就是 checkpoint sequence。公共 projection 从 Ledger 确定性给出 interaction 的 pending/responded/cancelled/expired 状态。批准时先核对整批 payload hash、逐项参数 hash、注册 schema、effect class、provider/call 关联和全部精确目标，任一项失效都会在首次 dispatch 前结束整批；批准只产生一次 `interaction.responded`，随后每项仍有独立 attempt 和终态。
 
-TUI 把 `InteractionPending` 作为可操作结果而不是普通 Runtime 错误。它显示 Tool 名称、影响类型和参数内容 hash，锁定 Composer，并提供 allow、deny、cancel 键盘动作；响应失败时保留同一待处理请求和可见错误。启动时 TUI 从公共 Runtime 查询当前 Thread 的已提交请求并恢复界面，不伪造一条历史用户消息；读取失败或同一 Thread 出现多个待处理请求时直接失败，不能打开一个无法继续的空界面。客户端只提交带原 interaction ID、request hash 和本地用户身份的响应命令，是否可继续仍由 Runtime 校验和提交。
+批准时 Runtime 重新读取并校验参数 purpose/hash、request hash、responder、Session/Thread、checkpoint、Run 等待状态和当前 Tool schema，再从原参数重新解析 permission scopes 并逐项比较；kind、access、value、purpose、risk 或顺序任一变化都会消费这次 allow 并以 `PermissionScopeChanged` 明确失败，不能开始 Tool attempt，也不能把旧批准留成可重复尝试的 pending 请求。`interaction.responded(allow)` 与首次 `tool.attempt.started` 原子提交，然后恢复同一个 Run。相同响应命令按 command idempotency 返回同一结果，另一条响应不能再次消费 interaction 或重复 dispatch。拒绝、取消、Runtime 过期和等待期间停止分别写准确的 interaction、Tool 与 Run 终态；Runtime policy 求值失败也会 fail closed 并闭合 Run/诊断。恢复扫描保留仍有合法 pending interaction 的 waiting Run，不把它误终止为重启中断。
 
-这一切片支持单项确认，以及同一 Model 响应内、effect class 相同且全部需要询问的批量确认；TUI 会逐项显示 Tool、影响类型和参数 hash。它还不支持在批次中取消选择单项、混合不同风险或不同权限决定、编辑参数并创建新 revision、Session/Workspace 授权时长和范围、external execution 结果录入、真实 wall-clock TTL scheduler；当前 `expire_interaction` 是 Runtime 的显式确定性过期动作。Desktop 确认 sheet 仍属于 Phase 2。因此不能把当前切片表述为完整 HITL 产品体验已完成。
+TUI 把 `InteractionPending` 作为可操作结果而不是普通 Runtime 错误。它逐项显示 Tool 名称、影响类型、参数内容 hash，以及每个精确目标的种类、动作、值、用途和风险；它不从参数自行猜测权限。等待期间 Composer 锁定并提供 allow、deny、cancel 键盘动作；响应失败时保留同一待处理请求和可见错误。启动时 TUI 从公共 Runtime 查询当前 Thread 的已提交请求并恢复界面，不伪造一条历史用户消息；读取失败或同一 Thread 出现多个待处理请求时直接失败，不能打开一个无法继续的空界面。客户端只提交带原 interaction ID、request hash 和本地用户身份的响应命令，是否可继续仍由 Runtime 校验和提交。
+
+这一切片支持精确目标的声明、解析、持久确认、TUI 展示和批准前重校验，也支持同一 Model 响应内、effect class 相同且全部需要询问的批量确认。它还没有把这些目标交给真实 filesystem/network/context broker 或 SandboxProvider 做物理强制执行，因此 `HITL-002` 仍未完整；也不支持在批次中取消选择单项、混合不同风险或不同权限决定、编辑参数并创建新 revision、Session/Workspace 授权时长和范围、external execution 结果录入、真实 wall-clock TTL scheduler。当前 `expire_interaction` 是 Runtime 的显式确定性过期动作，Desktop 确认 sheet 仍属于 Phase 2。因此不能把当前切片表述为完整 HITL 产品体验已完成。
 
 - `interaction.respond` 必须携带 interaction ID、request hash、逐个 call 的决策/结果和 responder identity；未知、过期、重复或越权响应失败；
 - 批准只对原始参数 hash 有效。用户编辑参数时创建新的 ToolCall revision，并重新执行 schema、policy、Sandbox 和 provenance 检查；

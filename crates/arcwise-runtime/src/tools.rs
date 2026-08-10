@@ -10,8 +10,10 @@ use std::{
 };
 
 use arcwise_contracts::{
-    Sha256Digest, ToolDescriptor, ToolEffectClass, ToolFailure, ToolOutcomeQueryFailure,
-    ToolOutcomeQueryOutput, ToolOutcomeQueryRequest, ToolOutcomeQuerySupport, ToolOutput,
+    PermissionAccess, PermissionRisk, PermissionScopeKind, PermissionTarget,
+    PermissionTargetSource, Sha256Digest, ToolDescriptor, ToolEffectClass, ToolFailure,
+    ToolOutcomeQueryFailure, ToolOutcomeQueryOutput, ToolOutcomeQueryRequest,
+    ToolOutcomeQuerySupport, ToolOutput, ToolPermissionRequirement, ToolPermissionScope,
     ToolRequest,
 };
 use arcwise_providers::CancellationToken;
@@ -68,6 +70,7 @@ impl ToolRegistry {
         if self.tools.contains_key(&descriptor.name) {
             return Err(ToolRegistryError::DuplicateTool(descriptor.name));
         }
+        validate_permission_requirements(&descriptor.permission_requirements)?;
         let validator = jsonschema::validator_for(&descriptor.argument_schema)
             .map_err(|error| ToolRegistryError::InvalidSchema(error.to_string()))?;
         self.tools.insert(
@@ -95,6 +98,56 @@ impl ToolRegistry {
             .validate(arguments)
             .map_err(|_| ToolDispatchError::ArgumentsInvalid)?;
         Ok(registered.descriptor.clone())
+    }
+
+    pub fn resolve_permission_scope(
+        &self,
+        tool_name: &str,
+        arguments: &serde_json::Value,
+    ) -> Result<(ToolDescriptor, ToolPermissionScope), ToolDispatchError> {
+        let descriptor = self.resolve(tool_name, arguments)?;
+        let encoded =
+            serde_json::to_vec(arguments).map_err(|_| ToolDispatchError::ArgumentsInvalid)?;
+        let mut targets = vec![PermissionTarget {
+            kind: PermissionScopeKind::Tool,
+            access: PermissionAccess::Invoke,
+            value: descriptor.name.clone(),
+            purpose: "invoke_tool".to_owned(),
+            risk: if descriptor.effect_class == ToolEffectClass::NonIdempotentExternalMutation {
+                PermissionRisk::HighImpact
+            } else {
+                PermissionRisk::Standard
+            },
+        }];
+        for requirement in &descriptor.permission_requirements {
+            let values = permission_target_values(arguments, &requirement.target)?;
+            for value in values {
+                let target = PermissionTarget {
+                    kind: requirement.kind,
+                    access: requirement.access,
+                    value,
+                    purpose: requirement.purpose.clone(),
+                    risk: requirement.risk,
+                };
+                if targets.iter().any(|existing| {
+                    existing.kind == target.kind
+                        && existing.access == target.access
+                        && existing.value == target.value
+                }) {
+                    return Err(ToolDispatchError::PermissionTargetInvalid);
+                }
+                targets.push(target);
+            }
+        }
+        Ok((
+            descriptor.clone(),
+            ToolPermissionScope {
+                tool_name: descriptor.name,
+                effect_class: descriptor.effect_class,
+                argument_hash: Sha256Digest::hash_bytes(&encoded),
+                targets,
+            },
+        ))
     }
 
     pub fn execute(
@@ -205,10 +258,20 @@ impl ScriptedTool {
                 argument_schema,
                 effect_class,
                 outcome_query_support: ToolOutcomeQuerySupport::Unsupported,
+                permission_requirements: Vec::new(),
             },
             responses: Mutex::new(responses.into()),
             request_count: AtomicUsize::new(0),
         }
+    }
+
+    #[must_use]
+    pub fn with_permission_requirements(
+        mut self,
+        permission_requirements: Vec<ToolPermissionRequirement>,
+    ) -> Self {
+        self.descriptor.permission_requirements = permission_requirements;
+        self
     }
 
     #[must_use]
@@ -277,6 +340,76 @@ fn validate_tool_name(name: &str) -> Result<(), ToolRegistryError> {
     Ok(())
 }
 
+fn validate_permission_requirements(
+    requirements: &[ToolPermissionRequirement],
+) -> Result<(), ToolRegistryError> {
+    for (index, requirement) in requirements.iter().enumerate() {
+        let kind_and_access_match = matches!(
+            (requirement.kind, requirement.access),
+            (
+                PermissionScopeKind::File,
+                PermissionAccess::Read | PermissionAccess::Write
+            ) | (PermissionScopeKind::Network, PermissionAccess::Connect)
+                | (
+                    PermissionScopeKind::ThreadContext,
+                    PermissionAccess::Read | PermissionAccess::Write
+                )
+                | (PermissionScopeKind::Sandbox, PermissionAccess::Execute)
+        );
+        let target_is_valid = match &requirement.target {
+            PermissionTargetSource::Literal { value } => valid_permission_text(value),
+            PermissionTargetSource::Argument { json_pointer } => {
+                json_pointer.starts_with('/') && valid_permission_text(json_pointer)
+            }
+        };
+        if !kind_and_access_match
+            || !target_is_valid
+            || !valid_permission_text(&requirement.purpose)
+            || requirements[..index].iter().any(|prior| {
+                prior.kind == requirement.kind
+                    && prior.access == requirement.access
+                    && prior.target == requirement.target
+            })
+        {
+            return Err(ToolRegistryError::InvalidPermissionRequirement);
+        }
+    }
+    Ok(())
+}
+
+fn permission_target_values(
+    arguments: &serde_json::Value,
+    source: &PermissionTargetSource,
+) -> Result<Vec<String>, ToolDispatchError> {
+    let value = match source {
+        PermissionTargetSource::Literal { value } => {
+            return valid_permission_text(value)
+                .then(|| vec![value.clone()])
+                .ok_or(ToolDispatchError::PermissionTargetInvalid);
+        }
+        PermissionTargetSource::Argument { json_pointer } => arguments
+            .pointer(json_pointer)
+            .ok_or(ToolDispatchError::PermissionTargetInvalid)?,
+    };
+    match value {
+        serde_json::Value::String(value) if valid_permission_text(value) => Ok(vec![value.clone()]),
+        serde_json::Value::Array(values) if !values.is_empty() => values
+            .iter()
+            .map(|value| match value {
+                serde_json::Value::String(value) if valid_permission_text(value) => {
+                    Ok(value.clone())
+                }
+                _ => Err(ToolDispatchError::PermissionTargetInvalid),
+            })
+            .collect(),
+        _ => Err(ToolDispatchError::PermissionTargetInvalid),
+    }
+}
+
+fn valid_permission_text(value: &str) -> bool {
+    !value.trim().is_empty() && !value.chars().any(char::is_control)
+}
+
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
 pub enum ToolRegistryError {
     #[error("tool name is invalid")]
@@ -287,6 +420,8 @@ pub enum ToolRegistryError {
     InvalidSchema(String),
     #[error("operation-status queries are only valid for external mutation tools")]
     InvalidOutcomeQueryDeclaration,
+    #[error("tool permission requirement is invalid")]
+    InvalidPermissionRequirement,
 }
 
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
@@ -295,6 +430,8 @@ pub enum ToolDispatchError {
     UnknownTool(String),
     #[error("tool arguments do not match the registered schema")]
     ArgumentsInvalid,
+    #[error("tool permission target is missing, empty, duplicated, or not text")]
+    PermissionTargetInvalid,
     #[error("tool argument hash does not match the validated request")]
     ArgumentHashMismatch,
     #[error("tool execution failed: {0:?}")]
@@ -336,6 +473,7 @@ mod tests {
                 argument_schema: serde_json::json!({"type": "object"}),
                 effect_class: ToolEffectClass::IdempotentExternalMutation,
                 outcome_query_support: ToolOutcomeQuerySupport::OperationStatus,
+                permission_requirements: Vec::new(),
             }
         }
 

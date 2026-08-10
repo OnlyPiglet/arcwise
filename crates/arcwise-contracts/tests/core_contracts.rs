@@ -70,6 +70,7 @@ fn pending_interaction_accepts_the_legacy_single_permission_scope_field() {
         tool_name: "write_note".to_owned(),
         effect_class: ToolEffectClass::LocalMutation,
         argument_hash: Sha256Digest::hash_bytes(br#"{"text":"legacy"}"#),
+        targets: Vec::new(),
     };
     let current = PendingInteraction {
         interaction_id: InteractionId::parse("interaction-legacy").into_valid(),

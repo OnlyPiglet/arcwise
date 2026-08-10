@@ -1,0 +1,56 @@
+{
+  "scenarioId": "E2E-FAIL-001",
+  "structuredLogRecordCount": 2,
+  "log": {
+    "schemaVersion": 1,
+    "records": [
+      {
+        "diagnosticId": "diagnostic-9425d8d4-cc13-4014-b5da-4d3ccbba9e44",
+        "traceId": "trace-a632c076-b377-4da9-a18d-7543ca768b48",
+        "parentDiagnosticId": null,
+        "operationKind": "model_attempt",
+        "stage": "external_call",
+        "status": "succeeded",
+        "scenarioId": null,
+        "threadId": "thread-1c36e123-3f61-463e-8c6b-c58a8552b702",
+        "runId": "run-6c780af1-74d9-48b7-9289-ba2008a0027e",
+        "turnId": "turn-d6980e4e-5ff9-4287-bad4-1ecbd21f048c",
+        "callRef": "call-772a604f-bf78-444d-b5c3-da6725b267d4",
+        "causationCommandId": "command-94ef5115-6f82-485a-8a20-0d1ca7e1a859",
+        "ledgerEventRefs": [
+          "event-525b14ed-cc92-4b0a-9687-b5b92e7587f0"
+        ],
+        "startedAt": 1,
+        "endedAt": 9,
+        "attempt": 1,
+        "errorCode": null,
+        "failureClass": null,
+        "externalEffectState": null
+      },
+      {
+        "diagnosticId": "diagnostic-f8254135-5c5e-498f-86cd-f949ac2cf751",
+        "traceId": "trace-a632c076-b377-4da9-a18d-7543ca768b48",
+        "parentDiagnosticId": "diagnostic-9425d8d4-cc13-4014-b5da-4d3ccbba9e44",
+        "operationKind": "tool_validation",
+        "stage": "preflight",
+        "status": "failed",
+        "scenarioId": null,
+        "threadId": "thread-1c36e123-3f61-463e-8c6b-c58a8552b702",
+        "runId": "run-6c780af1-74d9-48b7-9289-ba2008a0027e",
+        "turnId": "turn-d6980e4e-5ff9-4287-bad4-1ecbd21f048c",
+        "callRef": "call-8955f9d7-b303-480f-a0d9-b09759895d10",
+        "causationCommandId": "command-94ef5115-6f82-485a-8a20-0d1ca7e1a859",
+        "ledgerEventRefs": [
+          "event-f28ee5e5-6e4d-4d59-ac3a-f69f148e0f11"
+        ],
+        "startedAt": 10,
+        "endedAt": 14,
+        "attempt": 1,
+        "errorCode": "tool_argument_invalid",
+        "failureClass": "tool",
+        "externalEffectState": "not_dispatched"
+      }
+    ],
+    "stateHash": "ada670f9333cd3ee2baa7f739faad5b5acdfb5f40e010c3bcf5bde413dcac159"
+  }
+}

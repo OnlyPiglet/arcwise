@@ -214,6 +214,8 @@ ExpertTeam 是多个 Expert 的受控协作编排，拥有 Coordinator、成员�
 - [ ] `HITL-014` 同风险明确范围批量确认、逐项取消选择和范围变化后重新确认
 - [x] `HITL-015` 同风险多 ToolCall 整批确认保存全部逐项范围，并在进程重启后恢复原批次一次性消费
 
+当前 Phase 1 已实现 Tool manifest 对文件、网络、Thread Context 与 Sandbox 精确目标的声明和解析，PendingInteraction 持久保存全部目标并纳入 request hash，TUI 逐项显示，重启批准前重新解析并严格比较。真实 filesystem/network/context broker 与 SandboxProvider 尚未接入这些目标做物理强制执行，因此 `HITL-002`、`HITL-012`、`HITL-013` 和 `HITL-014` 继续保持未完成。
+
 ## 9. Sandbox
 
 - [ ] `SBX-001` Sandbox provider 和 profile

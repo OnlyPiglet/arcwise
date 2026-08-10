@@ -28,12 +28,68 @@ pub enum InteractionResponse {
     Cancel,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionScopeKind {
+    Tool,
+    File,
+    Network,
+    ThreadContext,
+    Sandbox,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionAccess {
+    Invoke,
+    Read,
+    Write,
+    Connect,
+    Execute,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionRisk {
+    Standard,
+    HighImpact,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum PermissionTargetSource {
+    Literal { value: String },
+    Argument { json_pointer: String },
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolPermissionRequirement {
+    pub kind: PermissionScopeKind,
+    pub access: PermissionAccess,
+    pub target: PermissionTargetSource,
+    pub purpose: String,
+    pub risk: PermissionRisk,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionTarget {
+    pub kind: PermissionScopeKind,
+    pub access: PermissionAccess,
+    pub value: String,
+    pub purpose: String,
+    pub risk: PermissionRisk,
+}
+
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolPermissionScope {
     pub tool_name: String,
     pub effect_class: ToolEffectClass,
     pub argument_hash: Sha256Digest,
+    #[serde(default)]
+    pub targets: Vec<PermissionTarget>,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
