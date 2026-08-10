@@ -8,17 +8,17 @@ use std::{
 
 use arcwise_contracts::{
     ActorRef, ArtifactAudience, ArtifactRef, ArtifactRole, CallRef, CheckpointRef,
-    ClientInstanceId, CommandEnvelope, CommandId, DerivationEdge, DerivationEdgeId,
-    DerivationRelation, DiagnosticContext, DiagnosticFailure, DiagnosticId, DiagnosticOutcome,
-    DiagnosticQuery, DiagnosticStatus, DomainEvent, ErrorCode, ErrorRef, EventEnvelope, EventId,
-    EventScope, ExternalEffectState, ExternalSideEffectStatus, FailureClass, IdempotencyKey,
-    LineageMapping, LineageNode, LineageNodeId, LineageNodeKind, LineageSelector,
-    MessageContentType, MessageEndReason, MessageId, ModelDirective, ModelFailure, ModelInput,
-    ModelInputRole, ModelRequest, ModelResponse, ModelStreamEvent, OperationKind, OperationStage,
-    PayloadPurpose, RequestId, RunId, RunStatus, RunTermination, RunTerminationKind,
-    SerializedError, SessionId, Sha256Digest, StopRunCommand, SubmitTextCommand, Timestamp,
-    ToolEffectClass, ToolRequest, TraceEventId, TraceId, TraceRef, TurnId, UserActionId,
-    UserActionKind,
+    ClientInstanceId, CommandEnvelope, CommandId, ContinuationReason, ContinuationRef,
+    ContinueRunCommand, DerivationEdge, DerivationEdgeId, DerivationRelation, DiagnosticContext,
+    DiagnosticFailure, DiagnosticId, DiagnosticOutcome, DiagnosticQuery, DiagnosticStatus,
+    DomainEvent, ErrorCode, ErrorRef, EventEnvelope, EventId, EventScope, ExternalEffectState,
+    ExternalSideEffectStatus, FailureClass, IdempotencyKey, LineageMapping, LineageNode,
+    LineageNodeId, LineageNodeKind, LineageSelector, MessageContentType, MessageEndReason,
+    MessageId, ModelDirective, ModelFailure, ModelInput, ModelInputRole, ModelRequest,
+    ModelResponse, ModelStreamEvent, OperationKind, OperationStage, PayloadPurpose, RequestId,
+    RunId, RunSnapshot, RunStatus, RunTermination, RunTerminationKind, SerializedError, SessionId,
+    Sha256Digest, StopRunCommand, SubmitTextCommand, Timestamp, ToolEffectClass, ToolRequest,
+    TraceEventId, TraceId, TraceRef, TurnId, UserActionId, UserActionKind,
 };
 use arcwise_providers::{CancellationToken, ModelProvider};
 use serde::Serialize;
@@ -31,6 +31,7 @@ use crate::{
 };
 
 const USER_METHOD: &str = "run.submit_text";
+const CONTINUE_METHOD: &str = "run.continue";
 const STOP_METHOD: &str = "run.request_stop";
 const USER_PRINCIPAL: &str = "local-user";
 const RUNTIME_PRINCIPAL: &str = "runtime";
@@ -84,6 +85,20 @@ struct ModelInvocationResult {
     result: Result<ModelResponse, ModelFailure>,
     failure_code: ErrorCode,
     streamed_message: Option<StreamedMessageState>,
+}
+
+struct PreparedTextRun {
+    scope: EventScope,
+    session_id: SessionId,
+    run_id: RunId,
+    turn_id: TurnId,
+    model_call_ref: CallRef,
+    root_node: LineageNode,
+    text: String,
+    input_content_hash: Sha256Digest,
+    snapshot_hash: Sha256Digest,
+    model_context: DiagnosticContext,
+    model_diagnostic_id: DiagnosticId,
 }
 
 struct ModelStreamAccumulator {
@@ -198,6 +213,244 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         self.submit_text_with_context(command, context)
     }
 
+    pub fn continue_run(
+        &self,
+        command: &CommandEnvelope<ContinueRunCommand>,
+    ) -> Result<RunOutcome, EngineError> {
+        let context = DiagnosticContext {
+            trace_id: Some(TraceId::generate()),
+            thread_id: match &command.scope {
+                EventScope::Thread(thread_id) => Some(thread_id.clone()),
+                EventScope::Profile(_) | EventScope::Workspace(_) | EventScope::Session(_) => None,
+            },
+            command_id: Some(command.command_id.clone()),
+            ..DiagnosticContext::default()
+        };
+        self.continue_run_with_context(command, context)
+    }
+
+    pub fn continue_run_with_context(
+        &self,
+        command: &CommandEnvelope<ContinueRunCommand>,
+        diagnostic_context: DiagnosticContext,
+    ) -> Result<RunOutcome, EngineError> {
+        let owner = self
+            .owner_lock
+            .lock()
+            .map_err(|_| EngineError::OwnerStateCorrupt)?;
+        if !matches!(command.scope, EventScope::Thread(_)) {
+            return Err(EngineError::ContinueRequiresThreadScope);
+        }
+        if let Some(receipt) =
+            self.ledger
+                .existing_command_receipt(CONTINUE_METHOD, USER_PRINCIPAL, command)?
+        {
+            let run_id = self.run_id_from_receipt(&receipt)?;
+            return self.load_outcome(&run_id, &command.payload.session_id);
+        }
+
+        let predecessor_events = self.run_events(&command.payload.predecessor_run_id)?;
+        if predecessor_events.first().map(|event| &event.scope) != Some(&command.scope) {
+            return Err(EngineError::RunScopeMismatch(
+                command.payload.predecessor_run_id.clone(),
+            ));
+        }
+        let predecessor_termination = predecessor_events
+            .iter()
+            .filter_map(|event| match &event.event {
+                DomainEvent::RunTerminated(termination) => Some(termination),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        if predecessor_termination.len() != 1 {
+            return Err(EngineError::ContinuationRequiresClosedPredecessor(
+                command.payload.predecessor_run_id.clone(),
+            ));
+        }
+        let predecessor_termination = predecessor_termination[0];
+        if predecessor_termination
+            .external_side_effect_status
+            .outcome_unknown()
+        {
+            return Err(EngineError::ContinuationBlockedByUnknownExternalEffect(
+                command.payload.predecessor_run_id.clone(),
+            ));
+        }
+        if predecessor_termination.kind != RunTerminationKind::RuntimeFailure
+            || !predecessor_events
+                .iter()
+                .any(|event| matches!(event.event, DomainEvent::RunRecoveryAborted { .. }))
+        {
+            return Err(EngineError::PredecessorIsNotRecoveryEligible(
+                command.payload.predecessor_run_id.clone(),
+            ));
+        }
+
+        let (input_message_id, input_payload_ref, input_content_hash, input_length) =
+            predecessor_events
+                .iter()
+                .find_map(|event| match &event.event {
+                    DomainEvent::UserMessageRecorded {
+                        message_id,
+                        payload_ref,
+                        content_hash,
+                        content_code_point_length,
+                    } => Some((
+                        message_id.clone(),
+                        payload_ref.clone(),
+                        content_hash.clone(),
+                        *content_code_point_length,
+                    )),
+                    _ => None,
+                })
+                .ok_or_else(|| {
+                    EngineError::ContinuationInputMissing(
+                        command.payload.predecessor_run_id.clone(),
+                    )
+                })?;
+        let input_bytes = self.payloads.open(
+            &input_payload_ref,
+            &command.payload.session_id,
+            PayloadPurpose::UserInput,
+        )?;
+        let input_text = String::from_utf8(input_bytes).map_err(|_| {
+            EngineError::ContinuationInputInvalidUtf8(command.payload.predecessor_run_id.clone())
+        })?;
+        if Sha256Digest::hash_bytes(input_text.as_bytes()) != input_content_hash
+            || input_text.chars().count() as u64 != input_length
+        {
+            return Err(EngineError::ContinuationInputHashMismatch(
+                command.payload.predecessor_run_id.clone(),
+            ));
+        }
+        let root_subject =
+            TraceRef::parse(input_message_id.as_str()).map_err(EngineError::identifier)?;
+        let root_node = predecessor_events
+            .iter()
+            .find_map(|event| match &event.event {
+                DomainEvent::LineageNodeCreated(node)
+                    if node.kind == LineageNodeKind::CapturedSource
+                        && node.subject_ref == root_subject
+                        && node.content_hash == input_content_hash =>
+                {
+                    Some(node.clone())
+                }
+                _ => None,
+            })
+            .ok_or_else(|| {
+                EngineError::ContinuationInputLineageMissing(
+                    command.payload.predecessor_run_id.clone(),
+                )
+            })?;
+
+        let continuation = ContinuationRef {
+            reason: ContinuationReason::RuntimeRecovery,
+            predecessor_run_id: command.payload.predecessor_run_id.clone(),
+            adopted_checkpoint_ref: None,
+            adopted_message_ids: vec![input_message_id.clone()],
+            created_by: ActorRef::User {
+                subject_id: USER_PRINCIPAL.to_owned(),
+            },
+        };
+        let snapshot = RunSnapshot {
+            snapshot_version: 1,
+            base_agent_policy_hash: self.base_policy_hash.clone(),
+            input_message_id,
+            input_content_hash: input_content_hash.clone(),
+            continuation: Some(continuation),
+        };
+        let snapshot_hash = snapshot.digest().map_err(EngineError::serialization)?;
+        let run_id = RunId::generate();
+        let turn_id = TurnId::generate();
+        let model_call_ref = CallRef::generate();
+        let model_context = normalize_model_context(
+            diagnostic_context,
+            &command.scope,
+            &run_id,
+            &turn_id,
+            &model_call_ref,
+            &command.command_id,
+        )?;
+        let model_diagnostic_id = self.diagnostics.start(NewOperationDiagnostic {
+            context: model_context.clone(),
+            parent_diagnostic_id: None,
+            operation_kind: OperationKind::ModelAttempt,
+            stage: OperationStage::ExternalCall,
+            resource_refs: vec![model_call_ref.to_string()],
+            started_at: self.now(),
+            attempt: 1,
+            payload: None,
+        })?;
+        let initial_events = vec![
+            self.proposal(
+                &command.scope,
+                &run_id,
+                &turn_id,
+                DomainEvent::UserActionRecorded {
+                    action_id: UserActionId::generate(),
+                    action: UserActionKind::ContinueRun,
+                    actor: ActorRef::User {
+                        subject_id: USER_PRINCIPAL.to_owned(),
+                    },
+                },
+            ),
+            self.proposal(
+                &command.scope,
+                &run_id,
+                &turn_id,
+                DomainEvent::RunSnapshotResolved {
+                    snapshot,
+                    snapshot_hash: snapshot_hash.clone(),
+                },
+            ),
+            self.proposal(
+                &command.scope,
+                &run_id,
+                &turn_id,
+                DomainEvent::RunStarted {
+                    snapshot_hash: snapshot_hash.clone(),
+                },
+            ),
+            self.proposal(
+                &command.scope,
+                &run_id,
+                &turn_id,
+                DomainEvent::ModelCallStarted {
+                    call_ref: model_call_ref.clone(),
+                },
+            ),
+        ];
+        if let Err(error) =
+            self.ledger
+                .commit_command(CONTINUE_METHOD, USER_PRINCIPAL, command, initial_events)
+        {
+            self.finish_attempt_without_ledger(
+                &model_diagnostic_id,
+                ErrorCode::StorageCommitFailed,
+                FailureClass::Storage,
+                "recovery continuation events could not be committed",
+            )?;
+            return Err(error.into());
+        }
+        let cancellation = CancellationToken::new();
+        self.register_cancellation(&run_id, cancellation.clone())?;
+        let prepared = PreparedTextRun {
+            scope: command.scope.clone(),
+            session_id: command.payload.session_id.clone(),
+            run_id,
+            turn_id,
+            model_call_ref,
+            root_node,
+            text: input_text,
+            input_content_hash,
+            snapshot_hash,
+            model_context,
+            model_diagnostic_id,
+        };
+        drop(owner);
+        self.execute_prepared_text_run(prepared, cancellation)
+    }
+
     pub fn submit_text_with_context(
         &self,
         command: &CommandEnvelope<SubmitTextCommand>,
@@ -278,6 +531,15 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             created_by_event_id: root_event_id.clone(),
             created_at: self.now(),
         };
+        let input_content_hash = user_payload.content_hash.clone();
+        let snapshot = RunSnapshot {
+            snapshot_version: 1,
+            base_agent_policy_hash: self.base_policy_hash.clone(),
+            input_message_id: user_message_id.clone(),
+            input_content_hash: input_content_hash.clone(),
+            continuation: None,
+        };
+        let snapshot_hash = snapshot.digest().map_err(EngineError::serialization)?;
         let initial_events = vec![
             EventProposal {
                 event_id: EventId::generate(),
@@ -290,6 +552,18 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                     payload_ref: user_payload.payload_ref,
                     content_hash: user_payload.content_hash.clone(),
                     content_code_point_length: command.payload.text.chars().count() as u64,
+                },
+                occurred_at: self.now(),
+            },
+            EventProposal {
+                event_id: EventId::generate(),
+                scope: command.scope.clone(),
+                run_id: Some(run_id.clone()),
+                turn_id: Some(turn_id.clone()),
+                payload_refs: Vec::new(),
+                event: DomainEvent::RunSnapshotResolved {
+                    snapshot,
+                    snapshot_hash: snapshot_hash.clone(),
                 },
                 occurred_at: self.now(),
             },
@@ -309,7 +583,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 turn_id: Some(turn_id.clone()),
                 payload_refs: Vec::new(),
                 event: DomainEvent::RunStarted {
-                    snapshot_hash: self.base_policy_hash.clone(),
+                    snapshot_hash: snapshot_hash.clone(),
                 },
                 occurred_at: self.now(),
             },
@@ -339,22 +613,55 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         }
         let cancellation = CancellationToken::new();
         self.register_cancellation(&run_id, cancellation.clone())?;
+        let prepared = PreparedTextRun {
+            scope: command.scope.clone(),
+            session_id: command.payload.session_id.clone(),
+            run_id,
+            turn_id,
+            model_call_ref,
+            root_node,
+            text: command.payload.text.clone(),
+            input_content_hash,
+            snapshot_hash,
+            model_context,
+            model_diagnostic_id,
+        };
         drop(_owner);
+        self.execute_prepared_text_run(prepared, cancellation)
+    }
 
+    fn execute_prepared_text_run(
+        &self,
+        prepared: PreparedTextRun,
+        cancellation: CancellationToken,
+    ) -> Result<RunOutcome, EngineError> {
+        let PreparedTextRun {
+            scope,
+            session_id,
+            run_id,
+            turn_id,
+            model_call_ref,
+            root_node,
+            text,
+            input_content_hash,
+            snapshot_hash,
+            model_context,
+            model_diagnostic_id,
+        } = prepared;
         let model_request = ModelRequest {
             call_ref: model_call_ref.clone(),
             run_id: run_id.clone(),
             turn_id: turn_id.clone(),
-            snapshot_hash: self.base_policy_hash.clone(),
+            snapshot_hash,
             inputs: vec![ModelInput {
                 role: ModelInputRole::User,
-                content: command.payload.text.clone(),
-                content_hash: user_payload.content_hash,
+                content: text.clone(),
+                content_hash: input_content_hash,
             }],
         };
         let invocation = self.invoke_model_stream(
-            &command.scope,
-            &command.payload.session_id,
+            &scope,
+            &session_id,
             &run_id,
             &turn_id,
             &model_call_ref,
@@ -368,7 +675,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             Ok(response) => Some(response.provider_request_id.clone()),
             Err(failure) => failure.provider_request_id.clone(),
         };
-        let _owner = self
+        let owner = self
             .owner_lock
             .lock()
             .map_err(|_| EngineError::OwnerStateCorrupt)?;
@@ -379,12 +686,12 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 &run_id,
                 &model_call_ref,
             )?;
-            drop(_owner);
-            return self.load_outcome(&run_id, &command.payload.session_id);
+            drop(owner);
+            return self.load_outcome(&run_id, &session_id);
         }
         if let Some(stop_request) = self.stop_request(&run_id)? {
             self.commit_model_cancelled(
-                &command.scope,
+                &scope,
                 &run_id,
                 &turn_id,
                 &stop_request,
@@ -399,16 +706,16 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 &run_id,
                 &model_call_ref,
             )?;
-            drop(_owner);
-            return self.load_outcome(&run_id, &command.payload.session_id);
+            drop(owner);
+            return self.load_outcome(&run_id, &session_id);
         }
 
         let tool_turn = match provider_result {
             Ok(response) => match response.directive {
                 ModelDirective::FinalText { content } if !content.is_empty() => {
                     self.commit_final_text_or_reject(
-                        &command.scope,
-                        &command.payload.session_id,
+                        &scope,
+                        &session_id,
                         &run_id,
                         &turn_id,
                         &model_call_ref,
@@ -426,7 +733,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 }
                 ModelDirective::FinalText { .. } => {
                     self.commit_model_failure(
-                        &command.scope,
+                        &scope,
                         &run_id,
                         &turn_id,
                         &model_call_ref,
@@ -445,7 +752,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             },
             Err(failure) => {
                 self.commit_model_failure(
-                    &command.scope,
+                    &scope,
                     &run_id,
                     &turn_id,
                     &model_call_ref,
@@ -458,16 +765,16 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 None
             }
         };
-        drop(_owner);
+        drop(owner);
         if let Some((provider_request_id, tool_name, arguments)) = tool_turn {
             self.execute_tool_turn(
-                &command.scope,
-                &command.payload.session_id,
+                &scope,
+                &session_id,
                 &run_id,
                 &turn_id,
                 &model_call_ref,
                 &root_node,
-                &command.payload.text,
+                &text,
                 provider_request_id,
                 tool_name,
                 arguments,
@@ -476,7 +783,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             )?;
         }
         self.finish_model_diagnostic_from_ledger(&model_diagnostic_id, &run_id, &model_call_ref)?;
-        self.load_outcome(&run_id, &command.payload.session_id)
+        self.load_outcome(&run_id, &session_id)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -667,6 +974,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         if self.run_termination(run_id)?.is_some() || self.stop_request(run_id)?.is_some() {
             return Ok(false);
         }
+        let snapshot_hash = self.run_snapshot_hash(run_id)?;
         let event = self.proposal(
             scope,
             run_id,
@@ -674,7 +982,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             DomainEvent::MessageStarted {
                 message_id: message_id.clone(),
                 model_call_ref: model_call_ref.clone(),
-                snapshot_hash: self.base_policy_hash.clone(),
+                snapshot_hash,
                 stream_generation: STREAM_GENERATION,
                 stream_policy_version: STREAM_POLICY_VERSION,
                 content_type: MessageContentType::Text,
@@ -1231,7 +1539,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             call_ref: tool_call_ref.clone(),
             run_id: run_id.clone(),
             turn_id: turn_id.clone(),
-            snapshot_hash: self.base_policy_hash.clone(),
+            snapshot_hash: self.run_snapshot_hash(run_id)?,
             tool_name: descriptor.name.clone(),
             arguments: intent_value["arguments"].clone(),
             argument_hash,
@@ -1438,7 +1746,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             call_ref: second_model_call_ref.clone(),
             run_id: run_id.clone(),
             turn_id: turn_id.clone(),
-            snapshot_hash: self.base_policy_hash.clone(),
+            snapshot_hash: self.run_snapshot_hash(run_id)?,
             inputs: vec![
                 ModelInput {
                     role: ModelInputRole::User,
@@ -1985,6 +2293,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             ),
         ];
         if streamed_message.is_none() {
+            let snapshot_hash = self.run_snapshot_hash(run_id)?;
             events.push(self.proposal_with_id(
                 EventId::generate(),
                 scope,
@@ -1994,7 +2303,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 DomainEvent::MessageStarted {
                     message_id: message_id.clone(),
                     model_call_ref: model_call_ref.clone(),
-                    snapshot_hash: self.base_policy_hash.clone(),
+                    snapshot_hash,
                     stream_generation: STREAM_GENERATION,
                     stream_policy_version: STREAM_POLICY_VERSION,
                     content_type: MessageContentType::Text,
@@ -2446,6 +2755,30 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             }))
     }
 
+    fn run_snapshot_hash(&self, run_id: &RunId) -> Result<Sha256Digest, EngineError> {
+        let events = self.run_events(run_id)?;
+        let resolved = events.iter().find_map(|event| match &event.event {
+            DomainEvent::RunSnapshotResolved {
+                snapshot,
+                snapshot_hash,
+            } => Some((snapshot, snapshot_hash)),
+            _ => None,
+        });
+        let started = events.iter().find_map(|event| match &event.event {
+            DomainEvent::RunStarted { snapshot_hash } => Some(snapshot_hash),
+            _ => None,
+        });
+        let (snapshot, resolved_hash) =
+            resolved.ok_or_else(|| EngineError::RunSnapshotMissing(run_id.clone()))?;
+        let started_hash =
+            started.ok_or_else(|| EngineError::RunSnapshotMissing(run_id.clone()))?;
+        let computed_hash = snapshot.digest().map_err(EngineError::serialization)?;
+        if &computed_hash != resolved_hash || resolved_hash != started_hash {
+            return Err(EngineError::RunSnapshotHashMismatch(run_id.clone()));
+        }
+        Ok(computed_hash)
+    }
+
     fn active_call_refs(events: &[EventEnvelope]) -> Vec<CallRef> {
         Self::active_calls(events).into_keys().collect()
     }
@@ -2728,8 +3061,9 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 _ => {}
             }
         }
+        let all_event_refs: Vec<_> = events.iter().collect();
         let origin_blocks = match &artifact_ref {
-            Some(artifact_ref) => Self::origin_blocks(&run_events, artifact_ref)?,
+            Some(artifact_ref) => Self::origin_blocks(&all_event_refs, artifact_ref)?,
             None => Vec::new(),
         };
         let error = run_events.iter().find_map(|event| match &event.event {
@@ -3416,12 +3750,18 @@ pub enum EngineError {
     OwnerStateCorrupt,
     #[error("text submission requires Thread scope")]
     SubmitRequiresThreadScope,
+    #[error("run continuation requires Thread scope")]
+    ContinueRequiresThreadScope,
     #[error("run stop requires Thread scope")]
     StopRequiresThreadScope,
     #[error("user input must not be empty")]
     EmptyUserInput,
     #[error("committed run cannot be located from its receipt")]
     CommittedRunMissing,
+    #[error("run {0} has no immutable snapshot")]
+    RunSnapshotMissing(RunId),
+    #[error("run {0} snapshot hash does not match its resolved snapshot and activation")]
+    RunSnapshotHashMismatch(RunId),
     #[error("run {run_id} has {termination_count} termination records")]
     RunNotClosed {
         run_id: RunId,
@@ -3429,6 +3769,20 @@ pub enum EngineError {
     },
     #[error("run {0} does not belong to the command scope")]
     RunScopeMismatch(RunId),
+    #[error("run {0} must have exactly one termination before continuation")]
+    ContinuationRequiresClosedPredecessor(RunId),
+    #[error("run {0} has an unresolved external side effect and cannot continue")]
+    ContinuationBlockedByUnknownExternalEffect(RunId),
+    #[error("run {0} was not terminated by runtime recovery")]
+    PredecessorIsNotRecoveryEligible(RunId),
+    #[error("run {0} has no recoverable user input")]
+    ContinuationInputMissing(RunId),
+    #[error("run {0} recoverable user input is not valid UTF-8")]
+    ContinuationInputInvalidUtf8(RunId),
+    #[error("run {0} recoverable user input does not match its committed hash")]
+    ContinuationInputHashMismatch(RunId),
+    #[error("run {0} recoverable user input has no validated lineage root")]
+    ContinuationInputLineageMissing(RunId),
     #[error("run {0} is already terminal")]
     RunAlreadyTerminal(RunId),
     #[error("run {0} already has a stop request")]

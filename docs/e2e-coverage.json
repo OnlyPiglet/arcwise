@@ -232,6 +232,7 @@
       "executionProfile": "runtime-hermetic",
       "testTargets": [
         {"package": "arcwise-runtime", "testTarget": "e2e_recovery", "testFunction": "recovery_aborts_model_wait_and_rejects_the_late_worker_result"},
+        {"package": "arcwise-runtime", "testTarget": "e2e_recovery", "testFunction": "user_confirmed_recovery_creates_a_new_run_snapshot_with_a_predecessor_link"},
         {"package": "arcwise-runtime", "testTarget": "e2e_recovery", "testFunction": "recovery_marks_dispatched_mutating_tool_unknown_and_rejects_late_success"}
       ],
       "evidenceBundle": null
@@ -244,6 +245,7 @@
       "requirements": ["EVT-003", "EVT-004", "SES-015", "SES-025", "REC-002", "REC-003", "REC-008"],
       "executionProfile": "runtime-hermetic",
       "testTargets": [
+        {"package": "arcwise-runtime", "testTarget": "e2e_recovery", "testFunction": "user_confirmed_recovery_creates_a_new_run_snapshot_with_a_predecessor_link"},
         {"package": "arcwise-runtime", "testTarget": "e2e_recovery", "testFunction": "run_message_and_artifact_projection_rebuilds_from_ledger_with_same_hash"},
         {"package": "arcwise-runtime", "testTarget": "projection_blocking", "testFunction": "corrupted_or_incompatible_projection_blocks_writes_until_ledger_rebuild_succeeds"}
       ],

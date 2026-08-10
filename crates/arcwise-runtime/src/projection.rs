@@ -3,14 +3,14 @@ use std::collections::BTreeMap;
 use arcwise_contracts::{
     ArtifactAudience, ArtifactRef, ArtifactRole, CallRef, CheckpointRef, CommitPosition,
     DomainEvent, ErrorCode, EventEnvelope, EventScope, LineageNodeId, MessageContentType,
-    MessageId, RunId, RunStatus, RunTermination, Sha256Digest, ThreadId, TurnId,
+    MessageId, RunId, RunSnapshot, RunStatus, RunTermination, Sha256Digest, ThreadId, TurnId,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::{ReducerError, RunProjection};
 
-pub const PROJECTION_VERSION: u64 = 2;
+pub const PROJECTION_VERSION: u64 = 3;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -45,6 +45,8 @@ pub struct RunView {
     pub run_id: RunId,
     pub thread_id: ThreadId,
     pub turn_id: TurnId,
+    pub snapshot_hash: Sha256Digest,
+    pub snapshot: Option<RunSnapshot>,
     pub status: RunStatus,
     pub termination: Option<RunTermination>,
 }
@@ -103,10 +105,11 @@ pub fn build_projection(events: &[EventEnvelope]) -> Result<ProjectionSnapshot, 
         let Some(run_id) = envelope.run_id.as_ref() else {
             continue;
         };
-        if matches!(envelope.event, DomainEvent::RunStarted { .. }) {
-            if runs.contains_key(run_id) {
-                return Err(ProjectionError::DuplicateRun(run_id.clone()));
-            }
+        if matches!(
+            envelope.event,
+            DomainEvent::RunSnapshotResolved { .. } | DomainEvent::RunStarted { .. }
+        ) && !runs.contains_key(run_id)
+        {
             let thread_id = match &envelope.scope {
                 EventScope::Thread(thread_id) => thread_id.clone(),
                 EventScope::Profile(_) | EventScope::Workspace(_) | EventScope::Session(_) => {
@@ -127,14 +130,21 @@ pub fn build_projection(events: &[EventEnvelope]) -> Result<ProjectionSnapshot, 
 
     let runs: Vec<_> = runs
         .into_values()
-        .map(|run| RunView {
-            run_id: run.run_id().clone(),
-            thread_id: run.thread_id().clone(),
-            turn_id: run.turn_id().clone(),
-            status: run.status(),
-            termination: run.termination().cloned(),
+        .map(|run| {
+            Ok(RunView {
+                run_id: run.run_id().clone(),
+                thread_id: run.thread_id().clone(),
+                turn_id: run.turn_id().clone(),
+                snapshot_hash: run
+                    .snapshot_hash()
+                    .cloned()
+                    .ok_or_else(|| ProjectionError::RunMissingSnapshot(run.run_id().clone()))?,
+                snapshot: run.snapshot().cloned(),
+                status: run.status(),
+                termination: run.termination().cloned(),
+            })
         })
-        .collect();
+        .collect::<Result<_, ProjectionError>>()?;
     let messages: Vec<_> = messages.into_values().collect();
     let artifacts: Vec<_> = artifacts.into_values().collect();
     let as_of_commit_position = events.last().map(|event| event.commit_position);
@@ -486,6 +496,8 @@ pub enum ProjectionError {
     RunOutsideThread(RunId),
     #[error("run {0} has no Turn")]
     RunMissingTurn(RunId),
+    #[error("run {0} has no snapshot hash")]
+    RunMissingSnapshot(RunId),
     #[error("message {0} was created more than once")]
     DuplicateMessage(MessageId),
     #[error("message {0} does not exist")]

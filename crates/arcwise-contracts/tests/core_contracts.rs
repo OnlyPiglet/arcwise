@@ -1,6 +1,7 @@
 use arcwise_contracts::{
-    ActorRef, EventId, ExternalSideEffectStatus, RunId, RunStatus, RunTermination,
-    RunTerminationKind, TextRange, ThreadId, Timestamp, TurnId,
+    ActorRef, CheckpointRef, ContinuationReason, ContinuationRef, EventId,
+    ExternalSideEffectStatus, MessageId, RunId, RunSnapshot, RunStatus, RunTermination,
+    RunTerminationKind, Sha256Digest, TextRange, ThreadId, Timestamp, TurnId,
 };
 
 #[test]
@@ -70,6 +71,35 @@ fn typed_ids_remain_distinct_at_compile_time_and_serialize_transparently() {
     assert_eq!(serde_json::to_string(&turn).into_valid(), "\"turn-01\"");
 }
 
+#[test]
+fn run_snapshot_digest_covers_the_recovery_predecessor_and_checkpoint() {
+    let snapshot = RunSnapshot {
+        snapshot_version: 1,
+        base_agent_policy_hash: Sha256Digest::hash_bytes(b"policy"),
+        input_message_id: MessageId::parse("message-original-input").into_valid(),
+        input_content_hash: Sha256Digest::hash_bytes(b"question"),
+        continuation: Some(ContinuationRef {
+            reason: ContinuationReason::RuntimeRecovery,
+            predecessor_run_id: RunId::parse("run-interrupted").into_valid(),
+            adopted_checkpoint_ref: Some(CheckpointRef::parse("checkpoint-durable").into_valid()),
+            adopted_message_ids: vec![MessageId::parse("message-original-input").into_valid()],
+            created_by: ActorRef::User {
+                subject_id: "local-user".to_owned(),
+            },
+        }),
+    };
+
+    let digest = snapshot.digest().into_valid();
+    assert_eq!(digest, snapshot.digest().into_valid());
+    let mut changed = snapshot.clone();
+    changed
+        .continuation
+        .as_mut()
+        .into_present()
+        .predecessor_run_id = RunId::parse("run-other").into_valid();
+    assert_ne!(digest, changed.digest().into_valid());
+}
+
 trait IntoValid<T> {
     fn into_valid(self) -> T;
 }
@@ -80,6 +110,22 @@ impl<T, E: core::fmt::Debug> IntoValid<T> for Result<T, E> {
             Ok(value) => value,
             Err(error) => {
                 eprintln!("unexpected error: {error:?}");
+                std::process::abort();
+            }
+        }
+    }
+}
+
+trait IntoPresent<T> {
+    fn into_present(self) -> T;
+}
+
+impl<T> IntoPresent<T> for Option<T> {
+    fn into_present(self) -> T {
+        match self {
+            Some(value) => value,
+            None => {
+                eprintln!("expected a value");
                 std::process::abort();
             }
         }

@@ -1,6 +1,6 @@
 # Arcwise 端到端自动化测试策略
 
-状态：Normative v1.16
+状态：Normative v1.17
 日期：2026-08-10
 架构定义：[architecture.md](architecture.md)
 功能范围：[feature-checklist.md](feature-checklist.md)
@@ -112,7 +112,7 @@ Harness 不得自动接受新 golden、删除失败断言、创建永远通过�
 | `E2E-PROV-003` | `PROV-009`, `PROV-031`, `PROV-032`, `PROV-033` | 单 Tool Run 的 deliverable 经 Observation、Tool 输入和 Message contribution 逐层回到合法 roots；节点、边、range mapping、producer Trace 与 content hash 精确匹配 fixture |
 | `E2E-PROV-004` | `PROV-020`, `PROV-033`, `INV-016` | 未知 parent、指向未来 commit 的 parent、self-edge、cycle 或非法 root 任一出现时，原子事件批和 publication 均失败且不留下部分 lineage |
 | `E2E-REC-001` | `SES-015`, `SES-017`, `SES-020`, `SES-021` | commit 后、客户端确认前杀进程；重启 replay 不重复领域效果 |
-| `E2E-REC-002` | `SES-015`, `SES-025`, `RUN-015`, `RUN-020`, `REC-003`, `REC-005`, `REC-006` | model/Tool 边界杀进程；旧 active Run 得到唯一终态且不自动变回 running，安全 checkpoint 只能创建带 predecessor 的新 recovery Run；outcome_unknown 只能查询、补录带来源结果或放弃 |
+| `E2E-REC-002` | `SES-015`, `SES-025`, `RUN-015`, `RUN-020`, `REC-003`, `REC-005`, `REC-006` | model/Tool 边界杀进程；旧 active Run 得到唯一终态且不自动变回 running；用户确认后只从 hash、Unicode 长度和 lineage 均可验证的输入/checkpoint 创建带 predecessor 和新 immutable Snapshot 的 recovery Run，重复 continue command 不重复模型效果；outcome_unknown 阻止新 Run/调用，只能查询、补录带来源结果或放弃 |
 | `E2E-REC-003` | `EVT-003`, `EVT-004`, `SES-015`, `SES-025`, `REC-002`, `REC-003`, `REC-008` | 删除全部可重建 projection/checkpoint 后只从 Ledger replay，领域投影与原 state hash 一致；分别注入 checkpoint 损坏、reducer version 不兼容和 hash mismatch，store 明确 blocked 且不能从 recovery database、客户端缓存或旧投影继续写；中断的旧 Run 仍只有一个真实终态，继续操作创建新 run ID/Snapshot，未知外部结果保持 outcome_unknown |
 | `E2E-KEY-001` | `KEY-001`, `KEY-002`, `KEY-003`, `STORE-002`, `STORE-004`, `OBS-004` | 对当前切片已经启用的每种受保护 payload 类型参数化运行；Phase 0 至少覆盖 Message、UserInput 和 Tool result，后续 Source、Context、Artifact、Voice 各自在启用前加入同一矩阵。获权操作可解包且跨 Session/purpose 请求被拒绝；SQLite、Ledger、blob metadata、迁移备份、普通 RPC、环境、日志、诊断和测试报告只出现 opaque ref。secure store locked/corrupt 明确失败且不生成替代 key；在销毁与 receipt 前后杀进程后操作幂等收敛，密文不可再解密，旧 migration/rollback backup 不能复活已销毁 key |
 | `E2E-MIGRATE-001` | `STORE-001`, `STORE-002`, `STORE-004`, `KEY-002`, `KEY-003`, `EVT-003`, `REC-002` | 从冻结的 prior-schema fixture 升级；首次稳定发布后，矩阵必须覆盖声明支持的每个旧 release fixture。先锁住写入并生成只含 Ledger、密文和 opaque key refs 的加密备份，再运行领域版本化解码/重建和完整性检查；成功后 ledger/projection/payload hash 与预期一致。分别在 backup、schema/data migration、rebuild、integrity 和切换版本前后故障注入，必须回滚或保持 blocked，所有写命令失败且无半迁移事实；恢复备份也不能恢复测试中已销毁的 key |

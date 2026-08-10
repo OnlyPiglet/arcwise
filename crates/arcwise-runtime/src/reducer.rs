@@ -1,4 +1,6 @@
-use arcwise_contracts::{DomainEvent, RunId, RunStatus, RunTermination, ThreadId, TurnId};
+use arcwise_contracts::{
+    DomainEvent, RunId, RunSnapshot, RunStatus, RunTermination, Sha256Digest, ThreadId, TurnId,
+};
 use thiserror::Error;
 
 #[derive(Clone, Debug)]
@@ -6,6 +8,8 @@ pub struct RunProjection {
     run_id: RunId,
     thread_id: ThreadId,
     turn_id: TurnId,
+    snapshot_hash: Option<Sha256Digest>,
+    snapshot: Option<RunSnapshot>,
     status: RunStatus,
     termination: Option<RunTermination>,
 }
@@ -17,6 +21,8 @@ impl RunProjection {
             run_id,
             thread_id,
             turn_id,
+            snapshot_hash: None,
+            snapshot: None,
             status: RunStatus::Queued,
             termination: None,
         }
@@ -24,7 +30,33 @@ impl RunProjection {
 
     pub fn fold(&mut self, event: &DomainEvent) -> Result<(), ReducerError> {
         match event {
-            DomainEvent::RunStarted { .. } => {
+            DomainEvent::RunSnapshotResolved {
+                snapshot,
+                snapshot_hash,
+            } => {
+                if self.termination.is_some() {
+                    return Err(ReducerError::RunAlreadyTerminal(self.run_id.clone()));
+                }
+                if self.snapshot.is_some() || self.snapshot_hash.is_some() {
+                    return Err(ReducerError::RunSnapshotAlreadyResolved(
+                        self.run_id.clone(),
+                    ));
+                }
+                if self.status != RunStatus::Queued {
+                    return Err(ReducerError::RunSnapshotResolvedAfterActivation(
+                        self.run_id.clone(),
+                    ));
+                }
+                let computed = snapshot
+                    .digest()
+                    .map_err(|error| ReducerError::InvalidRunSnapshot(error.to_string()))?;
+                if &computed != snapshot_hash {
+                    return Err(ReducerError::RunSnapshotHashMismatch(self.run_id.clone()));
+                }
+                self.snapshot_hash = Some(snapshot_hash.clone());
+                self.snapshot = Some(snapshot.clone());
+            }
+            DomainEvent::RunStarted { snapshot_hash } => {
                 if self.termination.is_some() {
                     return Err(ReducerError::RunAlreadyTerminal(self.run_id.clone()));
                 }
@@ -33,6 +65,13 @@ impl RunProjection {
                         from: self.status,
                         to: RunStatus::Running,
                     });
+                }
+                if let Some(resolved_hash) = &self.snapshot_hash {
+                    if resolved_hash != snapshot_hash {
+                        return Err(ReducerError::RunSnapshotHashMismatch(self.run_id.clone()));
+                    }
+                } else {
+                    self.snapshot_hash = Some(snapshot_hash.clone());
                 }
                 self.status = RunStatus::Running;
             }
@@ -113,6 +152,16 @@ impl RunProjection {
     }
 
     #[must_use]
+    pub fn snapshot_hash(&self) -> Option<&Sha256Digest> {
+        self.snapshot_hash.as_ref()
+    }
+
+    #[must_use]
+    pub fn snapshot(&self) -> Option<&RunSnapshot> {
+        self.snapshot.as_ref()
+    }
+
+    #[must_use]
     pub fn termination(&self) -> Option<&RunTermination> {
         self.termination.as_ref()
     }
@@ -152,6 +201,14 @@ fn valid_nonterminal_transition(from: RunStatus, to: RunStatus) -> bool {
 pub enum ReducerError {
     #[error("run {0} already has a terminal event")]
     RunAlreadyTerminal(RunId),
+    #[error("run {0} snapshot was resolved more than once")]
+    RunSnapshotAlreadyResolved(RunId),
+    #[error("run {0} snapshot was resolved after activation")]
+    RunSnapshotResolvedAfterActivation(RunId),
+    #[error("run {0} snapshot hash does not match its content or activation")]
+    RunSnapshotHashMismatch(RunId),
+    #[error("run snapshot is invalid: {0}")]
+    InvalidRunSnapshot(String),
     #[error("invalid run transition from {from:?} to {to:?}")]
     InvalidTransition { from: RunStatus, to: RunStatus },
     #[error("terminal status {0:?} requires a typed run termination")]

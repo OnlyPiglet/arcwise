@@ -1,8 +1,8 @@
 use arcwise_contracts::{
     ActorRef, DerivationEdge, DerivationEdgeId, DerivationRelation, DomainEvent, EventId,
     ExternalSideEffectStatus, LineageMapping, LineageNode, LineageNodeId, LineageNodeKind,
-    LineageSelector, RunId, RunStatus, RunTermination, RunTerminationKind, Sha256Digest, TextRange,
-    ThreadId, Timestamp, TraceEventId, TraceRef, TurnId,
+    LineageSelector, MessageId, RunId, RunSnapshot, RunStatus, RunTermination, RunTerminationKind,
+    Sha256Digest, TextRange, ThreadId, Timestamp, TraceEventId, TraceRef, TurnId,
 };
 use arcwise_runtime::{LineageGraph, RunProjection};
 
@@ -97,6 +97,39 @@ fn a_run_projection_accepts_exactly_one_termination() {
             .is_err()
     );
     assert_eq!(projection.termination_count(), 1);
+}
+
+#[test]
+fn a_run_projection_rejects_snapshot_activation_hash_mismatch() {
+    let run_id = RunId::parse("run-snapshot").into_valid();
+    let mut projection = RunProjection::new(
+        run_id,
+        ThreadId::parse("thread-snapshot").into_valid(),
+        TurnId::parse("turn-snapshot").into_valid(),
+    );
+    let snapshot = RunSnapshot {
+        snapshot_version: 1,
+        base_agent_policy_hash: Sha256Digest::hash_bytes(b"policy"),
+        input_message_id: MessageId::parse("message-snapshot").into_valid(),
+        input_content_hash: Sha256Digest::hash_bytes(b"input"),
+        continuation: None,
+    };
+    let snapshot_hash = snapshot.digest().into_valid();
+    projection
+        .fold(&DomainEvent::RunSnapshotResolved {
+            snapshot,
+            snapshot_hash,
+        })
+        .into_valid();
+
+    assert!(
+        projection
+            .fold(&DomainEvent::RunStarted {
+                snapshot_hash: Sha256Digest::hash_bytes(b"different"),
+            })
+            .is_err()
+    );
+    assert_eq!(projection.status(), RunStatus::Queued);
 }
 
 fn node(id: &str, kind: LineageNodeKind, length: u64) -> LineageNode {

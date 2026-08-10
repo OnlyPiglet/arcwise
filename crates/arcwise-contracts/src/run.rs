@@ -3,9 +3,41 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::{
-    ArtifactRef, CallRef, CheckpointRef, ErrorRef, EventId, ExternalOperationRef, PayloadRef,
-    Sha256Digest, Timestamp,
+    ArtifactRef, CallRef, CheckpointRef, ErrorRef, EventId, ExternalOperationRef, MessageId,
+    PayloadRef, RunId, Sha256Digest, Timestamp,
 };
+
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContinuationReason {
+    RuntimeRecovery,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContinuationRef {
+    pub reason: ContinuationReason,
+    pub predecessor_run_id: RunId,
+    pub adopted_checkpoint_ref: Option<CheckpointRef>,
+    pub adopted_message_ids: Vec<MessageId>,
+    pub created_by: ActorRef,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunSnapshot {
+    pub snapshot_version: u64,
+    pub base_agent_policy_hash: Sha256Digest,
+    pub input_message_id: MessageId,
+    pub input_content_hash: Sha256Digest,
+    pub continuation: Option<ContinuationRef>,
+}
+
+impl RunSnapshot {
+    pub fn digest(&self) -> Result<Sha256Digest, serde_json::Error> {
+        serde_json::to_vec(self).map(|bytes| Sha256Digest::hash_bytes(&bytes))
+    }
+}
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]

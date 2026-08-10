@@ -1,6 +1,6 @@
 # Arcwise 双版本模块架构
 
-状态：Draft v3.24（架构层、组件分工与交付门禁已确认）
+状态：Draft v3.25（架构层、组件分工与交付门禁已确认）
 日期：2026-08-10
 架构单一事实源：本文档
 已确认组件分工：`CO1-CO48`
@@ -1609,6 +1609,8 @@ Tool terminal failure event 必须保留 Tool 返回的稳定错误码、映射�
 恢复状态全部来自 Canonical Event Ledger、可校验 checkpoint 和确定性 projection，不建立独立 recovery database、恢复日志真相或客户端 shadow state。Events 负责 replay 事实并发现未闭合对象；Session 负责验证 checkpoint、Thread 水位与 continuation eligibility；Runtime 负责给中断的旧 Run 生成恰好一个符合已知事实的 `RunTermination`，以及在用户明确继续后创建新 Run。无法证明 Tool 或其他外部副作用成功、失败或未发生时，终态必须保留 `outcome_unknown`；恢复代码不得根据超时、进程退出或缺少 receipt 猜测结果。
 
 恢复 owner 对每个未闭合 Run 在一个 transaction 中先写活动 Model/Tool call 的 aborted terminal event，再写 `run.recovery_aborted` 和唯一的 `RuntimeFailure/Aborted` termination。`run.recovery_aborted` 固定稳定 reason code 与 interrupted call refs；写 Tool 已 dispatch 但没有可信 receipt 时，Tool aborted event 与 Run termination 都记录 `outcome_unknown`。恢复完成后到达的旧 worker result 必须在 owner 接纳前发现 Run 已 terminal 并丢弃，不能追加 call success、Observation、第二次模型请求、Artifact 或另一个 termination。
+
+Phase 0 已实现第一条用户确认的 recovery continuation：`ContinueRunCommand` 只接受已由恢复扫描终止、与命令处于同一 Thread、且不存在 `outcome_unknown` 的 predecessor。Runtime 从受保护 payload store 重新读取并校验原始 User Message 的正文 hash、Unicode 长度和 CapturedSource lineage，创建新的 Run/Turn/ModelCall、新的 `RunSnapshotResolved` 和 `RunStarted`，并在 snapshot 内保存 `RuntimeRecovery`、predecessor 和采用的 Message；旧 Run 不追加第二个 start 或 termination。当前 provider-independent 路径诚实地从已封存原始输入重新执行，因此不把旧的 partial stream checkpoint 标成已采用；旧 checkpoint 仍保留在 predecessor termination 中。公共 projection v3 直接暴露 snapshot/hash/continuation，跨 Run 的 outcome lineage 从全 Ledger 节点解析，客户端不能自行拼接 predecessor 关系。查询、带 Source 的外部结果补录、放弃 `outcome_unknown`，以及采用 provider 可验证 checkpoint 的 continuation 仍属于后续切片，相关 E2E 场景保持 `incomplete`。
 
 ### 9.3 HITL、暂停与恢复
 

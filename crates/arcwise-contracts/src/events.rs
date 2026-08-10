@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     ActorRef, CallRef, CheckpointRef, ClientInstanceId, CommandId, DerivationEdge, EventId,
     ExternalSideEffectStatus, IdempotencyKey, LineageNode, MessageId, PayloadRef, ProfileId,
-    RequestId, RunId, RunStatus, RunTermination, SerializedError, SessionId, Sha256Digest,
-    ThreadId, Timestamp, ToolEffectClass, TurnId, UserActionId, WorkspaceId,
+    RequestId, RunId, RunSnapshot, RunStatus, RunTermination, SerializedError, SessionId,
+    Sha256Digest, ThreadId, Timestamp, ToolEffectClass, TurnId, UserActionId, WorkspaceId,
 };
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
@@ -74,6 +74,7 @@ pub enum EventScope {
 #[serde(rename_all = "snake_case")]
 pub enum UserActionKind {
     StopRun,
+    ContinueRun,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
@@ -102,6 +103,10 @@ pub enum DomainEvent {
         payload_ref: PayloadRef,
         content_hash: Sha256Digest,
         content_code_point_length: u64,
+    },
+    RunSnapshotResolved {
+        snapshot: RunSnapshot,
+        snapshot_hash: Sha256Digest,
     },
     RunStarted {
         snapshot_hash: Sha256Digest,

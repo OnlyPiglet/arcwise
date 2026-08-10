@@ -6,16 +6,17 @@ use std::sync::{
 use std::time::Duration;
 
 use arcwise_contracts::{
-    CallRef, ClientInstanceId, CommandEnvelope, CommandId, DiagnosticQuery, DiagnosticStatus,
-    DomainEvent, EventScope, ExternalEffectState, IdempotencyKey, ModelDirective, ModelFailure,
-    ModelRequest, ModelResponse, ModelStreamEvent, ModelUsage, OperationKind, RequestId, RunId,
-    RunStatus, RunTerminationKind, SessionId, SubmitTextCommand, ThreadId, ToolDescriptor,
-    ToolEffectClass, ToolFailure, ToolOutput, ToolRequest,
+    CallRef, ClientInstanceId, CommandEnvelope, CommandId, ContinuationReason, ContinueRunCommand,
+    DiagnosticQuery, DiagnosticStatus, DomainEvent, EventScope, ExternalEffectState,
+    IdempotencyKey, ModelDirective, ModelFailure, ModelRequest, ModelResponse, ModelStreamEvent,
+    ModelUsage, OperationKind, RequestId, RunId, RunStatus, RunTerminationKind, SessionId,
+    SubmitTextCommand, ThreadId, ToolDescriptor, ToolEffectClass, ToolFailure, ToolOutput,
+    ToolRequest,
 };
 use arcwise_providers::{CancellationToken, ModelEventStream, ModelProvider, ScriptedProvider};
 use arcwise_runtime::{
-    DiagnosticStore, Engine, InMemoryKeyStore, ProtectedPayloadStore, SqliteLedger, ToolExecutor,
-    ToolRegistry,
+    DiagnosticStore, Engine, EngineError, InMemoryKeyStore, ProtectedPayloadStore, SqliteLedger,
+    ToolExecutor, ToolRegistry, build_projection,
 };
 use serde_json::json;
 
@@ -157,6 +158,108 @@ fn recovery_aborts_model_wait_and_rejects_the_late_worker_result() {
 }
 
 #[test]
+fn user_confirmed_recovery_creates_a_new_run_snapshot_with_a_predecessor_link() {
+    let directory = tempfile::tempdir().into_valid();
+    let ledger = Arc::new(SqliteLedger::open_in_memory().into_valid());
+    let keys = Arc::new(InMemoryKeyStore::new());
+    let payloads =
+        Arc::new(ProtectedPayloadStore::new(directory.path(), ledger.clone(), keys).into_valid());
+    let (started_tx, started_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let blocked_provider = Arc::new(RecoveryBlockingProvider::new(started_tx, release_rx));
+    let diagnostics = Arc::new(DiagnosticStore::open_in_memory().into_valid());
+    let active_engine = Arc::new(Engine::new(
+        ledger.clone(),
+        payloads.clone(),
+        blocked_provider,
+        b"policy".to_vec(),
+        diagnostics.clone(),
+    ));
+    let submit_command = generated_submit_command("continue from durable input");
+    let worker_engine = active_engine.clone();
+    let worker_command = submit_command.clone();
+    let worker = std::thread::spawn(move || worker_engine.submit_text(&worker_command));
+
+    let (predecessor_run_id, _) = started_rx.recv_timeout(Duration::from_secs(5)).into_valid();
+    let continuation_provider = Arc::new(ScriptedProvider::new(vec![Ok(ModelResponse {
+        provider_request_id: "provider-recovery-continuation".to_owned(),
+        directive: ModelDirective::FinalText {
+            content: "continued answer".to_owned(),
+        },
+        usage: ModelUsage::default(),
+    })]));
+    let recovery_engine = Engine::new(
+        ledger.clone(),
+        payloads,
+        continuation_provider.clone(),
+        b"policy".to_vec(),
+        diagnostics,
+    );
+    let recovered = recovery_engine.recover_incomplete_runs().into_valid();
+    assert_eq!(recovered.len(), 1);
+    release_tx.send(()).into_valid();
+    let late_outcome = worker.join().into_valid().into_valid();
+    assert_eq!(late_outcome.run_id, predecessor_run_id);
+
+    let continue_command = generated_continue_command(&submit_command, predecessor_run_id.clone());
+    let continued = recovery_engine.continue_run(&continue_command).into_valid();
+    assert_ne!(continued.run_id, predecessor_run_id);
+    assert_eq!(
+        continued.termination.kind,
+        RunTerminationKind::NormalCompletion
+    );
+    assert_eq!(continuation_provider.request_count(), 1);
+    assert_eq!(
+        recovery_engine.continue_run(&continue_command).into_valid(),
+        continued
+    );
+    assert_eq!(continuation_provider.request_count(), 1);
+
+    let events = ledger.replay(None, 500).into_valid();
+    assert_eq!(termination_count(&events, &predecessor_run_id), 1);
+    assert_eq!(termination_count(&events, &continued.run_id), 1);
+    assert_eq!(run_started_count(&events, &predecessor_run_id), 1);
+    assert_eq!(run_started_count(&events, &continued.run_id), 1);
+    let (snapshot, snapshot_hash) = events
+        .iter()
+        .find_map(|event| {
+            (event.run_id.as_ref() == Some(&continued.run_id))
+                .then_some(&event.event)
+                .and_then(|event| match event {
+                    DomainEvent::RunSnapshotResolved {
+                        snapshot,
+                        snapshot_hash,
+                    } => Some((snapshot, snapshot_hash)),
+                    _ => None,
+                })
+        })
+        .into_present();
+    assert_eq!(&snapshot.digest().into_valid(), snapshot_hash);
+    let continuation = snapshot.continuation.as_ref().into_present();
+    assert_eq!(continuation.reason, ContinuationReason::RuntimeRecovery);
+    assert_eq!(continuation.predecessor_run_id, predecessor_run_id);
+    assert_eq!(continuation.adopted_checkpoint_ref, None);
+    assert!(events.iter().all(|event| {
+        event.run_id.as_ref() != Some(&continued.run_id)
+            || !matches!(
+                &event.event,
+                DomainEvent::MessageStarted {
+                    snapshot_hash: message_snapshot_hash,
+                    ..
+                } if message_snapshot_hash != snapshot_hash
+            )
+    }));
+    let projection = build_projection(&events).into_valid();
+    let continued_view = projection
+        .runs
+        .iter()
+        .find(|run| run.run_id == continued.run_id)
+        .into_present();
+    assert_eq!(&continued_view.snapshot_hash, snapshot_hash);
+    assert_eq!(continued_view.snapshot.as_ref(), Some(snapshot));
+}
+
+#[test]
 fn recovery_aborts_an_open_stream_at_its_last_durable_checkpoint() {
     let directory = tempfile::tempdir().into_valid();
     let ledger = Arc::new(SqliteLedger::open_in_memory().into_valid());
@@ -176,7 +279,8 @@ fn recovery_aborts_an_open_stream_at_its_last_durable_checkpoint() {
     ));
     let command = generated_submit_command("recover open stream");
     let worker_engine = active_engine.clone();
-    let worker = std::thread::spawn(move || worker_engine.submit_text(&command));
+    let worker_command = command.clone();
+    let worker = std::thread::spawn(move || worker_engine.submit_text(&worker_command));
 
     let run_id = durable_rx.recv_timeout(Duration::from_secs(5)).into_valid();
     let before_recovery = ledger.replay(None, 300).into_valid();
@@ -196,10 +300,17 @@ fn recovery_aborts_an_open_stream_at_its_last_durable_checkpoint() {
         0
     );
 
+    let continuation_provider = Arc::new(ScriptedProvider::new(vec![Ok(ModelResponse {
+        provider_request_id: "provider-after-open-stream-recovery".to_owned(),
+        directive: ModelDirective::FinalText {
+            content: "fresh answer after restart".to_owned(),
+        },
+        usage: ModelUsage::default(),
+    })]));
     let recovery_engine = Engine::new(
         ledger.clone(),
         payloads,
-        Arc::new(ScriptedProvider::new(Vec::new())),
+        continuation_provider.clone(),
         b"policy".to_vec(),
         diagnostics,
     );
@@ -223,6 +334,26 @@ fn recovery_aborts_an_open_stream_at_its_last_durable_checkpoint() {
     let late_outcome = worker.join().into_valid().into_valid();
     assert_eq!(late_outcome.termination, recovered[0].termination);
     assert_eq!(termination_count(&recovered_events, &run_id), 1);
+
+    let continued = recovery_engine
+        .continue_run(&generated_continue_command(&command, run_id.clone()))
+        .into_valid();
+    assert_ne!(continued.run_id, run_id);
+    assert_eq!(continuation_provider.request_count(), 1);
+    let after_continuation = ledger.replay(None, 500).into_valid();
+    let continuation = after_continuation
+        .iter()
+        .find_map(|event| match &event.event {
+            DomainEvent::RunSnapshotResolved { snapshot, .. }
+                if event.run_id.as_ref() == Some(&continued.run_id) =>
+            {
+                snapshot.continuation.as_ref()
+            }
+            _ => None,
+        })
+        .into_present();
+    assert_eq!(continuation.predecessor_run_id, run_id);
+    assert_eq!(continuation.adopted_checkpoint_ref, None);
 }
 
 #[test]
@@ -258,7 +389,8 @@ fn recovery_marks_dispatched_mutating_tool_unknown_and_rejects_late_success() {
     );
     let command = generated_submit_command("recover tool boundary");
     let worker_engine = active_engine.clone();
-    let worker = std::thread::spawn(move || worker_engine.submit_text(&command));
+    let worker_command = command.clone();
+    let worker = std::thread::spawn(move || worker_engine.submit_text(&worker_command));
 
     let (run_id, tool_call_ref) = started_rx.recv_timeout(Duration::from_secs(5)).into_valid();
     let recovery_provider = Arc::new(ScriptedProvider::new(Vec::new()));
@@ -304,6 +436,19 @@ fn recovery_marks_dispatched_mutating_tool_unknown_and_rejects_late_success() {
     assert_eq!(provider.request_count(), 1);
     assert_eq!(recovery_provider.request_count(), 0);
     assert_eq!(tool.request_count(), 1);
+    let event_count_before_blocked_continue = ledger.event_count().into_valid();
+    let continuation_error = recovery_engine
+        .continue_run(&generated_continue_command(&command, run_id.clone()))
+        .into_error();
+    assert!(matches!(
+        continuation_error,
+        EngineError::ContinuationBlockedByUnknownExternalEffect(blocked) if blocked == run_id
+    ));
+    assert_eq!(recovery_provider.request_count(), 0);
+    assert_eq!(
+        ledger.event_count().into_valid(),
+        event_count_before_blocked_continue
+    );
     let events = ledger.replay(None, 300).into_valid();
     assert_eq!(termination_count(&events, &run_id), 1);
     assert_eq!(
@@ -627,6 +772,16 @@ fn termination_count(events: &[arcwise_contracts::EventEnvelope], run_id: &RunId
         .count()
 }
 
+fn run_started_count(events: &[arcwise_contracts::EventEnvelope], run_id: &RunId) -> usize {
+    events
+        .iter()
+        .filter(|event| {
+            event.run_id.as_ref() == Some(run_id)
+                && matches!(event.event, DomainEvent::RunStarted { .. })
+        })
+        .count()
+}
+
 fn fixed_submit_command() -> CommandEnvelope<SubmitTextCommand> {
     CommandEnvelope {
         request_id: RequestId::parse("request-recovery-1").into_valid(),
@@ -659,6 +814,25 @@ fn generated_submit_command(text: &str) -> CommandEnvelope<SubmitTextCommand> {
     }
 }
 
+fn generated_continue_command(
+    submit: &CommandEnvelope<SubmitTextCommand>,
+    predecessor_run_id: RunId,
+) -> CommandEnvelope<ContinueRunCommand> {
+    CommandEnvelope {
+        request_id: RequestId::generate(),
+        command_id: CommandId::generate(),
+        idempotency_key: IdempotencyKey::generate(),
+        client_instance_id: submit.client_instance_id.clone(),
+        scope: submit.scope.clone(),
+        expected_scope_sequence: None,
+        session_control_lease: None,
+        payload: ContinueRunCommand {
+            session_id: submit.payload.session_id.clone(),
+            predecessor_run_id,
+        },
+    }
+}
+
 trait IntoValid<T> {
     fn into_valid(self) -> T;
 }
@@ -669,6 +843,38 @@ impl<T, E: core::fmt::Debug> IntoValid<T> for Result<T, E> {
             Ok(value) => value,
             Err(error) => {
                 eprintln!("unexpected error: {error:?}");
+                std::process::abort();
+            }
+        }
+    }
+}
+
+trait IntoError<E> {
+    fn into_error(self) -> E;
+}
+
+impl<T, E> IntoError<E> for Result<T, E> {
+    fn into_error(self) -> E {
+        match self {
+            Ok(_) => {
+                eprintln!("expected an error");
+                std::process::abort();
+            }
+            Err(error) => error,
+        }
+    }
+}
+
+trait IntoPresent<T> {
+    fn into_present(self) -> T;
+}
+
+impl<T> IntoPresent<T> for Option<T> {
+    fn into_present(self) -> T {
+        match self {
+            Some(value) => value,
+            None => {
+                eprintln!("expected a value");
                 std::process::abort();
             }
         }
