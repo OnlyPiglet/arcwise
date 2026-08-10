@@ -1,16 +1,16 @@
 use std::collections::BTreeMap;
 
 use arcwise_contracts::{
-    ArtifactAudience, ArtifactRef, ArtifactRole, CommitPosition, DomainEvent, ErrorCode,
-    EventEnvelope, EventScope, LineageNodeId, MessageId, RunId, RunStatus, RunTermination,
-    Sha256Digest, ThreadId, TurnId,
+    ArtifactAudience, ArtifactRef, ArtifactRole, CallRef, CheckpointRef, CommitPosition,
+    DomainEvent, ErrorCode, EventEnvelope, EventScope, LineageNodeId, MessageContentType,
+    MessageId, RunId, RunStatus, RunTermination, Sha256Digest, ThreadId, TurnId,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::{ReducerError, RunProjection};
 
-pub const PROJECTION_VERSION: u64 = 1;
+pub const PROJECTION_VERSION: u64 = 2;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -63,9 +63,16 @@ pub struct MessageView {
     pub run_id: RunId,
     pub turn_id: TurnId,
     pub role: MessageRole,
+    pub model_call_ref: Option<CallRef>,
+    pub snapshot_hash: Option<Sha256Digest>,
+    pub stream_generation: Option<u64>,
+    pub stream_policy_version: Option<u64>,
+    pub content_type: Option<MessageContentType>,
     pub content_hash: Option<Sha256Digest>,
     pub content_code_point_length: Option<u64>,
     pub delta_count: u64,
+    pub last_delta_hash: Option<Sha256Digest>,
+    pub last_checkpoint_ref: Option<CheckpointRef>,
     pub complete: bool,
     pub aborted_error_code: Option<ErrorCode>,
 }
@@ -168,9 +175,16 @@ fn fold_message(
                         run_id,
                         turn_id,
                         role: MessageRole::User,
+                        model_call_ref: None,
+                        snapshot_hash: None,
+                        stream_generation: None,
+                        stream_policy_version: None,
+                        content_type: Some(MessageContentType::Text),
                         content_hash: Some(content_hash.clone()),
                         content_code_point_length: Some(*content_code_point_length),
                         delta_count: 0,
+                        last_delta_hash: None,
+                        last_checkpoint_ref: None,
                         complete: true,
                         aborted_error_code: None,
                     },
@@ -180,7 +194,19 @@ fn fold_message(
                 return Err(ProjectionError::DuplicateMessage(message_id.clone()));
             }
         }
-        DomainEvent::MessageStarted { message_id } => {
+        DomainEvent::MessageStarted {
+            message_id,
+            model_call_ref,
+            snapshot_hash,
+            stream_generation,
+            stream_policy_version,
+            content_type,
+        } => {
+            if *stream_generation == 0 || *stream_policy_version == 0 {
+                return Err(ProjectionError::MessageStreamMetadataInvalid(
+                    message_id.clone(),
+                ));
+            }
             let (run_id, turn_id) = run_and_turn(envelope)?;
             if messages
                 .insert(
@@ -190,9 +216,16 @@ fn fold_message(
                         run_id,
                         turn_id,
                         role: MessageRole::Assistant,
+                        model_call_ref: Some(model_call_ref.clone()),
+                        snapshot_hash: Some(snapshot_hash.clone()),
+                        stream_generation: Some(*stream_generation),
+                        stream_policy_version: Some(*stream_policy_version),
+                        content_type: Some(*content_type),
                         content_hash: None,
                         content_code_point_length: None,
                         delta_count: 0,
+                        last_delta_hash: None,
+                        last_checkpoint_ref: None,
                         complete: false,
                         aborted_error_code: None,
                     },
@@ -204,14 +237,27 @@ fn fold_message(
         }
         DomainEvent::MessageDelta {
             message_id,
+            stream_generation,
             delta_index,
-            content_hash,
-            cumulative_code_point_length,
+            delta_content_hash,
+            cumulative_content_hash,
+            code_point_start,
+            code_point_end,
+            previous_delta_hash,
+            checkpoint_ref,
             ..
         } => {
             let message = messages
                 .get_mut(message_id)
                 .ok_or_else(|| ProjectionError::UnknownMessage(message_id.clone()))?;
+            ensure_message_open(message)?;
+            if message.stream_generation != Some(*stream_generation) {
+                return Err(ProjectionError::MessageStreamGeneration {
+                    message_id: message_id.clone(),
+                    expected: message.stream_generation,
+                    actual: *stream_generation,
+                });
+            }
             if *delta_index != message.delta_count {
                 return Err(ProjectionError::MessageDeltaSequence {
                     message_id: message_id.clone(),
@@ -219,20 +265,44 @@ fn fold_message(
                     actual: *delta_index,
                 });
             }
+            if previous_delta_hash != &message.last_delta_hash {
+                return Err(ProjectionError::MessageDeltaHashChain(message_id.clone()));
+            }
+            let expected_start = message.content_code_point_length.unwrap_or(0);
+            if *code_point_start != expected_start || *code_point_end <= *code_point_start {
+                return Err(ProjectionError::MessageDeltaRange {
+                    message_id: message_id.clone(),
+                    expected_start,
+                    actual_start: *code_point_start,
+                    actual_end: *code_point_end,
+                });
+            }
             message.delta_count += 1;
-            message.content_hash = Some(content_hash.clone());
-            message.content_code_point_length = Some(*cumulative_code_point_length);
+            message.last_delta_hash = Some(delta_content_hash.clone());
+            message.last_checkpoint_ref = Some(checkpoint_ref.clone());
+            message.content_hash = Some(cumulative_content_hash.clone());
+            message.content_code_point_length = Some(*code_point_end);
         }
         DomainEvent::MessageEnded {
             message_id,
+            stream_generation,
             content_hash,
             content_code_point_length,
             delta_count,
+            last_delta_hash,
             ..
         } => {
             let message = messages
                 .get_mut(message_id)
                 .ok_or_else(|| ProjectionError::UnknownMessage(message_id.clone()))?;
+            ensure_message_open(message)?;
+            if message.stream_generation != Some(*stream_generation) {
+                return Err(ProjectionError::MessageStreamGeneration {
+                    message_id: message_id.clone(),
+                    expected: message.stream_generation,
+                    actual: *stream_generation,
+                });
+            }
             if *delta_count != message.delta_count {
                 return Err(ProjectionError::MessageDeltaCount {
                     message_id: message_id.clone(),
@@ -240,18 +310,53 @@ fn fold_message(
                     actual: *delta_count,
                 });
             }
+            if last_delta_hash != &message.last_delta_hash {
+                return Err(ProjectionError::MessageDeltaHashChain(message_id.clone()));
+            }
+            if message.delta_count > 0
+                && (message.content_hash.as_ref() != Some(content_hash)
+                    || message.content_code_point_length != Some(*content_code_point_length))
+            {
+                return Err(ProjectionError::MessageEndContentMismatch(
+                    message_id.clone(),
+                ));
+            }
             message.content_hash = Some(content_hash.clone());
             message.content_code_point_length = Some(*content_code_point_length);
             message.complete = true;
         }
-        DomainEvent::MessageAborted { message_id, error } => {
+        DomainEvent::MessageAborted {
+            message_id,
+            stream_generation,
+            delta_count,
+            last_checkpoint_ref,
+            error,
+        } => {
             let message = messages
                 .get_mut(message_id)
                 .ok_or_else(|| ProjectionError::UnknownMessage(message_id.clone()))?;
+            ensure_message_open(message)?;
+            if message.stream_generation != Some(*stream_generation)
+                || message.delta_count != *delta_count
+                || &message.last_checkpoint_ref != last_checkpoint_ref
+            {
+                return Err(ProjectionError::MessageAbortStateMismatch(
+                    message_id.clone(),
+                ));
+            }
             message.complete = false;
             message.aborted_error_code = Some(error.code.clone());
         }
         _ => {}
+    }
+    Ok(())
+}
+
+fn ensure_message_open(message: &MessageView) -> Result<(), ProjectionError> {
+    if message.complete || message.aborted_error_code.is_some() {
+        return Err(ProjectionError::MessageAlreadyTerminal(
+            message.message_id.clone(),
+        ));
     }
     Ok(())
 }
@@ -397,6 +502,31 @@ pub enum ProjectionError {
         expected: u64,
         actual: u64,
     },
+    #[error("message {0} has invalid stream metadata")]
+    MessageStreamMetadataInvalid(MessageId),
+    #[error("message {message_id} expected stream generation {expected:?}, got {actual}")]
+    MessageStreamGeneration {
+        message_id: MessageId,
+        expected: Option<u64>,
+        actual: u64,
+    },
+    #[error("message {0} delta hash chain is invalid")]
+    MessageDeltaHashChain(MessageId),
+    #[error(
+        "message {message_id} expected delta range to start at {expected_start}, got {actual_start}..{actual_end}"
+    )]
+    MessageDeltaRange {
+        message_id: MessageId,
+        expected_start: u64,
+        actual_start: u64,
+        actual_end: u64,
+    },
+    #[error("message {0} end content does not match its durable deltas")]
+    MessageEndContentMismatch(MessageId),
+    #[error("message {0} abort state does not match its durable deltas")]
+    MessageAbortStateMismatch(MessageId),
+    #[error("message {0} already has a terminal event")]
+    MessageAlreadyTerminal(MessageId),
     #[error("artifact {0} was sealed more than once")]
     DuplicateArtifact(ArtifactRef),
     #[error("artifact {0} does not exist")]

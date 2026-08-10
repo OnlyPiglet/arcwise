@@ -7,16 +7,18 @@ use std::{
 };
 
 use arcwise_contracts::{
-    ActorRef, ArtifactAudience, ArtifactRef, ArtifactRole, CallRef, ClientInstanceId,
-    CommandEnvelope, CommandId, DerivationEdge, DerivationEdgeId, DerivationRelation,
-    DiagnosticContext, DiagnosticFailure, DiagnosticId, DiagnosticOutcome, DiagnosticQuery,
-    DiagnosticStatus, DomainEvent, ErrorCode, ErrorRef, EventEnvelope, EventId, EventScope,
-    ExternalEffectState, ExternalSideEffectStatus, FailureClass, IdempotencyKey, LineageMapping,
-    LineageNode, LineageNodeId, LineageNodeKind, LineageSelector, MessageId, ModelDirective,
-    ModelInput, ModelInputRole, ModelRequest, OperationKind, OperationStage, PayloadPurpose,
-    RequestId, RunId, RunStatus, RunTermination, RunTerminationKind, SerializedError, SessionId,
-    Sha256Digest, StopRunCommand, SubmitTextCommand, Timestamp, ToolEffectClass, ToolRequest,
-    TraceEventId, TraceId, TraceRef, TurnId, UserActionId, UserActionKind,
+    ActorRef, ArtifactAudience, ArtifactRef, ArtifactRole, CallRef, CheckpointRef,
+    ClientInstanceId, CommandEnvelope, CommandId, DerivationEdge, DerivationEdgeId,
+    DerivationRelation, DiagnosticContext, DiagnosticFailure, DiagnosticId, DiagnosticOutcome,
+    DiagnosticQuery, DiagnosticStatus, DomainEvent, ErrorCode, ErrorRef, EventEnvelope, EventId,
+    EventScope, ExternalEffectState, ExternalSideEffectStatus, FailureClass, IdempotencyKey,
+    LineageMapping, LineageNode, LineageNodeId, LineageNodeKind, LineageSelector,
+    MessageContentType, MessageEndReason, MessageId, ModelDirective, ModelFailure, ModelInput,
+    ModelInputRole, ModelRequest, ModelResponse, ModelStreamEvent, OperationKind, OperationStage,
+    PayloadPurpose, RequestId, RunId, RunStatus, RunTermination, RunTerminationKind,
+    SerializedError, SessionId, Sha256Digest, StopRunCommand, SubmitTextCommand, Timestamp,
+    ToolEffectClass, ToolRequest, TraceEventId, TraceId, TraceRef, TurnId, UserActionId,
+    UserActionKind,
 };
 use arcwise_providers::{CancellationToken, ModelProvider};
 use serde::Serialize;
@@ -32,6 +34,9 @@ const USER_METHOD: &str = "run.submit_text";
 const STOP_METHOD: &str = "run.request_stop";
 const USER_PRINCIPAL: &str = "local-user";
 const RUNTIME_PRINCIPAL: &str = "runtime";
+const STREAM_POLICY_VERSION: u64 = 1;
+const STREAM_GENERATION: u64 = 1;
+const MAX_DURABLE_DELTA_BYTES: usize = 64;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunOutcome {
@@ -64,6 +69,41 @@ pub struct RunOriginBlock {
 pub struct RecoveryRecord {
     pub run_id: RunId,
     pub termination: RunTermination,
+}
+
+#[derive(Clone, Debug)]
+struct StreamedMessageState {
+    message_id: MessageId,
+    stream_generation: u64,
+    delta_count: u64,
+    last_delta_hash: Option<Sha256Digest>,
+    last_checkpoint_ref: Option<CheckpointRef>,
+}
+
+struct ModelInvocationResult {
+    result: Result<ModelResponse, ModelFailure>,
+    failure_code: ErrorCode,
+    streamed_message: Option<StreamedMessageState>,
+}
+
+struct ModelStreamAccumulator {
+    provider_request_id: Option<String>,
+    message: Option<StreamedMessageState>,
+    full_content: String,
+    durable_content: String,
+    transient_buffer: String,
+}
+
+impl ModelStreamAccumulator {
+    fn new() -> Self {
+        Self {
+            provider_request_id: None,
+            message: None,
+            full_content: String::new(),
+            durable_content: String::new(),
+            transient_buffer: String::new(),
+        }
+    }
 }
 
 pub trait PublicationValidator: std::fmt::Debug + Send + Sync {
@@ -312,7 +352,18 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 content_hash: user_payload.content_hash,
             }],
         };
-        let provider_result = self.provider.complete(&model_request, &cancellation);
+        let invocation = self.invoke_model_stream(
+            &command.scope,
+            &command.payload.session_id,
+            &run_id,
+            &turn_id,
+            &model_call_ref,
+            &model_request,
+            &cancellation,
+        )?;
+        let provider_result = invocation.result;
+        let failure_code = invocation.failure_code;
+        let streamed_message = invocation.streamed_message;
         let cancellation_provider_request_id = match &provider_result {
             Ok(response) => Some(response.provider_request_id.clone()),
             Err(failure) => failure.provider_request_id.clone(),
@@ -336,9 +387,12 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 &command.scope,
                 &run_id,
                 &turn_id,
-                &model_call_ref,
-                cancellation_provider_request_id,
                 &stop_request,
+                CancelledModelAttempt {
+                    call_ref: &model_call_ref,
+                    provider_request_id: cancellation_provider_request_id,
+                    streamed_message: streamed_message.as_ref(),
+                },
             )?;
             self.finish_model_diagnostic_from_ledger(
                 &model_diagnostic_id,
@@ -366,6 +420,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                         content,
                         &model_context,
                         &model_diagnostic_id,
+                        streamed_message.as_ref(),
                     )?;
                     None
                 }
@@ -379,6 +434,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                         "MODEL_EMPTY_FINAL",
                         "model returned an empty final response",
                         ErrorCode::ModelProtocolFailure,
+                        streamed_message.as_ref(),
                     )?;
                     None
                 }
@@ -396,7 +452,8 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                     failure.provider_request_id,
                     &failure.stable_code,
                     &failure.safe_summary,
-                    ErrorCode::ModelProviderFailure,
+                    failure_code,
+                    streamed_message.as_ref(),
                 )?;
                 None
             }
@@ -420,6 +477,293 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         }
         self.finish_model_diagnostic_from_ledger(&model_diagnostic_id, &run_id, &model_call_ref)?;
         self.load_outcome(&run_id, &command.payload.session_id)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn invoke_model_stream(
+        &self,
+        scope: &EventScope,
+        session_id: &SessionId,
+        run_id: &RunId,
+        turn_id: &TurnId,
+        model_call_ref: &CallRef,
+        request: &ModelRequest,
+        cancellation: &CancellationToken,
+    ) -> Result<ModelInvocationResult, EngineError> {
+        let mut stream = match self.provider.stream(request, cancellation) {
+            Ok(stream) => stream,
+            Err(failure) => {
+                return Ok(ModelInvocationResult {
+                    result: Err(failure),
+                    failure_code: ErrorCode::ModelProviderFailure,
+                    streamed_message: None,
+                });
+            }
+        };
+        let mut accumulator = ModelStreamAccumulator::new();
+        loop {
+            let event = match stream.next_event(cancellation) {
+                Ok(Some(event)) => event,
+                Ok(None) => {
+                    return Ok(stream_failure(
+                        &accumulator,
+                        "MODEL_STREAM_ENDED_EARLY",
+                        "model stream ended without a completion event",
+                        ErrorCode::ModelProtocolFailure,
+                    ));
+                }
+                Err(failure) => {
+                    if let (Some(started), Some(failed)) = (
+                        accumulator.provider_request_id.as_ref(),
+                        failure.provider_request_id.as_ref(),
+                    ) && started != failed
+                    {
+                        return Ok(stream_failure(
+                            &accumulator,
+                            "MODEL_STREAM_REQUEST_ID_CHANGED",
+                            "model stream changed its request identifier",
+                            ErrorCode::ModelProtocolFailure,
+                        ));
+                    }
+                    return Ok(ModelInvocationResult {
+                        result: Err(failure),
+                        failure_code: ErrorCode::ModelProviderFailure,
+                        streamed_message: accumulator.message,
+                    });
+                }
+            };
+            match event {
+                ModelStreamEvent::Started {
+                    provider_request_id,
+                } => {
+                    if provider_request_id.is_empty()
+                        || accumulator.provider_request_id.is_some()
+                        || !accumulator.full_content.is_empty()
+                    {
+                        return Ok(stream_failure(
+                            &accumulator,
+                            "MODEL_STREAM_START_INVALID",
+                            "model stream start sequence is invalid",
+                            ErrorCode::ModelProtocolFailure,
+                        ));
+                    }
+                    accumulator.provider_request_id = Some(provider_request_id);
+                }
+                ModelStreamEvent::TextDelta { content } => {
+                    if accumulator.provider_request_id.is_none() || content.is_empty() {
+                        return Ok(stream_failure(
+                            &accumulator,
+                            "MODEL_STREAM_DELTA_INVALID",
+                            "model stream delta sequence is invalid",
+                            ErrorCode::ModelProtocolFailure,
+                        ));
+                    }
+                    if accumulator.message.is_none() {
+                        let message_id = MessageId::generate();
+                        if !self.commit_stream_message_started(
+                            scope,
+                            run_id,
+                            turn_id,
+                            model_call_ref,
+                            &message_id,
+                        )? {
+                            return Ok(cancelled_stream_result(&accumulator));
+                        }
+                        accumulator.message = Some(StreamedMessageState {
+                            message_id,
+                            stream_generation: STREAM_GENERATION,
+                            delta_count: 0,
+                            last_delta_hash: None,
+                            last_checkpoint_ref: None,
+                        });
+                    }
+                    accumulator.full_content.push_str(&content);
+                    accumulator.transient_buffer.push_str(&content);
+                    while let Some(prefix_length) =
+                        durable_prefix_length(&accumulator.transient_buffer)
+                    {
+                        let segment = take_prefix(&mut accumulator.transient_buffer, prefix_length);
+                        if !self.commit_stream_message_delta(
+                            scope,
+                            session_id,
+                            run_id,
+                            turn_id,
+                            &mut accumulator,
+                            &segment,
+                        )? {
+                            return Ok(cancelled_stream_result(&accumulator));
+                        }
+                    }
+                }
+                ModelStreamEvent::Completed { response } => {
+                    if accumulator.provider_request_id.as_deref()
+                        != Some(response.provider_request_id.as_str())
+                    {
+                        return Ok(stream_failure(
+                            &accumulator,
+                            "MODEL_STREAM_REQUEST_ID_CHANGED",
+                            "model stream changed its request identifier",
+                            ErrorCode::ModelProtocolFailure,
+                        ));
+                    }
+                    match &response.directive {
+                        ModelDirective::FinalText { content }
+                            if accumulator.message.is_some()
+                                && content != &accumulator.full_content =>
+                        {
+                            return Ok(stream_failure(
+                                &accumulator,
+                                "MODEL_STREAM_CONTENT_MISMATCH",
+                                "model stream completion does not match its text deltas",
+                                ErrorCode::ModelProtocolFailure,
+                            ));
+                        }
+                        ModelDirective::ToolCall { .. } if accumulator.message.is_some() => {
+                            return Ok(stream_failure(
+                                &accumulator,
+                                "MODEL_STREAM_DIRECTIVE_MISMATCH",
+                                "model stream mixed text with a Tool call",
+                                ErrorCode::ModelProtocolFailure,
+                            ));
+                        }
+                        ModelDirective::FinalText { .. } | ModelDirective::ToolCall { .. } => {}
+                    }
+                    if !accumulator.transient_buffer.is_empty() {
+                        let remaining = accumulator.transient_buffer.len();
+                        let segment = take_prefix(&mut accumulator.transient_buffer, remaining);
+                        if !self.commit_stream_message_delta(
+                            scope,
+                            session_id,
+                            run_id,
+                            turn_id,
+                            &mut accumulator,
+                            &segment,
+                        )? {
+                            return Ok(cancelled_stream_result(&accumulator));
+                        }
+                    }
+                    return Ok(ModelInvocationResult {
+                        result: Ok(response),
+                        failure_code: ErrorCode::ModelProviderFailure,
+                        streamed_message: accumulator.message,
+                    });
+                }
+            }
+        }
+    }
+
+    fn commit_stream_message_started(
+        &self,
+        scope: &EventScope,
+        run_id: &RunId,
+        turn_id: &TurnId,
+        model_call_ref: &CallRef,
+        message_id: &MessageId,
+    ) -> Result<bool, EngineError> {
+        let _owner = self
+            .owner_lock
+            .lock()
+            .map_err(|_| EngineError::OwnerStateCorrupt)?;
+        if self.run_termination(run_id)?.is_some() || self.stop_request(run_id)?.is_some() {
+            return Ok(false);
+        }
+        let event = self.proposal(
+            scope,
+            run_id,
+            turn_id,
+            DomainEvent::MessageStarted {
+                message_id: message_id.clone(),
+                model_call_ref: model_call_ref.clone(),
+                snapshot_hash: self.base_policy_hash.clone(),
+                stream_generation: STREAM_GENERATION,
+                stream_policy_version: STREAM_POLICY_VERSION,
+                content_type: MessageContentType::Text,
+            },
+        );
+        let command = self.worker_command(scope, run_id, "message_started");
+        self.ledger.commit_command(
+            "worker.message_started",
+            RUNTIME_PRINCIPAL,
+            &command,
+            vec![event],
+        )?;
+        Ok(true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn commit_stream_message_delta(
+        &self,
+        scope: &EventScope,
+        session_id: &SessionId,
+        run_id: &RunId,
+        turn_id: &TurnId,
+        accumulator: &mut ModelStreamAccumulator,
+        content: &str,
+    ) -> Result<bool, EngineError> {
+        if content.is_empty() {
+            return Err(EngineError::EmptyStreamDelta);
+        }
+        let _owner = self
+            .owner_lock
+            .lock()
+            .map_err(|_| EngineError::OwnerStateCorrupt)?;
+        if self.run_termination(run_id)?.is_some() || self.stop_request(run_id)?.is_some() {
+            return Ok(false);
+        }
+        let message = accumulator
+            .message
+            .as_ref()
+            .ok_or(EngineError::StreamMessageMissing)?;
+        let payload = self.payloads.seal(
+            session_id,
+            PayloadPurpose::Message,
+            "text/plain; charset=utf-8",
+            content.as_bytes(),
+        )?;
+        let mut cumulative = accumulator.durable_content.clone();
+        let code_point_start = cumulative.chars().count() as u64;
+        cumulative.push_str(content);
+        let code_point_end = cumulative.chars().count() as u64;
+        let checkpoint_ref = CheckpointRef::generate();
+        let event = self.proposal_with_id(
+            EventId::generate(),
+            scope,
+            run_id,
+            turn_id,
+            vec![payload.payload_ref.clone()],
+            DomainEvent::MessageDelta {
+                message_id: message.message_id.clone(),
+                stream_generation: message.stream_generation,
+                delta_index: message.delta_count,
+                payload_ref: payload.payload_ref,
+                delta_content_hash: payload.content_hash.clone(),
+                cumulative_content_hash: Sha256Digest::hash_bytes(cumulative.as_bytes()),
+                code_point_start,
+                code_point_end,
+                previous_delta_hash: message.last_delta_hash.clone(),
+                checkpoint_ref: checkpoint_ref.clone(),
+            },
+        );
+        let command = self.worker_command(
+            scope,
+            run_id,
+            &format!("message_delta_{}", message.delta_count),
+        );
+        self.ledger.commit_command(
+            "worker.message_delta",
+            RUNTIME_PRINCIPAL,
+            &command,
+            vec![event],
+        )?;
+        accumulator.durable_content = cumulative;
+        let message = accumulator
+            .message
+            .as_mut()
+            .ok_or(EngineError::StreamMessageMissing)?;
+        message.delta_count += 1;
+        message.last_delta_hash = Some(payload.content_hash);
+        message.last_checkpoint_ref = Some(checkpoint_ref);
+        Ok(true)
     }
 
     pub fn request_stop(
@@ -570,6 +914,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             let active_calls = Self::active_calls(&run_events);
             let affected_call_refs: Vec<_> = active_calls.keys().cloned().collect();
             let side_effect_status = self.run_external_effect_status(&run_events);
+            let active_message = Self::active_streamed_message(&run_events)?;
             let mut proposals = Vec::new();
             for (call_ref, call_kind) in active_calls {
                 let event = match call_kind {
@@ -594,6 +939,30 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 };
                 proposals.push(self.proposal(&scope, &run_id, &turn_id, event));
             }
+            if let Some(message) = active_message.as_ref() {
+                proposals.push(self.message_aborted_proposal(
+                    &scope,
+                    &run_id,
+                    &turn_id,
+                    message,
+                    SerializedError {
+                        code: ErrorCode::RuntimeRestartInterrupted,
+                        safe_summary: "runtime restart interrupted the model stream".to_owned(),
+                        context: DiagnosticContext {
+                            thread_id: match &scope {
+                                EventScope::Thread(id) => Some(id.clone()),
+                                EventScope::Profile(_)
+                                | EventScope::Workspace(_)
+                                | EventScope::Session(_) => None,
+                            },
+                            run_id: Some(run_id.clone()),
+                            turn_id: Some(turn_id.clone()),
+                            call_ref: affected_call_refs.first().cloned(),
+                            ..DiagnosticContext::default()
+                        },
+                    },
+                ));
+            }
             let recovery_event_id = EventId::generate();
             let termination = RunTermination {
                 kind: RunTerminationKind::RuntimeFailure,
@@ -602,7 +971,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 requested_at: None,
                 effective_at: self.now(),
                 last_committed_event_id: recovery_event_id.clone(),
-                last_checkpoint_ref: None,
+                last_checkpoint_ref: active_message.and_then(|message| message.last_checkpoint_ref),
                 error_ref: Some(ErrorRef::generate()),
                 affected_call_refs: affected_call_refs.clone(),
                 partial_artifact_refs: Vec::new(),
@@ -669,9 +1038,12 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 scope,
                 run_id,
                 turn_id,
-                first_model_call_ref,
-                Some(provider_request_id),
                 &stop_request,
+                CancelledModelAttempt {
+                    call_ref: first_model_call_ref,
+                    provider_request_id: Some(provider_request_id),
+                    streamed_message: None,
+                },
             )?;
             return Ok(());
         }
@@ -1080,7 +1452,18 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 },
             ],
         };
-        let provider_result = self.provider.complete(&second_request, &model_cancellation);
+        let invocation = self.invoke_model_stream(
+            scope,
+            session_id,
+            run_id,
+            turn_id,
+            &second_model_call_ref,
+            &second_request,
+            &model_cancellation,
+        )?;
+        let provider_result = invocation.result;
+        let failure_code = invocation.failure_code;
+        let streamed_message = invocation.streamed_message;
         let cancellation_provider_request_id = match &provider_result {
             Ok(response) => Some(response.provider_request_id.clone()),
             Err(failure) => failure.provider_request_id.clone(),
@@ -1103,9 +1486,12 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 scope,
                 run_id,
                 turn_id,
-                &second_model_call_ref,
-                cancellation_provider_request_id,
                 &stop_request,
+                CancelledModelAttempt {
+                    call_ref: &second_model_call_ref,
+                    provider_request_id: cancellation_provider_request_id,
+                    streamed_message: streamed_message.as_ref(),
+                },
             )?;
             self.finish_model_diagnostic_from_ledger(
                 &second_model_diagnostic_id,
@@ -1131,6 +1517,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                         content,
                         diagnostic_context,
                         &second_model_diagnostic_id,
+                        streamed_message.as_ref(),
                     )?;
                 }
                 ModelDirective::FinalText { .. } => {
@@ -1143,6 +1530,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                         "MODEL_EMPTY_FINAL",
                         "model returned an empty final response",
                         ErrorCode::ModelProtocolFailure,
+                        streamed_message.as_ref(),
                     )?;
                 }
                 ModelDirective::ToolCall { .. } => {
@@ -1155,6 +1543,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                         "PHASE0_TOOL_LIMIT",
                         "the current run slice permits one tool call",
                         ErrorCode::InvalidStateTransition,
+                        streamed_message.as_ref(),
                     )?;
                 }
             },
@@ -1167,7 +1556,8 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                     failure.provider_request_id,
                     &failure.stable_code,
                     &failure.safe_summary,
-                    ErrorCode::ModelProviderFailure,
+                    failure_code,
+                    streamed_message.as_ref(),
                 )?;
             }
         }
@@ -1406,6 +1796,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         content: String,
         diagnostic_context: &DiagnosticContext,
         parent_diagnostic_id: &DiagnosticId,
+        streamed_message: Option<&StreamedMessageState>,
     ) -> Result<(), EngineError> {
         let rejection_effect_status = external_side_effect_status.clone();
         let provenance_diagnostic_id = self.diagnostics.start(NewOperationDiagnostic {
@@ -1434,6 +1825,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             external_side_effect_status,
             provider_request_id,
             content,
+            streamed_message,
         ) {
             Ok(()) => {
                 self.finish_provenance_diagnostic_from_ledger(&provenance_diagnostic_id, run_id)
@@ -1447,6 +1839,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                     provider_request_id,
                     error,
                     rejection_effect_status,
+                    streamed_message,
                 )?;
                 self.finish_provenance_diagnostic_from_ledger(&provenance_diagnostic_id, run_id)
             }
@@ -1476,10 +1869,13 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         external_side_effect_status: ExternalSideEffectStatus,
         provider_request_id: &str,
         content: String,
+        streamed_message: Option<&StreamedMessageState>,
     ) -> Result<(), EngineError> {
         let content_hash = Sha256Digest::hash_bytes(content.as_bytes());
         let content_code_point_length = content.chars().count() as u64;
-        let message_id = MessageId::generate();
+        let message_id = streamed_message
+            .map(|message| message.message_id.clone())
+            .unwrap_or_else(MessageId::generate);
         let artifact_ref = ArtifactRef::generate();
         let generated_node_id = LineageNodeId::generate();
         let deliverable_node_id = LineageNodeId::generate();
@@ -1562,13 +1958,14 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             requested_at: None,
             effective_at: self.now(),
             last_committed_event_id: published_event_id.clone(),
-            last_checkpoint_ref: None,
+            last_checkpoint_ref: streamed_message
+                .and_then(|message| message.last_checkpoint_ref.clone()),
             error_ref: None,
             affected_call_refs: vec![model_call_ref.clone()],
             partial_artifact_refs: Vec::new(),
             external_side_effect_status,
         };
-        let events = vec![
+        let mut events = vec![
             self.proposal(
                 scope,
                 run_id,
@@ -1586,16 +1983,29 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                     status: RunStatus::CompilingProvenance,
                 },
             ),
-            self.proposal_with_id(
+        ];
+        if streamed_message.is_none() {
+            events.push(self.proposal_with_id(
                 EventId::generate(),
                 scope,
                 run_id,
                 turn_id,
-                vec![message_payload.payload_ref.clone()],
+                Vec::new(),
                 DomainEvent::MessageStarted {
                     message_id: message_id.clone(),
+                    model_call_ref: model_call_ref.clone(),
+                    snapshot_hash: self.base_policy_hash.clone(),
+                    stream_generation: STREAM_GENERATION,
+                    stream_policy_version: STREAM_POLICY_VERSION,
+                    content_type: MessageContentType::Text,
                 },
-            ),
+            ));
+        }
+        let stream_generation =
+            streamed_message.map_or(STREAM_GENERATION, |message| message.stream_generation);
+        let delta_count = streamed_message.map_or(0, |message| message.delta_count);
+        let last_delta_hash = streamed_message.and_then(|message| message.last_delta_hash.clone());
+        events.extend([
             self.proposal_with_id(
                 EventId::generate(),
                 scope,
@@ -1604,10 +2014,13 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 vec![message_payload.payload_ref.clone()],
                 DomainEvent::MessageEnded {
                     message_id,
+                    stream_generation,
                     payload_ref: message_payload.payload_ref,
                     content_hash: message_payload.content_hash.clone(),
                     content_code_point_length,
-                    delta_count: 0,
+                    delta_count,
+                    last_delta_hash,
+                    end_reason: MessageEndReason::ProviderCompleted,
                 },
             ),
             self.proposal_with_id(
@@ -1691,7 +2104,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 turn_id,
                 DomainEvent::RunTerminated(termination),
             ),
-        ];
+        ]);
         let worker_command = self.worker_command(scope, run_id, "model_final");
         self.ledger.commit_command(
             "worker.model_final",
@@ -1712,6 +2125,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         provider_request_id: &str,
         lineage_error: crate::LineageError,
         external_side_effect_status: ExternalSideEffectStatus,
+        streamed_message: Option<&StreamedMessageState>,
     ) -> Result<(), EngineError> {
         let failure_event_id = EventId::generate();
         let error = SerializedError {
@@ -1737,22 +2151,32 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             requested_at: None,
             effective_at: self.now(),
             last_committed_event_id: failure_event_id.clone(),
-            last_checkpoint_ref: None,
+            last_checkpoint_ref: streamed_message
+                .and_then(|message| message.last_checkpoint_ref.clone()),
             error_ref: Some(ErrorRef::generate()),
             affected_call_refs: vec![model_call_ref.clone()],
             partial_artifact_refs: Vec::new(),
             external_side_effect_status,
         };
-        let events = vec![
-            self.proposal(
+        let mut events = vec![self.proposal(
+            scope,
+            run_id,
+            turn_id,
+            DomainEvent::ModelCallCompleted {
+                call_ref: model_call_ref.clone(),
+                provider_request_id: provider_request_id.to_owned(),
+            },
+        )];
+        if let Some(message) = streamed_message {
+            events.push(self.message_aborted_proposal(
                 scope,
                 run_id,
                 turn_id,
-                DomainEvent::ModelCallCompleted {
-                    call_ref: model_call_ref.clone(),
-                    provider_request_id: provider_request_id.to_owned(),
-                },
-            ),
+                message,
+                error.clone(),
+            ));
+        }
+        events.extend([
             self.proposal(
                 scope,
                 run_id,
@@ -1777,7 +2201,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 turn_id,
                 DomainEvent::RunTerminated(termination),
             ),
-        ];
+        ]);
         let worker_command = self.worker_command(scope, run_id, "PROVENANCE_REJECTED");
         self.ledger.commit_command(
             "worker.provenance_failure",
@@ -1786,6 +2210,28 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             events,
         )?;
         Ok(())
+    }
+
+    fn message_aborted_proposal(
+        &self,
+        scope: &EventScope,
+        run_id: &RunId,
+        turn_id: &TurnId,
+        message: &StreamedMessageState,
+        error: SerializedError,
+    ) -> EventProposal {
+        self.proposal(
+            scope,
+            run_id,
+            turn_id,
+            DomainEvent::MessageAborted {
+                message_id: message.message_id.clone(),
+                stream_generation: message.stream_generation,
+                delta_count: message.delta_count,
+                last_checkpoint_ref: message.last_checkpoint_ref.clone(),
+                error,
+            },
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1799,6 +2245,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         stable_code: &str,
         safe_summary: &str,
         code: ErrorCode,
+        streamed_message: Option<&StreamedMessageState>,
     ) -> Result<(), EngineError> {
         let context = DiagnosticContext {
             thread_id: match scope {
@@ -1823,13 +2270,24 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             requested_at: None,
             effective_at: self.now(),
             last_committed_event_id: failure_event_id.clone(),
-            last_checkpoint_ref: None,
+            last_checkpoint_ref: streamed_message
+                .and_then(|message| message.last_checkpoint_ref.clone()),
             error_ref: Some(ErrorRef::generate()),
             affected_call_refs: vec![model_call_ref.clone()],
             partial_artifact_refs: Vec::new(),
             external_side_effect_status: ExternalSideEffectStatus::none(self.now()),
         };
-        let events = vec![
+        let mut events = Vec::new();
+        if let Some(message) = streamed_message {
+            events.push(self.message_aborted_proposal(
+                scope,
+                run_id,
+                turn_id,
+                message,
+                error.clone(),
+            ));
+        }
+        events.extend([
             self.proposal_with_id(
                 failure_event_id,
                 scope,
@@ -1849,7 +2307,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 turn_id,
                 DomainEvent::RunTerminated(termination),
             ),
-        ];
+        ]);
         let worker_command = self.worker_command(scope, run_id, stable_code);
         self.ledger.commit_command(
             "worker.model_failure",
@@ -1865,9 +2323,8 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         scope: &EventScope,
         run_id: &RunId,
         turn_id: &TurnId,
-        model_call_ref: &CallRef,
-        provider_request_id: Option<String>,
         stop_request: &StopRequestState,
+        attempt: CancelledModelAttempt<'_>,
     ) -> Result<(), EngineError> {
         let aborted_event_id = EventId::generate();
         let termination = RunTermination {
@@ -1879,13 +2336,35 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             requested_at: Some(stop_request.requested_at),
             effective_at: self.now(),
             last_committed_event_id: aborted_event_id.clone(),
-            last_checkpoint_ref: None,
+            last_checkpoint_ref: attempt
+                .streamed_message
+                .and_then(|message| message.last_checkpoint_ref.clone()),
             error_ref: None,
             affected_call_refs: stop_request.affected_call_refs.clone(),
             partial_artifact_refs: Vec::new(),
             external_side_effect_status: stop_request.external_side_effect_status.clone(),
         };
-        let events = vec![
+        let mut events = Vec::new();
+        if let Some(message) = attempt.streamed_message {
+            let error = SerializedError {
+                code: ErrorCode::RunCancelled,
+                safe_summary: "model stream was stopped by the user".to_owned(),
+                context: DiagnosticContext {
+                    thread_id: match scope {
+                        EventScope::Thread(id) => Some(id.clone()),
+                        EventScope::Profile(_)
+                        | EventScope::Workspace(_)
+                        | EventScope::Session(_) => None,
+                    },
+                    run_id: Some(run_id.clone()),
+                    turn_id: Some(turn_id.clone()),
+                    call_ref: Some(attempt.call_ref.clone()),
+                    ..DiagnosticContext::default()
+                },
+            };
+            events.push(self.message_aborted_proposal(scope, run_id, turn_id, message, error));
+        }
+        events.extend([
             self.proposal_with_id(
                 aborted_event_id,
                 scope,
@@ -1893,8 +2372,8 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 turn_id,
                 Vec::new(),
                 DomainEvent::ModelCallAborted {
-                    call_ref: model_call_ref.clone(),
-                    provider_request_id,
+                    call_ref: attempt.call_ref.clone(),
+                    provider_request_id: attempt.provider_request_id,
                     reason_code: "USER_REQUESTED_STOP".to_owned(),
                 },
             ),
@@ -1904,7 +2383,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 turn_id,
                 DomainEvent::RunTerminated(termination),
             ),
-        ];
+        ]);
         let worker_command = self.worker_command(scope, run_id, "USER_REQUESTED_STOP");
         self.ledger.commit_command(
             "worker.model_cancelled",
@@ -1993,6 +2472,62 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             }
         }
         active
+    }
+
+    fn active_streamed_message(
+        events: &[EventEnvelope],
+    ) -> Result<Option<StreamedMessageState>, EngineError> {
+        let mut active: Option<StreamedMessageState> = None;
+        for event in events {
+            match &event.event {
+                DomainEvent::MessageStarted {
+                    message_id,
+                    stream_generation,
+                    ..
+                } => {
+                    if active.is_some() {
+                        return Err(EngineError::RecoveryMessageStateInvalid);
+                    }
+                    active = Some(StreamedMessageState {
+                        message_id: message_id.clone(),
+                        stream_generation: *stream_generation,
+                        delta_count: 0,
+                        last_delta_hash: None,
+                        last_checkpoint_ref: None,
+                    });
+                }
+                DomainEvent::MessageDelta {
+                    message_id,
+                    stream_generation,
+                    delta_index,
+                    delta_content_hash,
+                    checkpoint_ref,
+                    ..
+                } => {
+                    let message = active
+                        .as_mut()
+                        .ok_or(EngineError::RecoveryMessageStateInvalid)?;
+                    if &message.message_id != message_id
+                        || message.stream_generation != *stream_generation
+                        || message.delta_count != *delta_index
+                    {
+                        return Err(EngineError::RecoveryMessageStateInvalid);
+                    }
+                    message.delta_count += 1;
+                    message.last_delta_hash = Some(delta_content_hash.clone());
+                    message.last_checkpoint_ref = Some(checkpoint_ref.clone());
+                }
+                DomainEvent::MessageEnded { message_id, .. }
+                | DomainEvent::MessageAborted { message_id, .. } => {
+                    if active.as_ref().map(|message| &message.message_id) != Some(message_id) {
+                        return Err(EngineError::RecoveryMessageStateInvalid);
+                    }
+                    active = None;
+                }
+                _ => {}
+            }
+        }
+        Ok(active)
     }
 
     fn stop_request(&self, run_id: &RunId) -> Result<Option<StopRequestState>, EngineError> {
@@ -2709,6 +3244,61 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
     }
 }
 
+fn stream_failure(
+    accumulator: &ModelStreamAccumulator,
+    stable_code: &str,
+    safe_summary: &str,
+    failure_code: ErrorCode,
+) -> ModelInvocationResult {
+    ModelInvocationResult {
+        result: Err(ModelFailure {
+            provider_request_id: accumulator.provider_request_id.clone(),
+            stable_code: stable_code.to_owned(),
+            safe_summary: safe_summary.to_owned(),
+            retryable: false,
+        }),
+        failure_code,
+        streamed_message: accumulator.message.clone(),
+    }
+}
+
+fn cancelled_stream_result(accumulator: &ModelStreamAccumulator) -> ModelInvocationResult {
+    ModelInvocationResult {
+        result: Err(ModelFailure {
+            provider_request_id: accumulator.provider_request_id.clone(),
+            stable_code: "MODEL_CANCELLED".to_owned(),
+            safe_summary: "model request was cancelled".to_owned(),
+            retryable: false,
+        }),
+        failure_code: ErrorCode::ModelProviderFailure,
+        streamed_message: accumulator.message.clone(),
+    }
+}
+
+fn durable_prefix_length(buffer: &str) -> Option<usize> {
+    if buffer.len() < MAX_DURABLE_DELTA_BYTES {
+        return None;
+    }
+    let mut split_at = 0;
+    for (start, character) in buffer.char_indices() {
+        let end = start + character.len_utf8();
+        if end > MAX_DURABLE_DELTA_BYTES {
+            break;
+        }
+        split_at = end;
+    }
+    if split_at == 0 {
+        buffer.chars().next().map(char::len_utf8)
+    } else {
+        Some(split_at)
+    }
+}
+
+fn take_prefix(value: &mut String, length: usize) -> String {
+    let suffix = value.split_off(length);
+    std::mem::replace(value, suffix)
+}
+
 fn normalize_model_context(
     mut context: DiagnosticContext,
     scope: &EventScope,
@@ -2793,6 +3383,12 @@ struct StopRequestState {
     external_side_effect_status: ExternalSideEffectStatus,
 }
 
+struct CancelledModelAttempt<'a> {
+    call_ref: &'a CallRef,
+    provider_request_id: Option<String>,
+    streamed_message: Option<&'a StreamedMessageState>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ActiveCallKind {
     Model,
@@ -2841,6 +3437,10 @@ pub enum EngineError {
     RunHasNoCancellableCall(RunId),
     #[error("runtime cancellation control state is corrupt")]
     ControlStateCorrupt,
+    #[error("model stream emitted an empty durable delta")]
+    EmptyStreamDelta,
+    #[error("model stream message state is missing")]
+    StreamMessageMissing,
     #[error("recovery cannot run while this runtime still owns active workers")]
     RecoveryWhileWorkersActive,
     #[error("run {0} already has an active cancellation token")]
@@ -2871,6 +3471,8 @@ pub enum EngineError {
     DiagnosticRecordMissingCallRef,
     #[error("recovery ledger event required to close diagnostics is missing")]
     RecoveryDiagnosticEventMissing,
+    #[error("recovery found an invalid open Message stream")]
+    RecoveryMessageStateInvalid,
     #[error("diagnostic record {0} is missing")]
     DiagnosticRecordMissing(DiagnosticId),
 }

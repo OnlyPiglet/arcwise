@@ -8,11 +8,11 @@ use std::time::Duration;
 use arcwise_contracts::{
     CallRef, ClientInstanceId, CommandEnvelope, CommandId, DiagnosticQuery, DiagnosticStatus,
     DomainEvent, EventScope, ExternalEffectState, IdempotencyKey, ModelDirective, ModelFailure,
-    ModelRequest, ModelResponse, ModelUsage, OperationKind, RequestId, RunId, RunStatus,
-    RunTerminationKind, SessionId, SubmitTextCommand, ThreadId, ToolDescriptor, ToolEffectClass,
-    ToolFailure, ToolOutput, ToolRequest,
+    ModelRequest, ModelResponse, ModelStreamEvent, ModelUsage, OperationKind, RequestId, RunId,
+    RunStatus, RunTerminationKind, SessionId, SubmitTextCommand, ThreadId, ToolDescriptor,
+    ToolEffectClass, ToolFailure, ToolOutput, ToolRequest,
 };
-use arcwise_providers::{CancellationToken, ModelProvider, ScriptedProvider};
+use arcwise_providers::{CancellationToken, ModelEventStream, ModelProvider, ScriptedProvider};
 use arcwise_runtime::{
     DiagnosticStore, Engine, InMemoryKeyStore, ProtectedPayloadStore, SqliteLedger, ToolExecutor,
     ToolRegistry,
@@ -154,6 +154,75 @@ fn recovery_aborts_model_wait_and_rejects_the_late_worker_result() {
         event_count(&events, &run_id, RecoveryEventKind::Published),
         0
     );
+}
+
+#[test]
+fn recovery_aborts_an_open_stream_at_its_last_durable_checkpoint() {
+    let directory = tempfile::tempdir().into_valid();
+    let ledger = Arc::new(SqliteLedger::open_in_memory().into_valid());
+    let keys = Arc::new(InMemoryKeyStore::new());
+    let payloads =
+        Arc::new(ProtectedPayloadStore::new(directory.path(), ledger.clone(), keys).into_valid());
+    let (durable_tx, durable_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let provider = Arc::new(RecoveryStreamingProvider::new(durable_tx, release_rx));
+    let diagnostics = Arc::new(DiagnosticStore::open_in_memory().into_valid());
+    let active_engine = Arc::new(Engine::new(
+        ledger.clone(),
+        payloads.clone(),
+        provider,
+        b"policy".to_vec(),
+        diagnostics.clone(),
+    ));
+    let command = generated_submit_command("recover open stream");
+    let worker_engine = active_engine.clone();
+    let worker = std::thread::spawn(move || worker_engine.submit_text(&command));
+
+    let run_id = durable_rx.recv_timeout(Duration::from_secs(5)).into_valid();
+    let before_recovery = ledger.replay(None, 300).into_valid();
+    let last_checkpoint = before_recovery
+        .iter()
+        .rev()
+        .find_map(|event| match &event.event {
+            DomainEvent::MessageDelta { checkpoint_ref, .. } => Some(checkpoint_ref.clone()),
+            _ => None,
+        });
+    assert!(last_checkpoint.is_some());
+    assert_eq!(
+        before_recovery
+            .iter()
+            .filter(|event| matches!(event.event, DomainEvent::MessageAborted { .. }))
+            .count(),
+        0
+    );
+
+    let recovery_engine = Engine::new(
+        ledger.clone(),
+        payloads,
+        Arc::new(ScriptedProvider::new(Vec::new())),
+        b"policy".to_vec(),
+        diagnostics,
+    );
+    let recovered = recovery_engine.recover_incomplete_runs().into_valid();
+
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(recovered[0].run_id, run_id);
+    assert_eq!(
+        recovered[0].termination.last_checkpoint_ref,
+        last_checkpoint
+    );
+    let recovered_events = ledger.replay(None, 400).into_valid();
+    assert_eq!(
+        recovered_events
+            .iter()
+            .filter(|event| matches!(event.event, DomainEvent::MessageAborted { .. }))
+            .count(),
+        1
+    );
+    release_tx.send(()).into_valid();
+    let late_outcome = worker.join().into_valid().into_valid();
+    assert_eq!(late_outcome.termination, recovered[0].termination);
+    assert_eq!(termination_count(&recovered_events, &run_id), 1);
 }
 
 #[test]
@@ -347,6 +416,99 @@ fn test_model_state_failure<T>(_error: T) -> ModelFailure {
         stable_code: "TEST_PROVIDER_STATE_UNAVAILABLE".to_owned(),
         safe_summary: "test provider state is unavailable".to_owned(),
         retryable: false,
+    }
+}
+
+#[derive(Debug)]
+struct RecoveryStreamingProvider {
+    durable: Mutex<Option<mpsc::Sender<RunId>>>,
+    release: Mutex<Option<mpsc::Receiver<()>>>,
+}
+
+impl RecoveryStreamingProvider {
+    fn new(durable: mpsc::Sender<RunId>, release: mpsc::Receiver<()>) -> Self {
+        Self {
+            durable: Mutex::new(Some(durable)),
+            release: Mutex::new(Some(release)),
+        }
+    }
+}
+
+impl ModelProvider for RecoveryStreamingProvider {
+    fn complete(
+        &self,
+        _request: &ModelRequest,
+        _cancellation: &CancellationToken,
+    ) -> Result<ModelResponse, ModelFailure> {
+        Err(test_model_state_failure(()))
+    }
+
+    fn stream(
+        &self,
+        request: &ModelRequest,
+        _cancellation: &CancellationToken,
+    ) -> Result<Box<dyn ModelEventStream>, ModelFailure> {
+        let durable = self
+            .durable
+            .lock()
+            .map_err(test_model_state_failure)?
+            .take()
+            .ok_or_else(|| test_model_state_failure(()))?;
+        let release = self
+            .release
+            .lock()
+            .map_err(test_model_state_failure)?
+            .take()
+            .ok_or_else(|| test_model_state_failure(()))?;
+        Ok(Box::new(RecoveryModelEventStream {
+            run_id: request.run_id.clone(),
+            durable,
+            release,
+            step: 0,
+        }))
+    }
+}
+
+struct RecoveryModelEventStream {
+    run_id: RunId,
+    durable: mpsc::Sender<RunId>,
+    release: mpsc::Receiver<()>,
+    step: u8,
+}
+
+impl ModelEventStream for RecoveryModelEventStream {
+    fn next_event(
+        &mut self,
+        _cancellation: &CancellationToken,
+    ) -> Result<Option<ModelStreamEvent>, ModelFailure> {
+        match self.step {
+            0 => {
+                self.step = 1;
+                Ok(Some(ModelStreamEvent::Started {
+                    provider_request_id: "provider-recovery-stream".to_owned(),
+                }))
+            }
+            1 => {
+                self.step = 2;
+                Ok(Some(ModelStreamEvent::TextDelta {
+                    content: "可恢复🙂".repeat(20),
+                }))
+            }
+            _ => {
+                self.durable
+                    .send(self.run_id.clone())
+                    .map_err(test_model_state_failure)?;
+                self.release
+                    .recv_timeout(Duration::from_secs(5))
+                    .map_err(test_model_state_failure)?;
+                Err(ModelFailure {
+                    provider_request_id: Some("provider-recovery-stream".to_owned()),
+                    stable_code: "MODEL_STREAM_RELEASED_AFTER_RECOVERY".to_owned(),
+                    safe_summary: "model stream resumed after recovery".to_owned(),
+                    retryable: false,
+                })
+            }
+        }
     }
 }
 

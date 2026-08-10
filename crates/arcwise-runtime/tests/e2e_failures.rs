@@ -6,13 +6,13 @@ use std::sync::{
 use arcwise_contracts::{
     ClientInstanceId, CommandEnvelope, CommandId, DomainEvent, ErrorCode, EventEnvelope,
     EventScope, ExternalEffectState, IdempotencyKey, LineageNodeKind, ModelDirective, ModelFailure,
-    ModelResponse, ModelUsage, RequestId, RunStatus, RunTerminationKind, SessionId,
-    SubmitTextCommand, ThreadId, ToolEffectClass, ToolFailure,
+    ModelResponse, ModelStreamEvent, ModelUsage, PayloadPurpose, RequestId, RunStatus,
+    RunTerminationKind, SessionId, SubmitTextCommand, ThreadId, ToolEffectClass, ToolFailure,
 };
 use arcwise_providers::ScriptedProvider;
 use arcwise_runtime::{
     Engine, EngineError, InMemoryKeyStore, LedgerCommitBoundary, LedgerCommitContext, LedgerError,
-    ProtectedPayloadStore, ScriptedTool, SqliteLedger, ToolRegistry,
+    MessageRole, ProtectedPayloadStore, ScriptedTool, SqliteLedger, ToolRegistry, build_projection,
 };
 use serde_json::json;
 
@@ -67,6 +67,107 @@ fn model_failure_retains_request_identity_and_never_publishes() {
     assert_eq!(count_events(&events, EventKind::ModelFailed), 1);
     assert_eq!(count_events(&events, EventKind::ModelCompleted), 0);
     assert_eq!(count_events(&events, EventKind::Published), 0);
+}
+
+#[test]
+fn provider_stream_failure_replays_only_durable_unicode_deltas_and_aborts_message() {
+    let directory = tempfile::tempdir().into_valid();
+    let ledger = Arc::new(SqliteLedger::open_in_memory().into_valid());
+    let keys = Arc::new(InMemoryKeyStore::new());
+    let payloads =
+        Arc::new(ProtectedPayloadStore::new(directory.path(), ledger.clone(), keys).into_valid());
+    let unicode_boundary = format!("证据🙂e\u{301}{}", "x".repeat(51));
+    assert_eq!(unicode_boundary.len(), 64);
+    let durable_prefix = unicode_boundary.repeat(2);
+    let transient_tail = "这段尾部没有达到持久化边界";
+    let provider = Arc::new(ScriptedProvider::new_streams(vec![vec![
+        Ok(ModelStreamEvent::Started {
+            provider_request_id: "provider-stream-failed-1".to_owned(),
+        }),
+        Ok(ModelStreamEvent::TextDelta {
+            content: durable_prefix.clone(),
+        }),
+        Ok(ModelStreamEvent::TextDelta {
+            content: transient_tail.to_owned(),
+        }),
+        Err(ModelFailure {
+            provider_request_id: Some("provider-stream-failed-1".to_owned()),
+            stable_code: "MODEL_STREAM_DISCONNECTED".to_owned(),
+            safe_summary: "model stream disconnected".to_owned(),
+            retryable: true,
+        }),
+    ]]));
+    let engine = Engine::new(
+        ledger.clone(),
+        payloads.clone(),
+        provider.clone(),
+        b"policy".to_vec(),
+        Arc::new(arcwise_runtime::DiagnosticStore::open_in_memory().into_valid()),
+    );
+    let command = submit_command("stream failure");
+
+    let outcome = engine.submit_text(&command).into_valid();
+
+    assert_eq!(provider.request_count(), 1);
+    assert_eq!(outcome.termination.kind, RunTerminationKind::ModelFailure);
+    assert!(outcome.published_text.is_none());
+    assert!(outcome.artifact_ref.is_none());
+
+    let events = ledger.replay(None, 500).into_valid();
+    let delta_events: Vec<_> = events
+        .iter()
+        .filter_map(|event| match &event.event {
+            DomainEvent::MessageDelta {
+                payload_ref,
+                checkpoint_ref,
+                ..
+            } => Some((payload_ref, checkpoint_ref)),
+            _ => None,
+        })
+        .collect();
+    assert!(!delta_events.is_empty());
+    let mut replayed = String::new();
+    for (payload_ref, _) in &delta_events {
+        let bytes = payloads
+            .open(
+                payload_ref,
+                &command.payload.session_id,
+                PayloadPurpose::Message,
+            )
+            .into_valid();
+        replayed.push_str(&String::from_utf8(bytes).into_valid());
+    }
+    assert!(durable_prefix.starts_with(&replayed));
+    assert!(!replayed.contains(transient_tail));
+    assert_eq!(count_events(&events, EventKind::MessageStarted), 1);
+    assert_eq!(count_events(&events, EventKind::MessageEnded), 0);
+    assert_eq!(count_events(&events, EventKind::MessageAborted), 1);
+    assert_eq!(count_events(&events, EventKind::Published), 0);
+    assert_eq!(
+        outcome.termination.last_checkpoint_ref.as_ref(),
+        delta_events
+            .last()
+            .map(|(_, checkpoint_ref)| *checkpoint_ref)
+    );
+
+    let projection = build_projection(&events).into_valid();
+    let assistant = projection
+        .messages
+        .iter()
+        .find(|message| message.role == MessageRole::Assistant)
+        .into_present("aborted assistant message");
+    assert!(!assistant.complete);
+    assert_eq!(
+        assistant.aborted_error_code,
+        Some(ErrorCode::ModelProviderFailure)
+    );
+    assert_eq!(assistant.delta_count, delta_events.len() as u64);
+    let failure = model_failure(&events);
+    assert_eq!(
+        failure.provider_request_id.as_deref(),
+        Some("provider-stream-failed-1")
+    );
+    assert_eq!(failure.provider_error_code, "MODEL_STREAM_DISCONNECTED");
 }
 
 #[test]
@@ -279,6 +380,9 @@ enum EventKind {
     ToolFailed,
     ToolObservation,
     Published,
+    MessageStarted,
+    MessageEnded,
+    MessageAborted,
 }
 
 fn count_events(events: &[EventEnvelope], kind: EventKind) -> usize {
@@ -308,6 +412,15 @@ fn count_events(events: &[EventEnvelope], kind: EventKind) -> usize {
                         })
                     )
                     | (EventKind::Published, DomainEvent::ArtifactPublished { .. })
+                    | (
+                        EventKind::MessageStarted,
+                        DomainEvent::MessageStarted { .. }
+                    )
+                    | (EventKind::MessageEnded, DomainEvent::MessageEnded { .. })
+                    | (
+                        EventKind::MessageAborted,
+                        DomainEvent::MessageAborted { .. }
+                    )
             )
         })
         .count()

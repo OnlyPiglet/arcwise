@@ -2,7 +2,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ActorRef, CallRef, ClientInstanceId, CommandId, DerivationEdge, EventId,
+    ActorRef, CallRef, CheckpointRef, ClientInstanceId, CommandId, DerivationEdge, EventId,
     ExternalSideEffectStatus, IdempotencyKey, LineageNode, MessageId, PayloadRef, ProfileId,
     RequestId, RunId, RunStatus, RunTermination, SerializedError, SessionId, Sha256Digest,
     ThreadId, Timestamp, ToolEffectClass, TurnId, UserActionId, WorkspaceId,
@@ -21,6 +21,18 @@ pub enum ArtifactAudience {
     Runtime,
     Team,
     User,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageContentType {
+    Text,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageEndReason {
+    ProviderCompleted,
 }
 
 #[derive(
@@ -150,23 +162,39 @@ pub enum DomainEvent {
     },
     MessageStarted {
         message_id: MessageId,
+        model_call_ref: CallRef,
+        snapshot_hash: Sha256Digest,
+        stream_generation: u64,
+        stream_policy_version: u64,
+        content_type: MessageContentType,
     },
     MessageDelta {
         message_id: MessageId,
+        stream_generation: u64,
         delta_index: u64,
         payload_ref: PayloadRef,
-        content_hash: Sha256Digest,
-        cumulative_code_point_length: u64,
+        delta_content_hash: Sha256Digest,
+        cumulative_content_hash: Sha256Digest,
+        code_point_start: u64,
+        code_point_end: u64,
+        previous_delta_hash: Option<Sha256Digest>,
+        checkpoint_ref: CheckpointRef,
     },
     MessageEnded {
         message_id: MessageId,
+        stream_generation: u64,
         payload_ref: PayloadRef,
         content_hash: Sha256Digest,
         content_code_point_length: u64,
         delta_count: u64,
+        last_delta_hash: Option<Sha256Digest>,
+        end_reason: MessageEndReason,
     },
     MessageAborted {
         message_id: MessageId,
+        stream_generation: u64,
+        delta_count: u64,
+        last_checkpoint_ref: Option<CheckpointRef>,
         error: SerializedError,
     },
     LineageNodeCreated(LineageNode),

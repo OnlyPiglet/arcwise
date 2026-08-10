@@ -1,7 +1,7 @@
 # Arcwise 双版本模块架构
 
-状态：Draft v3.20（架构层、组件分工与交付门禁已确认）
-日期：2026-08-09
+状态：Draft v3.22（架构层、组件分工与交付门禁已确认）
+日期：2026-08-10
 架构单一事实源：本文档
 已确认组件分工：`CO1-CO48`
 已确认交付门禁：`QA1-QA6`
@@ -10,7 +10,7 @@
 
 完整的用户可见功能、后台能力、产品菜单和条件能力矩阵见 [`docs/product-capabilities.md`](product-capabilities.md)。会话命令幂等、持久事件 ACK/replay、全局提交游标、中间态恢复和摘要同步契约见 [`docs/session-delivery-reliability.md`](session-delivery-reliability.md)。本文继续作为产品方向、模块边界、协议和持久化语义的单一事实源。
 
-Arcwise 是一个 provenance-first 专家工作框架。它用 Expert 组合 LLM、Tool、Skill、策略、权限和输出契约，并保证每段用户可见输出都能回溯到产生它的输入、模型调用、工具观察、计算步骤或人工编辑。名称中的 `Arc` 对应 Trace DAG 中连接输入、执行、证据与结论的派生边，`wise` 对应由版本化能力组合出的专家判断；产品承诺是 **Expert work, evidence attached.** Arcwise 从零定义自己的 Rust 领域模型、状态机和公共协议；`pi` 与 AgentScope 只用于比较成熟项目的取舍，不是依赖、兼容目标或实现蓝图。
+Arcwise 是一个 provenance-first 专家工作框架。它用 Expert 组合 LLM、Tool、Skill、策略、权限和输出契约，并保证每段用户可见输出都能回溯到产生它的输入、模型调用、工具观察、计算步骤或人工编辑。名称中的 `Arc` 对应 Trace DAG 中连接输入、执行、证据与结论的派生边，`wise` 对应由版本化能力组合出的专家判断；产品承诺是 **Expert work, evidence attached.** Arcwise 从零定义自己的 Rust 领域模型、状态机和公共协议；`pi`、AgentScope 与 EverOS 只用于比较成熟项目的取舍，不是依赖、兼容目标或实现蓝图。
 
 品牌主图标由三条保持可辨识的来源路径、一个带证据孔的专家核心和一条已发布结论路径构成。品牌源文件位于 `assets/brand/arcwise-icon-v3.svg`，语义、颜色和字体规范位于 `assets/brand/README.md`。Desktop 的产品自有界面必须从一个共享主题定义消费该规范中的语义色 token，Feature 不得维护局部颜色真相；系统状态和系统材质仍由 macOS 控制。Desktop 所有由 Arcwise 提供并渲染的文字统一使用 SIL OFL 1.1 授权的 Source Han Sans SC，代码和对齐技术值使用 Source Han Mono；macOS 自己渲染的系统界面与 TUI 分别保留系统字体和用户终端字体。Desktop 必须随包保留上游字体授权与版权声明，字体缺失或注册失败不得静默回退。产品名称和品牌语义发生变化时，必须同步更新本文与品牌规范。
 
@@ -440,7 +440,7 @@ Credential Broker 只把已授权 opaque handle 在 exact principal/call/resourc
 
 Search 是从 committed events 重建的权限感知 projection，必须报告 indexed watermark、readiness、`complete` 和 state hash，并在返回 snippet 前重新授权和核对原 revision。Notifications 只从 committed events 幂等派生最小 outbox intent；系统 adapter 只投递并返回 accepted/failed/outcome-unknown checkpoint。搜索结果、索引失败和通知投递结果都不能影响 publication、Evidence、Run、Team、Artifact、Voice 或 Session 状态。
 
-Diagnostics Export 属于公共 Observability：preview 固定选择、水位、权限、脱敏策略和 plan hash；execute 只能按该计划生成本地 bundle/manifest/receipt，任何变化都要求重新预览。客户端只负责用户选择、调用和本地保存，生成 bundle 不等于同意上传。E2E Harness 只走公开 SDK/protocol/client 入口和只读 inspector，拥有场景/功能双向映射、确定性 fixture、真实边界 fault injection、机器可读证据与 release gate；不得直写数据库、自动接受 golden 或用重跑掩盖失败。
+Diagnostics Export 属于公共 Observability：preview 固定选择、水位、权限、脱敏策略和 plan hash；execute 只能按该计划生成本地 bundle/manifest/receipt，任何变化都要求重新预览。客户端只负责用户选择、调用和本地保存，生成 bundle 不等于同意上传。E2E Harness 只走公开 SDK/protocol/client 入口和只读 inspector，拥有场景/功能双向映射、确定性 fixture、真实边界 fault injection、机器可读证据与 release gate；不得直写数据库、自动接受 golden 或用重跑掩盖失败。机器可读映射固定在 `docs/e2e-coverage.json`，并由公共 Rust 测试门禁对照功能清单、规范场景、真实测试函数和证据文件；未激活阶段只能标为 planned，不能预建占位测试。
 
 ### 6.7 数据生命周期、来源导出与恢复
 
@@ -2245,6 +2245,23 @@ pub struct ThreadContextSnapshot {
 
 ExpertTeam 的 shared memory 归属于一次 `team_run_id`，用于成员协作；Thread Context 归属于 `thread_id`，可跨多个 Team Run 持久存在。Team 只有在 manifest 明确声明 ctx namespace 读写权限时才能访问它，member 对 ctx 的读写仍逐条进入公共 Trace。
 
+#### 11.2.1 记忆保存、抽取、索引和召回
+
+EverOS 展示的“保存原始内容 -> 抽取记忆 -> 建立索引 -> 按任务召回 -> 展示来源 -> 后台反思”链路可作为产品流程参考，但 Arcwise 不采用 Markdown、SQLite 表或向量库作为可直接修改的正式记忆。Canonical Event Ledger 仍是唯一事实源，Search 只是可删除并重建的读取投影。
+
+完整链路由现有 owner 分工完成，不增加第二套 Memory Runtime：
+
+1. Message、UserInput、ToolResult、Source 和 Artifact owner 先保存原始内容、exact revision、hash 和可用范围；未提交内容不能被抽取为正式记忆来源；
+2. 抽取 worker 只读取已提交且获权的内容，返回 typed `ThreadContextProposal`。proposal 包含目标 namespace/key、动作类型、建议 value ref/hash、expected revision、准确的原始 revision/range refs、抽取规则/模型版本、输入 hash 和安全分类结果；worker 无权写 Ledger 或 ctx projection；
+3. Thread reducer 按 namespace ACL、首次类别授权、secret 检查、schema、expected revision 和 lineage 校验 proposal。成功时才在一个事务内提交 context revision、write event 和 lineage；拒绝、取消或崩溃不得留下半条正式记忆；
+4. Search projector 只在 context commit 后索引当前分支的有效 revision，并保存 applied commit position、projection/tokenizer version 和 state hash。索引 lag、损坏、重建、清理和失败均显式报告；它可从 Ledger 与受保护 payload 重建，不能反向写 ctx；
+5. Runtime 发起 recall 时固定 query hash、`as_of_commit_position`、principal、允许的 namespace、数量/时间预算、ranking policy 和 `Required | Optional` 要求。Search 返回 exact `ThreadContextRevisionRef` 候选，并在返回前重新核对当前 revision、权限、payload hash 与 `model_use`；旧 snippet 或旧向量不能绕过复核；
+6. 命中只表示候选。Runtime 必须先提交 recall query/result 与逐条 adopted/omitted record，再由 Context Builder 把 adopted exact revisions 放入 `ModelContextSnapshot`。未采用的候选不能进入 provider request，也不能在 UI/Trace 中显示成“模型已读取”；
+7. recall 为 `Required` 且索引不完整、复核失败或 lineage 缺失时，在 provider request 前提交 typed failure；`Optional` 可以省略，但必须记录候选 revision/hash 和稳定原因。空结果只有在 `complete: true` 时才表示确定没有命中；
+8. 后台反思和去重 worker 同样只能创建 merge/replace/delete proposal。接受建议创建新 revision，拒绝不改变 ctx；任何 worker 都不能原地覆盖、静默删除或在没有当前授权时扩大记忆范围。
+
+这条链的 lineage 必须从原始 revision/range 经过 extraction proposal、context revision、recall adoption 和 `ModelContextSegment` 连到受影响输出。Thread Context 是 origin，不自动成为外部 Evidence；原始事实没有外部证据时，召回后仍按 Expert 的 unsupported/strict evidence 合同处理。Session 永久删除计划同时覆盖 proposal payload、context 历史、Search token/fingerprint、snippet/cache 与相关派生摘要。
+
 ### 11.3 Model Context
 
 `arcwise-context` 为每一次 model call 构建不可变 `ModelContextSnapshot`。它与 Thread Context 不同：前者是按 token 预算选择和渲染的临时输入，后者是持久领域数据。
@@ -2385,7 +2402,7 @@ pub struct SearchResponse {
 
 `complete: true` 只允许表示索引已经覆盖本次查询声明的 `as_of_commit_position`、相应清理已完成且 projection 校验通过。`Lagging`、`Rebuilding`、`Cleaning` 或 `Failed` 时即使 `results` 为空也必须返回 `complete: false` 和准确状态，客户端不得显示成“没有内容”。候选命中在返回前必须重新检查当前 principal 对原对象和原 revision 的权限，并临时解密原内容确认真实匹配；fingerprint、过期 snippet、标题或 metadata 命中都不能绕过这次检查。权限变化后无法重新确认的候选必须删除或变成不泄露内容的 opaque 结果，而不是展示旧 snippet。
 
-Message 和 Artifact 正文默认进入这份可重建 projection。Source 名称和公开 metadata 默认可索引，Source 正文只有 Workspace 明确启用后才进入；开关关闭、权限撤销或永久删除会把 readiness 置为 `Cleaning`，直到相应词项和 snippet cache 已验证清除。受保护正文只保存 keyed fingerprint，不保存明文词项、可逆 token dictionary 或绕过 Session deletion key 的副本。
+Message、Artifact 正文和当前分支有效的 Thread Context revision 默认进入这份可重建 projection。Source 名称和公开 metadata 默认可索引，Source 正文只有 Workspace 明确启用后才进入；开关关闭、Context `model_use` 关闭、revision 被替代/删除、权限撤销或永久删除会把 readiness 置为 `Cleaning`，直到相应词项和 snippet cache 已验证清除。受保护正文只保存 keyed fingerprint，不保存明文词项、可逆 token dictionary 或绕过 Session deletion key 的副本。
 
 通知同样不是第二份任务状态。Runtime 只根据已经提交的领域事件和当时有效的通知策略创建持久、可重建的 outbox intent：
 
@@ -3186,6 +3203,14 @@ thread.context.written
 thread.context.deleted
 thread.context.conflict
 thread.context.snapshot.refreshed
+thread.context.extraction.proposed
+thread.context.extraction.rejected
+thread.context.reflection.proposed
+thread.context.recall.queried
+thread.context.recall.completed
+thread.context.recall.failed
+thread.context.recall.adopted
+thread.context.recall.omitted
 context.assembled
 context.assembly.failed
 context.segment.omitted
@@ -3745,17 +3770,17 @@ Arcwise 将端到端自动化作为纵向切片和发布的强制门禁。规范
 - 建立 4-crate Rust 2024 workspace，pin toolchain/Cargo.lock，启用 lint；
 - 在 `arcwise-contracts` 定义首条闭环实际使用的 ID、command、event 和 typed error；
 - 在 `arcwise-runtime` 内实现 E/T/C/S/L/V 六个 module、单 owner reducer 和 SQLite append-only ledger；
-- 接入一个支持显式 cancellation token 的非流式 LLM provider；不实现重试、fallback 或 provider catalog；
+- 接入一个支持显式 cancellation token 的 OpenAI-compatible LLM provider；provider 使用 SSE `start -> delta* -> end`，Runtime 负责 Unicode-safe durable delta；不实现重试、fallback 或 provider catalog；
 - TUI 支持提交文本、显示 Run 状态、最终文本、Tool 结果和显式错误；
 - 定义最小 `LineageNode`、`DerivationEdge` 和 selector mapping；最终文本的每个范围至少映射到 UserInput、ModelGeneration 或 ToolObservation origin，并能通过 `lineage.ancestors` 递归到合法 root；引用未知 origin、出现 cycle 或 root closure 不完整时拒绝发布；
 - 用确定性 fake provider 完成端到端测试。
-- 建立 `docs/e2e-testing.md` 定义的黑盒 harness、覆盖账本、机器可读报告和 Phase 0 全部 required 场景；
+- 建立 `docs/e2e-testing.md` 定义的黑盒 harness，以 `docs/e2e-coverage.json` 维护覆盖账本，并生成机器可读报告和 Phase 0 全部 required 场景证据；
 
 验收：`E2E-RUN-*`、`E2E-FAIL-*`、`E2E-PROV-*`、`E2E-REC-*`、`E2E-KEY-*`、`E2E-MIGRATE-*`、`E2E-REPLAY-*`、`E2E-CMD-*` 和 `E2E-OBS-*` 的 Phase 0 required 场景全部通过；一次无工具 Run 和一次单 Tool Run 可完成、失败或取消；杀进程后能从 ledger 重建相同 Run/Message 投影；正文密钥不会进入数据库或备份，旧 schema 的迁移失败会回滚并停止写入；工具参数错误、provider 错误、存储错误和来源校验错误均不能表现为成功；没有为后续能力创建空 crate。
 
 ### Phase 1：让单 Agent 闭环可靠
 
-- 增加流式 `start -> delta* -> end` fold、预算、timeout 和显式 retry attempt events；
+- 完成流式 backpressure、timeout、取消和 provider protocol failure 矩阵，并增加预算与显式 retry attempt events；
 - 增加多 ToolCall 的一对一 call/result 关联，不用单个 Step 覆盖多个结果；
 - 增加 `allow/deny/ask`、持久 PendingInteraction 和 checkpoint resume；
 - 增加最小 Artifact sealing，以及 deliverable validation/publish 状态；
@@ -3794,6 +3819,17 @@ Arcwise 将端到端自动化作为纵向切片和发布的强制门禁。规范
 - TUI/Desktop provenance parity fixtures。
 
 验收：两种客户端查询同一 Artifact 得到相同 origin/evidence；macOS 任意 selection 可精确映射，TUI 可按 block/range 查询；未验证中间产物无法发布为最终交付。
+
+### Context 纵向切片：长期记忆与模型输入
+
+- 实现 Thread Context append-only revision、expected revision conflict、分支 copy-on-write、ACL、secret 拒绝和首次类别授权；
+- 实现只产生 proposal 的记忆抽取与后台反思，proposal 保留 exact 原始 revision/range、抽取资源版本和 input hash；
+- 让 Search projection 索引有效 Context revision，并提供 watermark、readiness、complete、state hash、权限复核和可重建语义；
+- 实现 recall query/result/adopted/omitted 事件，以及先记录采用再固定 `ModelContextSnapshot` 的顺序；
+- 实现确定性 Model Context 装配、token budget、带来源摘要和 offload；
+- 通过 `E2E-CTX-*` 与 `E2E-MCTX-*` 的成功、拒绝、索引不完整、修订失效、重启和 lineage 场景。
+
+验收：一条用户消息中的约束可以被提议、确认、写入、索引，并在后续任务中以准确 revision 被召回和采用；任一步失败都不会留下正式半状态，修改/删除/撤权后旧候选不能进入模型，结果能回到原文范围且不会把记忆冒充外部证据。
 
 ### Phase 4：实时语音闭环
 
@@ -3930,7 +3966,7 @@ Arcwise 将端到端自动化作为纵向切片和发布的强制门禁。规范
 
 ## 24. 参考项目取舍矩阵
 
-Arcwise 是独立设计，不追求与 `pi` 或 AgentScope API 兼容。参考项目只帮助暴露设计问题，最终约束由 Arcwise 的 provenance-first、local-first、fail-closed 目标决定。
+Arcwise 是独立设计，不追求与 `pi`、AgentScope 或 EverOS API/存储格式兼容。参考项目只帮助暴露设计问题，最终约束由 Arcwise 的 provenance-first、local-first、fail-closed 目标决定。
 
 | 主题 | `pi` 可借鉴 | AgentScope 2.0.5 可借鉴 | Arcwise 的改造或拒绝 |
 | --- | --- | --- | --- |
@@ -3946,6 +3982,8 @@ Arcwise 是独立设计，不追求与 `pi` 或 AgentScope API 兼容。参考�
 | Voice | 不作为主要参考 | 不作为本轮主要参考 | Arcwise 独立定义 validated milestone Brief、TTS temporal provenance、binary audio channel 与 barge-in 语义 |
 | Provenance/Artifact | 没有 Arcwise 所需完整发布门 | 没有范围级 evidence publication gate | Arcwise 原创核心：Origin/Evidence、Trace DAG、Artifact 三轴和严格 publication validator |
 | 产品/UI | TUI 交互可参考 | Web/service 示例可参考 | OSS 仅 TUI；闭源 macOS SwiftUI/Liquid Glass；UI 不拥有领域真相 |
+
+EverOS 仅用于补充比较长期记忆流程：Arcwise 借鉴其把保存、抽取、索引、召回、来源查看和后台整理连成可见闭环的做法；拒绝把可编辑 Markdown 或向量索引作为第二事实源，也不直接复用其 memory schema、数据库布局或运行时组件。
 
 ## 25. 设计依据
 
@@ -3978,5 +4016,6 @@ AgentScope 使用用户给出的 2.0.5dev 文档地址进行核对；该地址�
 - [Tokio：Rust asynchronous runtime](https://tokio.rs/)
 - [Wasmtime Component Model](https://docs.wasmtime.dev/component-model.html)
 - [Apple Containerization：Apple Silicon 上基于 Virtualization.framework 的每容器轻量 VM](https://github.com/apple/containerization)
+- [EverOS：长期记忆保存、抽取、索引、召回与来源展示的参考实现](https://github.com/evermind-ai/everos)
 
 Arcwise 不复制 `pi` 的 TypeScript Runtime，也不复制 AgentScope 的 Python API 或 service architecture。`pi` 当前固定 commit 使用 MIT License，AgentScope 代码许可必须在任何源码移植前单独核对；若未来移植具体源码或 fixture，必须记录来源、保留许可声明并进行独立审查，不能把“参考架构”当作免除许可证义务。双版本仓库边界、Rust Runtime、Base Agent Policy、Canonical Event Ledger、Context 分域、受控 Interceptor、持久 HITL、provenance-first Voice Session、公共 Runtime Protocol、Sandbox fail-closed contract、Artifact 三轴状态、TUI/Desktop parity、范围/时间轴 Provenance Artifact 和闭源原生客户端共同构成 Arcwise 的独立设计。

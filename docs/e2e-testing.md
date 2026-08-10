@@ -1,9 +1,10 @@
 # Arcwise 端到端自动化测试策略
 
-状态：Normative v1.13
-日期：2026-08-09
-架构定义：[architecture.md](architecture.md)  
+状态：Normative v1.15
+日期：2026-08-10
+架构定义：[architecture.md](architecture.md)
 功能范围：[feature-checklist.md](feature-checklist.md)
+机器可读覆盖账本：[e2e-coverage.json](e2e-coverage.json)
 已确认交付门禁：`QA1-QA6`
 
 ## 1. 目标与完成定义
@@ -39,7 +40,7 @@ Arcwise 的产品行为必须可以从公开入口自动执行，并从 Canonica
 | `tier` | PR、merge、nightly、release |
 | `artifacts` | 报告、log/trace、ledger 摘要、截图/录屏或音频诊断引用 |
 
-覆盖账本必须能双向查询：功能 ID 能找到全部 required 场景，场景能找到其验证的功能 ID。CI 校验所有已激活功能都存在 required 场景，所有 `[x]` 功能的 required 场景都已通过；孤立、重复或引用未知功能 ID 的场景是硬错误。
+`docs/e2e-coverage.json` 是机器可读覆盖账本。它记录场景所属阶段、是否已激活、实现状态、执行入口、目标平台、门禁等级和所需证据；规范中的行为与断言仍以本文为准。覆盖账本必须能双向查询：功能 ID 能找到全部 required 场景，场景能找到其验证的功能 ID。CI 校验所有已激活功能都存在 required 场景，所有 `[x]` 功能的 required 场景都已通过；孤立、重复或引用未知功能 ID 的场景是硬错误。`crates/arcwise-runtime/tests/e2e_coverage.rs` 负责执行该一致性检查；`passing` 场景若没有真实测试函数和已生成证据文件，校验必须失败。
 
 组合覆盖采用显式风险模型，避免不可维护的全笛卡尔积：
 
@@ -177,6 +178,7 @@ Thread Context 和 Model Context 切片启用时，下列场景成为 required�
 | --- | --- | --- |
 | `E2E-CTX-001` | `CTX-001`, `CTX-002`, `CTX-003`, `CTX-005`, `CTX-006`, `CTX-007` | 创建、修订和删除同一 key 均追加 revision；两个写入使用相同 expected revision 时只有一个成功，另一方得到包含当前 revision ref 的 conflict；分支首次改写指回继承 revision 且父子互不污染；Ledger replay 得到相同 snapshot hash |
 | `E2E-CTX-002` | `CTX-004`, `CTX-009`, `CTX-011`, `CTX-013`, `CTX-015`, `OBS-004` | 未授权 namespace 和 secret 正文写入都在提交前拒绝，用户确认不能绕过；安全存储不透明引用可以按授权保存，但不会进入 Model Context、provider request、日志或诊断包，只能由获准 Tool 的 broker 在单次调用中解析；标为不交给模型的 entry 同样不可被摘要器读取 |
+| `E2E-CTX-003` | `CTX-008`, `CTX-016`, `CTX-017`, `MCTX-013`, `SEARCH-006`, `SEARCH-007`, `SEARCH-008`, `PROV-024`, `PROV-038` | 从含中文、组合字符和 emoji 的已提交消息抽取记忆候选，候选准确指向原 revision/range 并记录抽取资源与 input hash；确认后只产生一个正式 Context revision，Search 在明确水位索引并可重建。后续 recall 返回前复核当前 revision/权限/model-use，Runtime 先保存 adopted/omitted 再固定 Model Context，最终输出可沿链回到原文且 Context 不冒充 Evidence。索引落后/失败时空结果标为不完整，Required recall 阻止 provider、Optional 留下省略原因；修改、删除、分支、撤权后旧候选不能被采用；后台反思只能提出新 revision 建议，不能原地改写 |
 | `E2E-MCTX-001` | `MCTX-001`, `MCTX-002`, `MCTX-003`, `MCTX-004`, `MCTX-007`, `MCTX-010`, `MCTX-011`, `INV-005` | 固定 Run/Thread Context/input revisions、assembly policy、token estimator 和预算重复装配，在不同客户端及 Ledger replay 后得到相同 segment 顺序、处置、request hash 和 snapshot hash；Sandbox 临时文件、未采用 ctx 和未封存文件不会混入 snapshot 或成为 Artifact |
 | `E2E-MCTX-002` | `MCTX-005`, `MCTX-006`, `MCTX-008`, `MCTX-009`, `PROV-025` | 大 Tool result 和旧消息按合同生成可见摘要并 offload exact payload；摘要逐项指回原 revision/range、生成调用和内容 hash，原 Ledger/Context/Artifact 未被覆盖，摘要本身不是 Evidence 或 Artifact；无权内容不被 compactor 读取 |
 | `E2E-MCTX-003` | `MCTX-008`, `MCTX-010`, `MCTX-012`, `MODEL-004`, `REC-003` | Optional segment 超预算时以 revision/hash/token/reason 记录省略；RequiredExact 被裁剪、RequiredCompressible 摘要失败、offload 失败或 lineage 缺失时提交 typed assembly failure 且 provider 收到零次请求；在 assembly commit 前后注入崩溃不会留下部分可调用 snapshot，恢复只采用已提交的相同 snapshot hash |

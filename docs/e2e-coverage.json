@@ -1,0 +1,412 @@
+{
+  "schemaVersion": 1,
+  "sourceDocuments": [
+    "docs/feature-checklist.md",
+    "docs/e2e-testing.md"
+  ],
+  "activatedPhases": [
+    "phase-0"
+  ],
+  "evidenceProfiles": {
+    "domain": [
+      "junit",
+      "structured-log",
+      "trace",
+      "ledger-summary"
+    ],
+    "client": [
+      "junit",
+      "structured-log",
+      "trace",
+      "ledger-summary",
+      "client-capture"
+    ],
+    "audio": [
+      "junit",
+      "structured-log",
+      "trace",
+      "ledger-summary",
+      "audio-diagnostic"
+    ]
+  },
+  "executionProfiles": {
+    "runtime-hermetic": {
+      "surfaces": ["runtime-sdk"],
+      "platforms": ["hermetic"],
+      "gateTiers": ["pr", "merge", "release"],
+      "evidenceProfile": "domain"
+    },
+    "tui-hermetic": {
+      "surfaces": ["tui", "runtime-sdk"],
+      "platforms": ["hermetic", "pseudo-terminal"],
+      "gateTiers": ["pr", "merge", "release"],
+      "evidenceProfile": "client"
+    },
+    "desktop-macos": {
+      "surfaces": ["tui", "helper-protocol", "macos-desktop"],
+      "platforms": ["hermetic", "macos-26-arm64"],
+      "gateTiers": ["nightly", "release"],
+      "evidenceProfile": "client"
+    },
+    "sandbox-macos": {
+      "surfaces": ["runtime-sdk", "helper-protocol", "tui", "macos-desktop"],
+      "platforms": ["hermetic", "macos-26-arm64", "apple-containerization"],
+      "gateTiers": ["nightly", "release"],
+      "evidenceProfile": "client"
+    },
+    "voice-macos": {
+      "surfaces": ["runtime-sdk", "helper-protocol", "macos-desktop"],
+      "platforms": ["hermetic", "macos-26-arm64"],
+      "gateTiers": ["nightly", "release"],
+      "evidenceProfile": "audio"
+    }
+  },
+  "scenarios": [
+    {
+      "id": "E2E-RUN-001",
+      "phase": "phase-0",
+      "activation": "required",
+      "implementationStatus": "incomplete",
+      "requirements": ["RUN-001", "RUN-003", "RUN-010", "RUN-015", "ART-013"],
+      "executionProfile": "tui-hermetic",
+      "testTargets": [
+        {"package": "arcwise-runtime", "testTarget": "e2e_text_run", "testFunction": "text_run_publishes_once_with_complete_lineage_and_one_termination"},
+        {"package": "arcwise-tui", "testTarget": "in_process_runtime", "testFunction": "in_process_client_submits_to_engine_and_projects_real_tool_and_lineage_data"}
+      ],
+      "evidenceBundle": null
+    },
+    {
+      "id": "E2E-RUN-002",
+      "phase": "phase-0",
+      "activation": "required",
+      "implementationStatus": "incomplete",
+      "requirements": ["RUN-004", "TOOL-002", "TOOL-006", "RUN-006"],
+      "executionProfile": "runtime-hermetic",
+      "testTargets": [
+        {"package": "arcwise-runtime", "testTarget": "e2e_tool_run", "testFunction": "one_tool_run_tracks_tool_result_and_calls_the_model_again"}
+      ],
+      "evidenceBundle": null
+    },
+    {
+      "id": "E2E-RUN-003",
+      "phase": "phase-0",
+      "activation": "required",
+      "implementationStatus": "incomplete",
+      "requirements": ["RUN-005", "RUN-017", "RUN-019"],
+      "executionProfile": "runtime-hermetic",
+      "testTargets": [
+        {"package": "arcwise-runtime", "testTarget": "e2e_cancellation", "testFunction": "stop_during_model_wait_cancels_without_publishing_and_thread_remains_usable"}
+      ],
+      "evidenceBundle": null
+    },
+    {
+      "id": "E2E-RUN-004",
+      "phase": "phase-0",
+      "activation": "required",
+      "implementationStatus": "incomplete",
+      "requirements": ["RUN-005", "RUN-017", "RUN-020", "TOOL-005", "REC-006"],
+      "executionProfile": "runtime-hermetic",
+      "testTargets": [
+        {"package": "arcwise-runtime", "testTarget": "e2e_cancellation", "testFunction": "stop_during_tool_execution_preserves_unknown_external_effect"}
+      ],
+      "evidenceBundle": null
+    },
+    {
+      "id": "E2E-FAIL-001",
+      "phase": "phase-0",
+      "activation": "required",
+      "implementationStatus": "incomplete",
+      "requirements": ["TOOL-002", "TOOL-005", "TOOL-007"],
+      "executionProfile": "runtime-hermetic",
+      "testTargets": [
+        {"package": "arcwise-runtime", "testTarget": "e2e_tool_run", "testFunction": "invalid_tool_arguments_fail_before_execution_and_never_publish"}
+      ],
+      "evidenceBundle": null
+    },
+    {
+      "id": "E2E-FAIL-002",
+      "phase": "phase-0",
+      "activation": "required",
+      "implementationStatus": "incomplete",
+      "requirements": ["TOOL-005", "TOOL-007", "RUN-016"],
+      "executionProfile": "runtime-hermetic",
+      "testTargets": [
+        {"package": "arcwise-runtime", "testTarget": "e2e_failures", "testFunction": "tool_failure_is_not_observation_or_plausible_success"}
+      ],
+      "evidenceBundle": null
+    },
+    {
+      "id": "E2E-FAIL-003",
+      "phase": "phase-0",
+      "activation": "required",
+      "implementationStatus": "incomplete",
+      "requirements": ["MODEL-004", "MODEL-005", "MODEL-007", "RUN-018"],
+      "executionProfile": "runtime-hermetic",
+      "testTargets": [
+        {"package": "arcwise-providers", "testTarget": "openai_compatible_provider", "testFunction": "openai_compatible_provider_reports_early_stream_disconnect"},
+        {"package": "arcwise-providers", "testTarget": "openai_compatible_provider", "testFunction": "openai_compatible_provider_rejects_a_changed_stream_request_id"},
+        {"package": "arcwise-runtime", "testTarget": "e2e_failures", "testFunction": "provider_stream_failure_replays_only_durable_unicode_deltas_and_aborts_message"}
+      ],
+      "evidenceBundle": null
+    },
+    {
+      "id": "E2E-FAIL-004",
+      "phase": "phase-0",
+      "activation": "required",
+      "implementationStatus": "incomplete",
+      "requirements": ["SES-017", "CHAT-015"],
+      "executionProfile": "runtime-hermetic",
+      "testTargets": [
+        {"package": "arcwise-runtime", "testTarget": "e2e_failures", "testFunction": "event_commit_failure_is_rolled_back_and_never_acknowledged_or_dispatched"}
+      ],
+      "evidenceBundle": null
+    },
+    {
+      "id": "E2E-PROV-001",
+      "phase": "phase-0",
+      "activation": "required",
+      "implementationStatus": "incomplete",
+      "requirements": ["PROV-004", "PROV-006", "ART-013"],
+      "executionProfile": "runtime-hermetic",
+      "testTargets": [
+        {"package": "arcwise-runtime", "testTarget": "e2e_provenance", "testFunction": "unknown_origin_rejects_publication_and_closes_the_run_once"}
+      ],
+      "evidenceBundle": null
+    },
+    {
+      "id": "E2E-PROV-002",
+      "phase": "phase-0",
+      "activation": "required",
+      "implementationStatus": "incomplete",
+      "requirements": ["PROV-005", "PROV-006", "ART-013"],
+      "executionProfile": "runtime-hermetic",
+      "testTargets": [
+        {"package": "arcwise-runtime", "testTarget": "e2e_provenance", "testFunction": "origin_coverage_gap_rejects_partial_deliverable_and_closes_the_run_once"}
+      ],
+      "evidenceBundle": null
+    },
+    {
+      "id": "E2E-PROV-003",
+      "phase": "phase-0",
+      "activation": "required",
+      "implementationStatus": "incomplete",
+      "requirements": ["PROV-009", "PROV-031", "PROV-032", "PROV-033"],
+      "executionProfile": "runtime-hermetic",
+      "testTargets": [
+        {"package": "arcwise-runtime", "testTarget": "e2e_tool_run", "testFunction": "one_tool_run_tracks_tool_result_and_calls_the_model_again"}
+      ],
+      "evidenceBundle": null
+    },
+    {
+      "id": "E2E-PROV-004",
+      "phase": "phase-0",
+      "activation": "required",
+      "implementationStatus": "incomplete",
+      "requirements": ["PROV-020", "PROV-033", "INV-016"],
+      "executionProfile": "runtime-hermetic",
+      "testTargets": [
+        {"package": "arcwise-runtime", "testTarget": "reducer_and_lineage", "testFunction": "lineage_batches_are_atomic_when_a_parent_is_unknown"},
+        {"package": "arcwise-runtime", "testTarget": "reducer_and_lineage", "testFunction": "lineage_batches_reject_cycles"}
+      ],
+      "evidenceBundle": null
+    },
+    {
+      "id": "E2E-REC-001",
+      "phase": "phase-0",
+      "activation": "required",
+      "implementationStatus": "incomplete",
+      "requirements": ["SES-015", "SES-017", "SES-020", "SES-021"],
+      "executionProfile": "runtime-hermetic",
+      "testTargets": [
+        {"package": "arcwise-runtime", "testTarget": "e2e_recovery", "testFunction": "committed_command_replays_after_reopen_without_repeating_model_effect"}
+      ],
+      "evidenceBundle": null
+    },
+    {
+      "id": "E2E-REC-002",
+      "phase": "phase-0",
+      "activation": "required",
+      "implementationStatus": "incomplete",
+      "requirements": ["SES-015", "SES-025", "RUN-015", "RUN-020", "REC-003", "REC-005", "REC-006"],
+      "executionProfile": "runtime-hermetic",
+      "testTargets": [
+        {"package": "arcwise-runtime", "testTarget": "e2e_recovery", "testFunction": "recovery_aborts_model_wait_and_rejects_the_late_worker_result"},
+        {"package": "arcwise-runtime", "testTarget": "e2e_recovery", "testFunction": "recovery_marks_dispatched_mutating_tool_unknown_and_rejects_late_success"}
+      ],
+      "evidenceBundle": null
+    },
+    {
+      "id": "E2E-REC-003",
+      "phase": "phase-0",
+      "activation": "required",
+      "implementationStatus": "incomplete",
+      "requirements": ["EVT-003", "EVT-004", "SES-015", "SES-025", "REC-002", "REC-003", "REC-008"],
+      "executionProfile": "runtime-hermetic",
+      "testTargets": [
+        {"package": "arcwise-runtime", "testTarget": "e2e_recovery", "testFunction": "run_message_and_artifact_projection_rebuilds_from_ledger_with_same_hash"},
+        {"package": "arcwise-runtime", "testTarget": "projection_blocking", "testFunction": "corrupted_or_incompatible_projection_blocks_writes_until_ledger_rebuild_succeeds"}
+      ],
+      "evidenceBundle": null
+    },
+    {
+      "id": "E2E-KEY-001",
+      "phase": "phase-0",
+      "activation": "required",
+      "implementationStatus": "incomplete",
+      "requirements": ["KEY-001", "KEY-002", "KEY-003", "STORE-002", "STORE-004", "OBS-004"],
+      "executionProfile": "runtime-hermetic",
+      "testTargets": [
+        {"package": "arcwise-runtime", "testTarget": "protected_payload", "testFunction": "phase_zero_payload_matrix_is_encrypted_and_destroyed_as_one_session"},
+        {"package": "arcwise-runtime", "testTarget": "protected_payload", "testFunction": "wrapped_payload_keys_survive_restart_and_session_destruction_does_not"}
+      ],
+      "evidenceBundle": null
+    },
+    {
+      "id": "E2E-MIGRATE-001",
+      "phase": "phase-0",
+      "activation": "required",
+      "implementationStatus": "incomplete",
+      "requirements": ["STORE-001", "STORE-002", "STORE-004", "KEY-002", "KEY-003", "EVT-003", "REC-002"],
+      "executionProfile": "runtime-hermetic",
+      "testTargets": [
+        {"package": "arcwise-runtime", "testTarget": "migration", "testFunction": "prior_schema_migrates_with_encrypted_backup_and_verified_rebuild"},
+        {"package": "arcwise-runtime", "testTarget": "migration", "testFunction": "every_migration_checkpoint_failure_rolls_back_and_keeps_store_unwritable"}
+      ],
+      "evidenceBundle": null
+    },
+    {
+      "id": "E2E-REPLAY-001",
+      "phase": "phase-0",
+      "activation": "required",
+      "implementationStatus": "incomplete",
+      "requirements": ["SES-018", "SES-020", "SES-021"],
+      "executionProfile": "runtime-hermetic",
+      "testTargets": [
+        {"package": "arcwise-runtime", "testTarget": "e2e_recovery", "testFunction": "run_message_and_artifact_projection_rebuilds_from_ledger_with_same_hash"}
+      ],
+      "evidenceBundle": null
+    },
+    {
+      "id": "E2E-CMD-001",
+      "phase": "phase-0",
+      "activation": "required",
+      "implementationStatus": "incomplete",
+      "requirements": ["SES-016", "SES-021"],
+      "executionProfile": "runtime-hermetic",
+      "testTargets": [
+        {"package": "arcwise-runtime", "testTarget": "ledger", "testFunction": "repeated_identical_commands_return_the_first_commit_without_duplicate_events"},
+        {"package": "arcwise-runtime", "testTarget": "ledger", "testFunction": "a_command_id_cannot_be_reused_with_different_payload"}
+      ],
+      "evidenceBundle": null
+    },
+    {
+      "id": "E2E-OBS-001",
+      "phase": "phase-0",
+      "activation": "required",
+      "implementationStatus": "incomplete",
+      "requirements": ["INV-010", "INV-011"],
+      "executionProfile": "runtime-hermetic",
+      "testTargets": [
+        {"package": "arcwise-runtime", "testTarget": "e2e_observability", "testFunction": "model_failure_diagnostic_preserves_context_and_refs_without_body"},
+        {"package": "arcwise-runtime", "testTarget": "e2e_observability", "testFunction": "tool_failure_diagnostic_is_a_queryable_child_with_external_effect_status"}
+      ],
+      "evidenceBundle": null
+    },
+    {
+      "id": "E2E-OBS-002",
+      "phase": "phase-0",
+      "activation": "required",
+      "implementationStatus": "incomplete",
+      "requirements": ["OBS-005", "OBS-006", "TOOL-005", "MODEL-007"],
+      "executionProfile": "runtime-hermetic",
+      "testTargets": [
+        {"package": "arcwise-runtime", "testTarget": "e2e_observability", "testFunction": "successful_tool_run_records_both_model_attempts_and_the_tool_attempt"}
+      ],
+      "evidenceBundle": null
+    },
+    {
+      "id": "E2E-OBS-003",
+      "phase": "phase-0",
+      "activation": "required",
+      "implementationStatus": "incomplete",
+      "requirements": ["OBS-007", "OBS-008", "DIAG-005"],
+      "executionProfile": "runtime-hermetic",
+      "testTargets": [
+        {"package": "arcwise-runtime", "testTarget": "diagnostics", "testFunction": "diagnostic_stream_queries_attempt_tree_and_retains_tombstone_after_restart"}
+      ],
+      "evidenceBundle": null
+    },
+
+    {"id":"E2E-RETRY-001","phase":"phase-1","activation":"planned","implementationStatus":"planned","requirements":["MODEL-006","TOOL-005","TOOL-010"],"executionProfile":"runtime-hermetic","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-RETRY-002","phase":"phase-1","activation":"planned","implementationStatus":"planned","requirements":["TOOL-005","TOOL-010","RUN-020","REC-006"],"executionProfile":"runtime-hermetic","testTargets":[],"evidenceBundle":null},
+
+    {"id":"E2E-PROTO-001","phase":"phase-2","activation":"planned","implementationStatus":"planned","requirements":["MAC-006","PARITY-001","OBS-005"],"executionProfile":"desktop-macos","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-PROTO-002","phase":"phase-2","activation":"planned","implementationStatus":"planned","requirements":["REC-001","REC-003","DIAG-001"],"executionProfile":"desktop-macos","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-CLIENT-001","phase":"phase-2","activation":"planned","implementationStatus":"planned","requirements":["TUI-011","MAC-010","PARITY-004","EVT-006"],"executionProfile":"desktop-macos","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-CLIENT-002","phase":"phase-2","activation":"planned","implementationStatus":"planned","requirements":["CHAT-017","TUI-008","TUI-011","MAC-010","OBS-004"],"executionProfile":"desktop-macos","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-HELPER-001","phase":"phase-2","activation":"planned","implementationStatus":"planned","requirements":["MAC-006","MAC-011","PARITY-001","STORE-005"],"executionProfile":"desktop-macos","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-HELPER-002","phase":"phase-2","activation":"planned","implementationStatus":"planned","requirements":["MAC-005","MAC-011","REC-001","REC-003","VOICE-025"],"executionProfile":"desktop-macos","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-CLIENT-003","phase":"phase-2","activation":"planned","implementationStatus":"planned","requirements":["MAC-008","MAC-012","SES-016","SES-021"],"executionProfile":"desktop-macos","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-CLIENT-004","phase":"phase-2","activation":"planned","implementationStatus":"planned","requirements":["TUI-010","A11Y-001","A11Y-002","A11Y-003","PARITY-004"],"executionProfile":"desktop-macos","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-SBX-001","phase":"phase-2","activation":"planned","implementationStatus":"planned","requirements":["SBX-001","SBX-002","SBX-005","SBX-010","SBX-016"],"executionProfile":"sandbox-macos","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-SBX-002","phase":"phase-2","activation":"planned","implementationStatus":"planned","requirements":["SBX-002","SBX-011","SBX-013","INV-008"],"executionProfile":"sandbox-macos","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-SBX-003","phase":"phase-2","activation":"planned","implementationStatus":"planned","requirements":["SBX-004","SBX-005","SBX-009","SBX-014","SBX-015","ART-002"],"executionProfile":"sandbox-macos","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-SBX-004","phase":"phase-2","activation":"planned","implementationStatus":"planned","requirements":["SBX-006","HITL-002","STORE-003","OBS-004"],"executionProfile":"sandbox-macos","testTargets":[],"evidenceBundle":null},
+
+    {"id":"E2E-LINEAGE-001","phase":"phase-3","activation":"planned","implementationStatus":"planned","requirements":["PROV-034"],"executionProfile":"runtime-hermetic","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-LINEAGE-002","phase":"phase-3","activation":"planned","implementationStatus":"planned","requirements":["PROV-011","PROV-032","PROV-034"],"executionProfile":"runtime-hermetic","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-LINEAGE-003","phase":"phase-3","activation":"planned","implementationStatus":"planned","requirements":["PROV-035"],"executionProfile":"runtime-hermetic","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-LINEAGE-004","phase":"phase-3","activation":"planned","implementationStatus":"planned","requirements":["STORE-006","STORE-007","INV-016"],"executionProfile":"runtime-hermetic","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-SOURCE-001","phase":"phase-3","activation":"planned","implementationStatus":"planned","requirements":["PROV-004","PROV-005","PROV-019"],"executionProfile":"runtime-hermetic","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-SOURCE-002","phase":"phase-3","activation":"planned","implementationStatus":"planned","requirements":["PROV-003","PROV-004","PROV-019","PROV-036","CHAT-015","OBS-005"],"executionProfile":"runtime-hermetic","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-PUB-001","phase":"phase-3","activation":"planned","implementationStatus":"planned","requirements":["PROV-016","PROV-017","PROV-018","PROV-027","PROV-028","ART-013"],"executionProfile":"runtime-hermetic","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-ART-001","phase":"phase-3","activation":"planned","implementationStatus":"planned","requirements":["ART-002","ART-003","ART-007","ART-008","ART-009","PROV-021","PROV-022"],"executionProfile":"runtime-hermetic","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-EXPORT-001","phase":"phase-3","activation":"planned","implementationStatus":"planned","requirements":["ART-011","PROV-029","SES-029"],"executionProfile":"runtime-hermetic","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-EXPORT-002","phase":"phase-3","activation":"planned","implementationStatus":"planned","requirements":["PROV-019","PROV-029","SES-029","OBS-004"],"executionProfile":"runtime-hermetic","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-EXPORT-003","phase":"phase-3","activation":"planned","implementationStatus":"planned","requirements":["PROV-029","PROV-037","SES-029","EVT-007","OBS-004"],"executionProfile":"runtime-hermetic","testTargets":[],"evidenceBundle":null},
+
+    {"id":"E2E-CTX-001","phase":"context","activation":"planned","implementationStatus":"planned","requirements":["CTX-001","CTX-002","CTX-003","CTX-005","CTX-006","CTX-007"],"executionProfile":"runtime-hermetic","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-CTX-002","phase":"context","activation":"planned","implementationStatus":"planned","requirements":["CTX-004","CTX-009","CTX-011","CTX-013","CTX-015","OBS-004"],"executionProfile":"runtime-hermetic","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-CTX-003","phase":"context","activation":"planned","implementationStatus":"planned","requirements":["CTX-008","CTX-016","CTX-017","MCTX-013","SEARCH-006","SEARCH-007","SEARCH-008","PROV-024","PROV-038"],"executionProfile":"runtime-hermetic","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-MCTX-001","phase":"context","activation":"planned","implementationStatus":"planned","requirements":["MCTX-001","MCTX-002","MCTX-003","MCTX-004","MCTX-007","MCTX-010","MCTX-011","INV-005"],"executionProfile":"runtime-hermetic","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-MCTX-002","phase":"context","activation":"planned","implementationStatus":"planned","requirements":["MCTX-005","MCTX-006","MCTX-008","MCTX-009","PROV-025"],"executionProfile":"runtime-hermetic","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-MCTX-003","phase":"context","activation":"planned","implementationStatus":"planned","requirements":["MCTX-008","MCTX-010","MCTX-012","MODEL-004","REC-003"],"executionProfile":"runtime-hermetic","testTargets":[],"evidenceBundle":null},
+
+    {"id":"E2E-VOICE-001","phase":"phase-4","activation":"planned","implementationStatus":"planned","requirements":["VOICE-001","VOICE-002","VOICE-020","VOICE-025","RUN-019"],"executionProfile":"voice-macos","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-VOICE-002","phase":"phase-4","activation":"planned","implementationStatus":"planned","requirements":["VOICE-003","VOICE-004","VOICE-026"],"executionProfile":"voice-macos","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-VOICE-003","phase":"phase-4","activation":"planned","implementationStatus":"planned","requirements":["VOICE-005","VOICE-006","VOICE-007","VOICE-008","VOICE-016","VOICE-018","VOICE-019","VOICE-021","PROV-014"],"executionProfile":"voice-macos","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-VOICE-004","phase":"phase-4","activation":"planned","implementationStatus":"planned","requirements":["VOICE-009","VOICE-010","VOICE-020","VOICE-022","VOICE-027","PROV-026"],"executionProfile":"voice-macos","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-VOICE-005","phase":"phase-4","activation":"planned","implementationStatus":"planned","requirements":["VOICE-011","VOICE-012","VOICE-013","VOICE-016","PROV-026"],"executionProfile":"voice-macos","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-VOICE-006","phase":"phase-4","activation":"planned","implementationStatus":"planned","requirements":["VOICE-014","VOICE-015","VOICE-017","VOICE-023"],"executionProfile":"voice-macos","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-VOICE-007","phase":"phase-4","activation":"planned","implementationStatus":"planned","requirements":["VOICE-020","VOICE-025","REC-001","REC-003"],"executionProfile":"voice-macos","testTargets":[],"evidenceBundle":null},
+
+    {"id":"E2E-TEAM-001","phase":"phase-5a","activation":"planned","implementationStatus":"planned","requirements":["TEAM-004","TEAM-005","TEAM-006","TEAM-007","TEAM-015","TEAM-032"],"executionProfile":"runtime-hermetic","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-TEAM-002","phase":"phase-5a","activation":"planned","implementationStatus":"planned","requirements":["TEAM-015","TEAM-016","TEAM-017","TEAM-018","BOUND-004","BOUND-005"],"executionProfile":"runtime-hermetic","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-TEAM-003","phase":"phase-5a","activation":"planned","implementationStatus":"planned","requirements":["TEAM-008","TEAM-019","TEAM-020","TEAM-021","TEAM-022"],"executionProfile":"runtime-hermetic","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-TEAM-004","phase":"phase-5a","activation":"planned","implementationStatus":"planned","requirements":["TEAM-014","TEAM-033","RUN-007"],"executionProfile":"runtime-hermetic","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-TEAM-005","phase":"phase-5a","activation":"planned","implementationStatus":"planned","requirements":["TEAM-010","TEAM-011","TEAM-024","TEAM-025","TEAM-026"],"executionProfile":"runtime-hermetic","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-TEAM-006","phase":"phase-5a","activation":"planned","implementationStatus":"planned","requirements":["TEAM-025","TEAM-035","RUN-020","REC-006"],"executionProfile":"runtime-hermetic","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-TEAM-007","phase":"phase-5a","activation":"planned","implementationStatus":"planned","requirements":["TEAM-012","TEAM-013","TEAM-023","TEAM-027","TEAM-028","TEAM-029","TEAM-030","PROV-023","BOUND-006","BOUND-007","BOUND-008","BOUND-009"],"executionProfile":"runtime-hermetic","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-TEAM-008","phase":"phase-5a","activation":"planned","implementationStatus":"planned","requirements":["PKG-002","BIZ-003","BIZ-005","BOUND-001","BOUND-002","BOUND-003","BOUND-010"],"executionProfile":"runtime-hermetic","testTargets":[],"evidenceBundle":null},
+
+    {"id":"E2E-PKG-001","phase":"phase-5b","activation":"planned","implementationStatus":"planned","requirements":["PKG-004","PKG-011"],"executionProfile":"runtime-hermetic","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-PKG-002","phase":"phase-5b","activation":"planned","implementationStatus":"planned","requirements":["PKG-004","PKG-012","RUN-002"],"executionProfile":"runtime-hermetic","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-PKG-003","phase":"phase-5b","activation":"planned","implementationStatus":"planned","requirements":["PKG-006","PKG-013"],"executionProfile":"runtime-hermetic","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-PKG-004","phase":"phase-5b","activation":"planned","implementationStatus":"planned","requirements":["PKG-007","PKG-014","REC-001","OBS-005"],"executionProfile":"runtime-hermetic","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-PKG-005","phase":"phase-5b","activation":"planned","implementationStatus":"planned","requirements":["PKG-008","PKG-014","EXP-013","RUN-002"],"executionProfile":"runtime-hermetic","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-PKG-006","phase":"phase-5b","activation":"planned","implementationStatus":"planned","requirements":["PKG-005","PKG-009","PKG-015","RUN-002"],"executionProfile":"runtime-hermetic","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-PKG-007","phase":"phase-5b","activation":"planned","implementationStatus":"planned","requirements":["PKG-010","BIZ-007"],"executionProfile":"runtime-hermetic","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-BIZ-001","phase":"phase-5b","activation":"planned","implementationStatus":"planned","requirements":["BIZ-003","BIZ-006","BIZ-008","RUN-002","OBS-004"],"executionProfile":"runtime-hermetic","testTargets":[],"evidenceBundle":null},
+
+    {"id":"E2E-SEARCH-001","phase":"phase-5c","activation":"planned","implementationStatus":"planned","requirements":["SEARCH-001","SEARCH-002","SEARCH-003","SEARCH-004","SEARCH-005","SEARCH-007","REC-002"],"executionProfile":"runtime-hermetic","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-SEARCH-002","phase":"phase-5c","activation":"planned","implementationStatus":"planned","requirements":["SEARCH-005","SEARCH-006","SEARCH-007","TUI-005","MAC-002","PARITY-001"],"executionProfile":"desktop-macos","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-SET-001","phase":"phase-5c","activation":"planned","implementationStatus":"planned","requirements":["SET-001","SET-002","SET-003","SET-004","SET-005","SET-006","SET-007","RUN-002"],"executionProfile":"runtime-hermetic","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-NOTIFY-001","phase":"phase-5c","activation":"planned","implementationStatus":"planned","requirements":["NOTIFY-001","NOTIFY-002","NOTIFY-003","NOTIFY-004","NOTIFY-005","OBS-004","REC-002"],"executionProfile":"desktop-macos","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-DIAG-001","phase":"phase-5c","activation":"planned","implementationStatus":"planned","requirements":["DIAG-004","DIAG-006","DIAG-007","DIAG-008","OBS-007","OBS-008"],"executionProfile":"desktop-macos","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-DIAG-002","phase":"phase-5c","activation":"planned","implementationStatus":"planned","requirements":["DIAG-005","DIAG-009","OBS-004","OBS-007","OBS-008","PARITY-001"],"executionProfile":"desktop-macos","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-DELETE-001","phase":"phase-5c","activation":"planned","implementationStatus":"planned","requirements":["SES-002","SES-030","CTX-014","ART-012","SEARCH-005","KEY-003","REC-002","REC-007","OBS-004"],"executionProfile":"desktop-macos","testTargets":[],"evidenceBundle":null},
+
+    {"id":"E2E-EXT-001","phase":"extensions","activation":"planned","implementationStatus":"planned","requirements":["SKILL-002","TOOL-009","SBX-002","SBX-011"],"executionProfile":"sandbox-macos","testTargets":[],"evidenceBundle":null},
+    {"id":"E2E-EXT-002","phase":"extensions","activation":"planned","implementationStatus":"planned","requirements":["TOOL-002","TOOL-007","TOOL-009","OBS-005"],"executionProfile":"sandbox-macos","testTargets":[],"evidenceBundle":null}
+  ]
+}

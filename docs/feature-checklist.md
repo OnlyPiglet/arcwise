@@ -1,7 +1,7 @@
 # Arcwise 功能清单
 
-状态：Draft v1.11
-日期：2026-08-09
+状态：Draft v1.13
+日期：2026-08-10
 能力详情：[product-capabilities.md](product-capabilities.md)
 
 功能规格：[specs/README.md](specs/README.md)
@@ -9,7 +9,7 @@
 架构定义：[architecture.md](architecture.md)
 已确认交付门禁：`QA1-QA6`
 
-本文用于产品评审、版本规划和实现验收。当前仓库尚未进入代码实施阶段，因此所有功能统一标记为 `[ ] 待实现`。功能完成后必须有代码、测试或可验证产品行为作为依据，才能改为 `[x] 已验证`。
+本文用于产品评审、版本规划和实现验收。当前仓库正在实施 Phase 0 纵向切片；已经存在的局部代码和测试不等于整个功能完成，因此在 required E2E 与机器可读证据闭合前仍保持 `[ ] 待实现`。功能完成后必须有代码、测试和可验证产品行为作为依据，才能改为 `[x] 已验证`。
 
 功能编号是产品范围目录，不表示并行开发顺序，也不授权预建对应 crate。实施必须一次完成一个可运行纵向切片；当前唯一激活切片是：TUI 文本输入 -> 单 Agent Run -> Model/Tool loop -> 事件持久化 -> 带 origin coverage 的文本 deliverable。该切片通过端到端恢复和失败测试前，Team、Voice、Thread Context、商业能力和通用插件系统保持未激活。
 
@@ -289,6 +289,7 @@ ExpertTeam 是多个 Expert 的受控协作编排，拥有 Coordinator、成员�
 - [ ] `PROV-035` lineage 查询 budget、显式 truncation/continuation 和未授权 opaque node
 - [ ] `PROV-036` Source Capture 是创建可信 Source revision 的唯一边界；UserInput、本地文件、Tool result 和网页/API adapter 只提供原始采集结果，复制、hash、封存、权限或提交失败不产生 Source 事实
 - [ ] `PROV-037` Provenance Export 先固定对象/revision/水位/权限/脱敏/payload 范围，再生成一致的可读报告和机器 manifest；客户端不能拼包，独立 verifier 不信任生成端
+- [ ] `PROV-038` 记忆从原始 revision/range、抽取候选、Context revision、召回采用、Model Context segment 到受影响输出的完整 lineage
 
 ## 12. Thread Context 与 Model Context
 
@@ -307,6 +308,8 @@ ExpertTeam 是多个 Expert 的受控协作编排，拥有 Coordinator、成员�
 - [ ] `CTX-013` 长期记忆可保留但禁止进入模型、自动摘要和 Expert/Team 自动输入
 - [ ] `CTX-014` 永久删除 Session 时清除长期记忆与历史正文，跨 Session 引用只保留来源已删除状态
 - [ ] `CTX-015` secret 正文无条件拒绝；安全存储不透明引用不进入 Model Context，只能由获准 credential broker 解析
+- [ ] `CTX-016` 记忆抽取只从已提交且获权内容产生带 exact revision/range、抽取资源版本和 input hash 的候选；候选不能直接写入正式记忆
+- [ ] `CTX-017` 后台反思只创建可见的 merge/replace/delete 候选；通过同一授权、校验和冲突检查后才创建新 revision
 - [ ] `MCTX-001` 每次 Model Call 的 Model Context Snapshot
 - [ ] `MCTX-002` 固定 Prompt 装配顺序
 - [ ] `MCTX-003` token estimator 和 budget
@@ -319,6 +322,7 @@ ExpertTeam 是多个 Expert 的受控协作编排，拥有 Coordinator、成员�
 - [ ] `MCTX-010` 输入预先分类为 exact 必需、可摘要必需或可省略；省略必须保存 revision/hash 和稳定原因
 - [ ] `MCTX-011` 相同 Run/Context/input revision、装配规则、token estimator 和预算产生相同有序 snapshot 与 request hash
 - [ ] `MCTX-012` 必需内容超预算、压缩/offload 失败或 lineage 不完整时在 provider request 前 typed failure
+- [ ] `MCTX-013` 记忆召回固定查询范围和索引水位，先持久化 exact revision 的 adopted/omitted 结果，再创建 Model Context Snapshot；必需召回不完整时阻止 provider request
 
 ## 13. 实时语音
 
@@ -359,6 +363,7 @@ ExpertTeam 是多个 Expert 的受控协作编排，拥有 Coordinator、成员�
 - [ ] `SEARCH-005` 默认索引 Message/Artifact 正文和 Source metadata，Source 正文按 Workspace 显式开启并可验证清理
 - [ ] `SEARCH-006` 每次查询返回目标/已索引 commit position、完整/落后/重建/清理/失败状态、complete 与 state hash；不完整空结果不冒充无内容
 - [ ] `SEARCH-007` 受保护正文仅保存 keyed fingerprint；候选返回前核对原 revision 与当前权限，旧索引/snippet 不泄露内容
+- [ ] `SEARCH-008` 当前分支有效的 Thread Context revision 进入带水位、版本和 state hash 的可重建索引；替代、删除、禁止模型使用或撤权后清理旧候选
 - [ ] `NOTIFY-001` Run 完成、失败、取消和等待授权通知
 - [ ] `NOTIFY-002` Tool、Model、Sandbox、Team 和 Voice failure 通知
 - [ ] `NOTIFY-003` Artifact 发布和 Provenance failure 通知
@@ -526,6 +531,6 @@ ExpertTeam 是多个 Expert 的受控协作编排，拥有 Coordinator、成员�
 - 失败路径、可观测性和权限校验未完成时，相关功能不能标记为已验证；
 - ExpertTeam 功能必须同时通过成员隔离、Handoff 和 synthesis provenance 测试；
 - 数据血缘功能必须通过完整 Origin coverage、Evidence coverage 和客户端 parity 测试。
-- 每个已激活功能 ID 必须映射到 `docs/e2e-testing.md` 定义的 required 自动化场景；不存在场景、场景未通过或缺少机器可读证据时不得标记为“已验证”；
+- 每个已激活功能 ID 必须映射到 `docs/e2e-testing.md` 定义的 required 自动化场景，并由 `docs/e2e-coverage.json` 通过机器校验；不存在场景、场景未通过或缺少机器可读证据时不得标记为“已验证”；
 - required 场景必须覆盖适用的成功、校验/拒绝、依赖失败、取消/超时、崩溃恢复、幂等重放和可观测性路径；
 - mock、截图或代码覆盖率数字不能单独作为功能完成证明。

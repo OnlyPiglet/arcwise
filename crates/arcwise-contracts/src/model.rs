@@ -58,6 +58,14 @@ pub struct ModelResponse {
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ModelStreamEvent {
+    Started { provider_request_id: String },
+    TextDelta { content: String },
+    Completed { response: ModelResponse },
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelFailure {
     pub provider_request_id: Option<String>,

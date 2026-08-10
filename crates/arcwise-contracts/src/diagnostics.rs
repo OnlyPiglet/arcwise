@@ -13,6 +13,7 @@ pub enum ErrorCode {
     ExpectedSequenceConflict,
     InvalidStateTransition,
     RunAlreadyTerminal,
+    RunCancelled,
     ModelProviderFailure,
     ModelProtocolFailure,
     ToolArgumentInvalid,
