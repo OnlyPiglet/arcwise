@@ -1,6 +1,6 @@
 # Arcwise 端到端自动化测试策略
 
-状态：Normative v1.19
+状态：Normative v1.20
 日期：2026-08-10
 架构定义：[architecture.md](architecture.md)
 功能范围：[feature-checklist.md](feature-checklist.md)
@@ -136,7 +136,7 @@ Phase 1 激活自动重试前，下列场景成为 required。没有这些门禁
 
 | 场景 | 功能 ID | 行为与关键断言 |
 | --- | --- | --- |
-| `E2E-RETRY-001` | `MODEL-006`, `TOOL-005`, `TOOL-010` | eligible 的只读 Tool 第一次返回暂时失败、第二次成功；两次使用同一逻辑 call 和 idempotency key、不同 attempt ID，每次都有 started/terminal/usage 并计入预算，最终成功不覆盖第一次失败；达到次数、deadline 或预算任一上限立即停止 |
+| `E2E-RETRY-001` | `MODEL-006`, `TOOL-005`, `TOOL-010` | eligible 的 Model/只读 Tool 第一次返回暂时失败、后续成功；重试复用相同 request/call/snapshot/input 或 Tool idempotency key，使用不同 attempt ID，每次都有 started/terminal/usage 并计入预算，最终成功不覆盖先前失败；已有 durable 模型输出、错误不在白名单、达到次数/deadline/budget 或受约束用量未知时，下一次 dispatch 前立即停止 |
 | `E2E-RETRY-002` | `TOOL-005`, `TOOL-010`, `RUN-020`, `REC-006` | 状态改变型请求 dispatch 后在响应前断线；attempt/call/Run 保留 outcome_unknown，provider 调用次数保持 1，不能换 provider、参数、call ID 或自动启动依赖它的 queued Run；可靠 status query 或带来源的外部结果以新事件解决状态，原 attempt 不被改写 |
 
 ## 7. Phase 2 Helper 与强隔离启用场景

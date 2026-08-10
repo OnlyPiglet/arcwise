@@ -1,0 +1,150 @@
+{
+  "scenarioId": "E2E-OBS-001",
+  "ledgerEventCount": 16,
+  "events": [
+    {
+      "eventId": "event-8e50e579-d0b7-4b7f-bfb8-b1d5ee6a5825",
+      "commitPosition": 1,
+      "scopeSequence": 1,
+      "runId": "run-8ae23150-5195-4257-a52a-4062c05fc36e",
+      "turnId": "turn-8904f0a4-ed7a-4f35-adc5-88dbf3ae3090",
+      "kind": "user_message_recorded",
+      "eventHash": "e98586d4b29bb66e991ed59710badbafba048cbb4b4bb7ea151a94c01edb1b4e"
+    },
+    {
+      "eventId": "event-9c81dd11-5cdc-4084-9307-dc41155582db",
+      "commitPosition": 2,
+      "scopeSequence": 2,
+      "runId": "run-8ae23150-5195-4257-a52a-4062c05fc36e",
+      "turnId": "turn-8904f0a4-ed7a-4f35-adc5-88dbf3ae3090",
+      "kind": "run_snapshot_resolved",
+      "eventHash": "3f7fb05398ac832e8bab8782dbe7654498a1501d9d04fa34e580b40ad5ae1dc4"
+    },
+    {
+      "eventId": "event-89631d27-6b06-47db-aa71-1a17062b928e",
+      "commitPosition": 3,
+      "scopeSequence": 3,
+      "runId": "run-8ae23150-5195-4257-a52a-4062c05fc36e",
+      "turnId": "turn-8904f0a4-ed7a-4f35-adc5-88dbf3ae3090",
+      "kind": "lineage_node_created",
+      "eventHash": "710e4441824c5dadef8db77c4d8376ed70c1294e110dd77cbdf3089db673a296"
+    },
+    {
+      "eventId": "event-430d3035-1910-488e-9c5a-92709ad9c5e4",
+      "commitPosition": 4,
+      "scopeSequence": 4,
+      "runId": "run-8ae23150-5195-4257-a52a-4062c05fc36e",
+      "turnId": "turn-8904f0a4-ed7a-4f35-adc5-88dbf3ae3090",
+      "kind": "run_started",
+      "eventHash": "0a2e92117680159563472fc39db403786e0c0eaa6f101d8dee5bd0ec3db46a54"
+    },
+    {
+      "eventId": "event-a67a894e-962b-48ab-af8f-ab5f5476869f",
+      "commitPosition": 5,
+      "scopeSequence": 5,
+      "runId": "run-8ae23150-5195-4257-a52a-4062c05fc36e",
+      "turnId": "turn-8904f0a4-ed7a-4f35-adc5-88dbf3ae3090",
+      "kind": "model_call_started",
+      "eventHash": "8e4cd134b9acdaffc856e8727fee555aa9c9ab16925fc3fa328a4a0ec17977d9"
+    },
+    {
+      "eventId": "event-8a28a88c-ea11-4275-8653-5f06298762a2",
+      "commitPosition": 6,
+      "scopeSequence": 6,
+      "runId": "run-8ae23150-5195-4257-a52a-4062c05fc36e",
+      "turnId": "turn-8904f0a4-ed7a-4f35-adc5-88dbf3ae3090",
+      "kind": "model_attempt_started",
+      "eventHash": "f18151daf1d34306f0ca9ff3b0d68c27dad694c3b26f3864500be76f11f08ab2"
+    },
+    {
+      "eventId": "event-f4200f59-7698-4211-8e2b-95928eebb5ac",
+      "commitPosition": 7,
+      "scopeSequence": 7,
+      "runId": "run-8ae23150-5195-4257-a52a-4062c05fc36e",
+      "turnId": "turn-8904f0a4-ed7a-4f35-adc5-88dbf3ae3090",
+      "kind": "model_attempt_completed",
+      "eventHash": "bf2ffbb799e6939b9fa31de164845b50bef86a22eef353a685ae38a7a976ae6f"
+    },
+    {
+      "eventId": "event-30ed0d47-14fe-4dbc-bede-a06ab3861982",
+      "commitPosition": 8,
+      "scopeSequence": 8,
+      "runId": "run-8ae23150-5195-4257-a52a-4062c05fc36e",
+      "turnId": "turn-8904f0a4-ed7a-4f35-adc5-88dbf3ae3090",
+      "kind": "model_call_completed",
+      "eventHash": "7cd68f007e4ab1ba1462f2658fe43f5046f24449c390ad113b7ee0b4794901bf"
+    },
+    {
+      "eventId": "event-60e6cc40-a9bf-46fb-90fc-b84958eafe4a",
+      "commitPosition": 9,
+      "scopeSequence": 9,
+      "runId": "run-8ae23150-5195-4257-a52a-4062c05fc36e",
+      "turnId": "turn-8904f0a4-ed7a-4f35-adc5-88dbf3ae3090",
+      "kind": "lineage_node_created",
+      "eventHash": "e505e8c6bdf8b89a470eb8e2bcdc7c5706a4f545bdae71a74f4f338abfb4318e"
+    },
+    {
+      "eventId": "event-73c926fa-1f92-4e07-b3d4-3ed0a0833fe4",
+      "commitPosition": 10,
+      "scopeSequence": 10,
+      "runId": "run-8ae23150-5195-4257-a52a-4062c05fc36e",
+      "turnId": "turn-8904f0a4-ed7a-4f35-adc5-88dbf3ae3090",
+      "kind": "derivation_edge_created",
+      "eventHash": "2a2e8f1b2d04c11950e68bc95ee01f69ddc36f07d32e7567708e6c79de5288a7"
+    },
+    {
+      "eventId": "event-75b408d4-5ee7-4ffc-b8ae-7dcce7e11952",
+      "commitPosition": 11,
+      "scopeSequence": 11,
+      "runId": "run-8ae23150-5195-4257-a52a-4062c05fc36e",
+      "turnId": "turn-8904f0a4-ed7a-4f35-adc5-88dbf3ae3090",
+      "kind": "run_stage_changed",
+      "eventHash": "2e51fe2964cdc2786c97406a9bf6284b24930b0982148ee8aadc847ca172f6b4"
+    },
+    {
+      "eventId": "event-66b0e46a-7366-4d93-883b-08457c593b74",
+      "commitPosition": 12,
+      "scopeSequence": 12,
+      "runId": "run-8ae23150-5195-4257-a52a-4062c05fc36e",
+      "turnId": "turn-8904f0a4-ed7a-4f35-adc5-88dbf3ae3090",
+      "kind": "tool_call_started",
+      "eventHash": "a410d2cdf9bc293a3bca4bc08a91a6f0b9d4b0a5a248f13265b3f92119b3ad38"
+    },
+    {
+      "eventId": "event-4f1b919e-c4c8-40dc-a025-6ac76abf53c3",
+      "commitPosition": 13,
+      "scopeSequence": 13,
+      "runId": "run-8ae23150-5195-4257-a52a-4062c05fc36e",
+      "turnId": "turn-8904f0a4-ed7a-4f35-adc5-88dbf3ae3090",
+      "kind": "tool_attempt_started",
+      "eventHash": "97500bd971252b65bdb6cc36a6dec78d52bec7fff8623057a7f6ed221eccd0d9"
+    },
+    {
+      "eventId": "event-0f2e2a36-0c5b-48aa-b0b3-8f78c130f2c7",
+      "commitPosition": 14,
+      "scopeSequence": 14,
+      "runId": "run-8ae23150-5195-4257-a52a-4062c05fc36e",
+      "turnId": "turn-8904f0a4-ed7a-4f35-adc5-88dbf3ae3090",
+      "kind": "tool_attempt_failed",
+      "eventHash": "2bea08d62a4694154daa769f62573daa9083a9c423fdc6f9c4a4a9add3c3684e"
+    },
+    {
+      "eventId": "event-af2d6d5c-19bd-4eac-add5-fea75cc62b71",
+      "commitPosition": 15,
+      "scopeSequence": 15,
+      "runId": "run-8ae23150-5195-4257-a52a-4062c05fc36e",
+      "turnId": "turn-8904f0a4-ed7a-4f35-adc5-88dbf3ae3090",
+      "kind": "tool_call_failed",
+      "eventHash": "a3bc5e47c507e5a44014914d53000189ba38ca4f1715d1420964457d4005a24a"
+    },
+    {
+      "eventId": "event-edce7895-e5d9-45b1-96f7-c9a269fdf68c",
+      "commitPosition": 16,
+      "scopeSequence": 16,
+      "runId": "run-8ae23150-5195-4257-a52a-4062c05fc36e",
+      "turnId": "turn-8904f0a4-ed7a-4f35-adc5-88dbf3ae3090",
+      "kind": "run_terminated",
+      "eventHash": "4ce05065e420f24e3929aef9bb9f827e69c78e7740b70381da86e359ca246601"
+    }
+  ]
+}

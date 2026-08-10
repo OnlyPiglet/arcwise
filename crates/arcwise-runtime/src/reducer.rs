@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use arcwise_contracts::{
-    CallRef, DomainEvent, RunId, RunSnapshot, RunStatus, RunTermination, Sha256Digest, ThreadId,
-    ToolAttemptId, TurnId,
+    CallRef, DomainEvent, ModelAttemptId, RunId, RunSnapshot, RunStatus, RunTermination,
+    Sha256Digest, ThreadId, ToolAttemptId, TurnId,
 };
 use thiserror::Error;
 
@@ -15,6 +15,8 @@ pub struct RunProjection {
     snapshot: Option<RunSnapshot>,
     status: RunStatus,
     termination: Option<RunTermination>,
+    active_model_attempts: BTreeMap<CallRef, (ModelAttemptId, u32)>,
+    last_model_attempts: BTreeMap<CallRef, u32>,
     active_tool_attempts: BTreeMap<CallRef, (ToolAttemptId, u32)>,
     last_tool_attempts: BTreeMap<CallRef, u32>,
 }
@@ -30,6 +32,8 @@ impl RunProjection {
             snapshot: None,
             status: RunStatus::Queued,
             termination: None,
+            active_model_attempts: BTreeMap::new(),
+            last_model_attempts: BTreeMap::new(),
             active_tool_attempts: BTreeMap::new(),
             last_tool_attempts: BTreeMap::new(),
         }
@@ -106,6 +110,11 @@ impl RunProjection {
                         self.run_id.clone(),
                     ));
                 }
+                if !self.active_model_attempts.is_empty() {
+                    return Err(ReducerError::RunTerminatedWithActiveModelAttempt(
+                        self.run_id.clone(),
+                    ));
+                }
                 termination
                     .validate()
                     .map_err(|error| ReducerError::InvalidTermination(error.to_string()))?;
@@ -157,6 +166,52 @@ impl RunProjection {
                 }
                 self.active_tool_attempts.remove(call_ref);
                 self.last_tool_attempts.insert(call_ref.clone(), *attempt);
+            }
+            DomainEvent::ModelAttemptStarted {
+                call_ref,
+                attempt_id,
+                attempt,
+                ..
+            } => {
+                let expected = self
+                    .last_model_attempts
+                    .get(call_ref)
+                    .copied()
+                    .unwrap_or(0)
+                    .saturating_add(1);
+                if *attempt == 0
+                    || *attempt != expected
+                    || self.active_model_attempts.contains_key(call_ref)
+                {
+                    return Err(ReducerError::InvalidModelAttemptStart(call_ref.clone()));
+                }
+                self.active_model_attempts
+                    .insert(call_ref.clone(), (attempt_id.clone(), *attempt));
+            }
+            DomainEvent::ModelAttemptCompleted {
+                call_ref,
+                attempt_id,
+                attempt,
+                ..
+            }
+            | DomainEvent::ModelAttemptFailed {
+                call_ref,
+                attempt_id,
+                attempt,
+                ..
+            }
+            | DomainEvent::ModelAttemptAborted {
+                call_ref,
+                attempt_id,
+                attempt,
+                ..
+            } => {
+                if self.active_model_attempts.get(call_ref) != Some(&(attempt_id.clone(), *attempt))
+                {
+                    return Err(ReducerError::InvalidModelAttemptTerminal(call_ref.clone()));
+                }
+                self.active_model_attempts.remove(call_ref);
+                self.last_model_attempts.insert(call_ref.clone(), *attempt);
             }
             DomainEvent::UserActionRecorded { .. }
             | DomainEvent::UserMessageRecorded { .. }
@@ -287,4 +342,10 @@ pub enum ReducerError {
     InvalidToolAttemptTerminal(CallRef),
     #[error("run {0} terminated with an active Tool attempt")]
     RunTerminatedWithActiveToolAttempt(RunId),
+    #[error("Model call {0} has an invalid attempt start")]
+    InvalidModelAttemptStart(CallRef),
+    #[error("Model call {0} has an invalid attempt terminal")]
+    InvalidModelAttemptTerminal(CallRef),
+    #[error("run {0} terminated with an active Model attempt")]
+    RunTerminatedWithActiveModelAttempt(RunId),
 }

@@ -140,7 +140,10 @@ fn recovery_aborts_model_wait_and_rejects_the_late_worker_result() {
         .into_valid();
     assert_eq!(model_diagnostics.len(), 1);
     assert_eq!(model_diagnostics[0].status, DiagnosticStatus::Abandoned);
-    assert_eq!(recovered[0].termination.affected_call_refs, vec![call_ref]);
+    assert_eq!(
+        recovered[0].termination.affected_call_refs,
+        vec![call_ref.clone()]
+    );
     assert_eq!(
         recovered[0].termination.external_side_effect_status.state,
         ExternalEffectState::NotApplicable
@@ -165,6 +168,19 @@ fn recovery_aborts_model_wait_and_rejects_the_late_worker_result() {
         event_count(&events, &run_id, RecoveryEventKind::ModelAborted),
         1
     );
+    assert!(events.iter().any(|event| matches!(
+        &event.event,
+        DomainEvent::ModelAttemptAborted {
+            call_ref: event_call_ref,
+            attempt: 1,
+            reason_code,
+            usage,
+            ..
+        } if event.run_id.as_ref() == Some(&run_id)
+            && event_call_ref == &call_ref
+            && reason_code == "RUNTIME_RESTART"
+            && usage == &ModelUsage::default()
+    )));
     assert_eq!(
         event_count(&events, &run_id, RecoveryEventKind::Recovery),
         1
@@ -173,6 +189,13 @@ fn recovery_aborts_model_wait_and_rejects_the_late_worker_result() {
         event_count(&events, &run_id, RecoveryEventKind::Published),
         0
     );
+    evidence_support::write_runtime_domain_evidence(
+        &["E2E-RETRY-002"],
+        &events,
+        diagnostics.as_ref(),
+        &[run_id],
+    )
+    .into_valid();
 }
 
 #[test]
@@ -715,6 +738,13 @@ fn recovery_marks_dispatched_mutating_tool_unknown_and_rejects_late_success() {
         event_count(&events, &run_id, RecoveryEventKind::Published),
         0
     );
+    evidence_support::write_runtime_domain_evidence(
+        &["E2E-RETRY-002"],
+        &events,
+        diagnostics.as_ref(),
+        &[run_id, continued.run_id],
+    )
+    .into_valid();
 }
 
 #[test]
@@ -894,13 +924,20 @@ fn provider_status_query_adopts_applied_result_without_replaying_the_external_ac
     );
     let query_diagnostics = diagnostics
         .query(&DiagnosticQuery {
-            run_id: Some(run_id),
+            run_id: Some(run_id.clone()),
             operation_kind: Some(OperationKind::ExternalOutcomeQuery),
             ..DiagnosticQuery::default()
         })
         .into_valid();
     assert_eq!(query_diagnostics.len(), 1);
     assert_eq!(query_diagnostics[0].status, DiagnosticStatus::Succeeded);
+    evidence_support::write_runtime_domain_evidence(
+        &["E2E-RETRY-002"],
+        &events,
+        diagnostics.as_ref(),
+        &[run_id, continued.run_id],
+    )
+    .into_valid();
 }
 
 #[test]
@@ -971,7 +1008,7 @@ fn provider_status_query_failure_is_persisted_and_keeps_the_outcome_unresolved()
     assert_eq!(query_events, vec![&operation_ref, &operation_ref]);
     let query_diagnostics = diagnostics
         .query(&DiagnosticQuery {
-            run_id: Some(outcome.run_id),
+            run_id: Some(outcome.run_id.clone()),
             operation_kind: Some(OperationKind::ExternalOutcomeQuery),
             ..DiagnosticQuery::default()
         })
@@ -990,6 +1027,13 @@ fn provider_status_query_failure_is_persisted_and_keeps_the_outcome_unresolved()
         EngineError::ExternalOutcomeQueryFailed { stable_code, .. }
             if stable_code == "PROVIDER_STATUS_UNAVAILABLE"
     ));
+    evidence_support::write_runtime_domain_evidence(
+        &["E2E-RETRY-002"],
+        &events,
+        diagnostics.as_ref(),
+        &[outcome.run_id],
+    )
+    .into_valid();
 }
 
 #[test]
@@ -1083,13 +1127,20 @@ fn recovery_aborts_an_open_status_query_and_rejects_its_late_result() {
     );
     let query_diagnostics = diagnostics
         .query(&DiagnosticQuery {
-            run_id: Some(outcome.run_id),
+            run_id: Some(outcome.run_id.clone()),
             operation_kind: Some(OperationKind::ExternalOutcomeQuery),
             ..DiagnosticQuery::default()
         })
         .into_valid();
     assert_eq!(query_diagnostics.len(), 1);
     assert_eq!(query_diagnostics[0].status, DiagnosticStatus::Abandoned);
+    evidence_support::write_runtime_domain_evidence(
+        &["E2E-RETRY-002"],
+        &events,
+        diagnostics.as_ref(),
+        &[outcome.run_id],
+    )
+    .into_valid();
 }
 
 #[test]
@@ -1197,6 +1248,7 @@ fn test_model_state_failure<T>(_error: T) -> ModelFailure {
         stable_code: "TEST_PROVIDER_STATE_UNAVAILABLE".to_owned(),
         safe_summary: "test provider state is unavailable".to_owned(),
         retryable: false,
+        usage: ModelUsage::default(),
     }
 }
 
@@ -1299,6 +1351,7 @@ impl ModelEventStream for RecoveryModelEventStream {
                     stable_code: "MODEL_STREAM_RELEASED_AFTER_RECOVERY".to_owned(),
                     safe_summary: "model stream resumed after recovery".to_owned(),
                     retryable: false,
+                    usage: ModelUsage::default(),
                 })
             }
         }

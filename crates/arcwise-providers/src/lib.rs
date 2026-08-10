@@ -245,6 +245,7 @@ impl ModelProvider for OpenAiCompatibleProvider {
                 stable_code: "MODEL_WORKER_START_FAILED".to_owned(),
                 safe_summary: "model request worker could not start".to_owned(),
                 retryable: false,
+                usage: ModelUsage::default(),
             })?;
 
         loop {
@@ -254,6 +255,7 @@ impl ModelProvider for OpenAiCompatibleProvider {
                     stable_code: "MODEL_CANCELLED".to_owned(),
                     safe_summary: "model request was cancelled".to_owned(),
                     retryable: false,
+                    usage: ModelUsage::default(),
                 });
             }
             match result_receiver.recv_timeout(Duration::from_millis(20)) {
@@ -265,6 +267,7 @@ impl ModelProvider for OpenAiCompatibleProvider {
                         stable_code: "MODEL_WORKER_DISCONNECTED".to_owned(),
                         safe_summary: "model request worker disconnected".to_owned(),
                         retryable: false,
+                        usage: ModelUsage::default(),
                     });
                 }
             }
@@ -317,6 +320,7 @@ impl ModelProvider for OpenAiCompatibleProvider {
                 stable_code: "MODEL_WORKER_START_FAILED".to_owned(),
                 safe_summary: "model stream worker could not start".to_owned(),
                 retryable: false,
+                usage: ModelUsage::default(),
             })?;
         Ok(Box::new(ChannelModelEventStream {
             receiver,
@@ -348,6 +352,7 @@ impl ModelEventStream for ChannelModelEventStream {
                     stable_code: "MODEL_CANCELLED".to_owned(),
                     safe_summary: "model stream was cancelled".to_owned(),
                     retryable: false,
+                    usage: ModelUsage::default(),
                 });
             }
             match self.receiver.recv_timeout(Duration::from_millis(20)) {
@@ -376,6 +381,7 @@ impl ModelEventStream for ChannelModelEventStream {
                         safe_summary: "model stream worker disconnected before completion"
                             .to_owned(),
                         retryable: true,
+                        usage: ModelUsage::default(),
                     });
                 }
             }
@@ -409,6 +415,7 @@ fn send_openai_stream(
             stable_code: format!("MODEL_HTTP_{}", status.as_u16()),
             safe_summary: format!("model provider returned HTTP status {}", status.as_u16()),
             retryable: status.is_server_error() || status.as_u16() == 429,
+            usage: ModelUsage::default(),
         });
     }
     let content_type = response
@@ -426,6 +433,7 @@ fn send_openai_stream(
             stable_code: "MODEL_STREAM_CONTENT_TYPE_INVALID".to_owned(),
             safe_summary: "model provider did not return an event stream".to_owned(),
             retryable: false,
+            usage: ModelUsage::default(),
         });
     }
 
@@ -453,6 +461,7 @@ fn send_openai_stream(
                 stable_code: "MODEL_STREAM_ENDED_EARLY".to_owned(),
                 safe_summary: "model stream ended before the terminal event".to_owned(),
                 retryable: true,
+                usage: ModelUsage::default(),
             });
         }
         if byte_count > MAX_SSE_EVENT_BYTES {
@@ -461,6 +470,7 @@ fn send_openai_stream(
                 stable_code: "MODEL_STREAM_EVENT_TOO_LARGE".to_owned(),
                 safe_summary: "model stream event exceeded the size limit".to_owned(),
                 retryable: false,
+                usage: ModelUsage::default(),
             });
         }
         let trimmed = line.trim_end_matches(['\r', '\n']);
@@ -493,6 +503,7 @@ fn send_openai_stream(
                     stable_code: "MODEL_STREAM_EVENT_TOO_LARGE".to_owned(),
                     safe_summary: "model stream event exceeded the size limit".to_owned(),
                     retryable: false,
+                    usage: ModelUsage::default(),
                 });
             }
             data_lines.push(data.to_owned());
@@ -584,10 +595,7 @@ fn process_openai_sse_data(
         state.started = true;
     }
     if let Some(usage) = chunk.usage {
-        state.usage = ModelUsage {
-            input_tokens: usage.prompt_tokens,
-            output_tokens: usage.completion_tokens,
-        };
+        state.usage = ModelUsage::tokens_known(usage.prompt_tokens, usage.completion_tokens);
     }
     if chunk.choices.len() > 1 {
         return Err(stream_protocol_failure(
@@ -639,6 +647,7 @@ fn send_stream_event(
         stable_code: "MODEL_STREAM_CONSUMER_DISCONNECTED".to_owned(),
         safe_summary: "model stream consumer disconnected".to_owned(),
         retryable: false,
+        usage: ModelUsage::default(),
     })
 }
 
@@ -652,6 +661,7 @@ fn stream_protocol_failure(
         stable_code: stable_code.to_owned(),
         safe_summary: safe_summary.to_owned(),
         retryable: false,
+        usage: ModelUsage::default(),
     }
 }
 
@@ -676,6 +686,7 @@ fn map_stream_read_error(
         stable_code: stable_code.to_owned(),
         safe_summary: safe_summary.to_owned(),
         retryable,
+        usage: ModelUsage::default(),
     }
 }
 
@@ -702,6 +713,7 @@ fn send_openai_request(
             stable_code: format!("MODEL_HTTP_{}", status.as_u16()),
             safe_summary: format!("model provider returned HTTP status {}", status.as_u16()),
             retryable: status.is_server_error() || status.as_u16() == 429,
+            usage: ModelUsage::default(),
         });
     }
     let response: OpenAiResponse = response.json().map_err(|_| ModelFailure {
@@ -709,6 +721,7 @@ fn send_openai_request(
         stable_code: "MODEL_RESPONSE_INVALID_JSON".to_owned(),
         safe_summary: "model provider returned invalid JSON".to_owned(),
         retryable: false,
+        usage: ModelUsage::default(),
     })?;
     if response.choices.len() != 1 {
         return Err(ModelFailure {
@@ -716,6 +729,7 @@ fn send_openai_request(
             stable_code: "MODEL_RESPONSE_CHOICE_COUNT_INVALID".to_owned(),
             safe_summary: "model provider returned an invalid choice count".to_owned(),
             retryable: false,
+            usage: ModelUsage::default(),
         });
     }
     let choice = response
@@ -727,12 +741,14 @@ fn send_openai_request(
             stable_code: "MODEL_RESPONSE_CHOICE_MISSING".to_owned(),
             safe_summary: "model provider response has no choice".to_owned(),
             retryable: false,
+            usage: ModelUsage::default(),
         })?;
     let content = choice.message.content.ok_or_else(|| ModelFailure {
         provider_request_id: nonempty(response.id.clone()).or(header_request_id.clone()),
         stable_code: "MODEL_RESPONSE_CONTENT_MISSING".to_owned(),
         safe_summary: "model provider response has no text content".to_owned(),
         retryable: false,
+        usage: ModelUsage::default(),
     })?;
     let provider_request_id =
         nonempty(response.id)
@@ -742,16 +758,14 @@ fn send_openai_request(
                 stable_code: "MODEL_RESPONSE_REQUEST_ID_MISSING".to_owned(),
                 safe_summary: "model provider response has no request identifier".to_owned(),
                 retryable: false,
+                usage: ModelUsage::default(),
             })?;
     Ok(ModelResponse {
         provider_request_id,
         directive: ModelDirective::FinalText { content },
-        usage: response
-            .usage
-            .map_or_else(ModelUsage::default, |usage| ModelUsage {
-                input_tokens: usage.prompt_tokens,
-                output_tokens: usage.completion_tokens,
-            }),
+        usage: response.usage.map_or_else(ModelUsage::default, |usage| {
+            ModelUsage::tokens_known(usage.prompt_tokens, usage.completion_tokens)
+        }),
     })
 }
 
@@ -772,6 +786,7 @@ fn map_request_error(error: reqwest::Error) -> ModelFailure {
         stable_code: stable_code.to_owned(),
         safe_summary: safe_summary.to_owned(),
         retryable,
+        usage: ModelUsage::default(),
     }
 }
 
@@ -781,6 +796,7 @@ fn cancelled_before_dispatch() -> ModelFailure {
         stable_code: "MODEL_CANCELLED_BEFORE_DISPATCH".to_owned(),
         safe_summary: "model request was cancelled before dispatch".to_owned(),
         retryable: false,
+        usage: ModelUsage::default(),
     }
 }
 
@@ -938,6 +954,7 @@ impl ModelProvider for ScriptedProvider {
                 stable_code: "MODEL_CANCELLED_BEFORE_DISPATCH".to_owned(),
                 safe_summary: "model request was cancelled before dispatch".to_owned(),
                 retryable: false,
+                usage: ModelUsage::default(),
             });
         }
         self.request_count.fetch_add(1, Ordering::Relaxed);
@@ -949,6 +966,7 @@ impl ModelProvider for ScriptedProvider {
                 stable_code: "PROVIDER_STREAM_REQUIRES_STREAM_API".to_owned(),
                 safe_summary: "scripted stream must be consumed through the stream API".to_owned(),
                 retryable: false,
+                usage: ModelUsage::default(),
             }),
         }
     }
@@ -980,12 +998,14 @@ impl ScriptedProvider {
             stable_code: "PROVIDER_STATE_CORRUPT".to_owned(),
             safe_summary: "provider state is unavailable".to_owned(),
             retryable: false,
+            usage: ModelUsage::default(),
         })?;
         invocations.pop_front().ok_or_else(|| ModelFailure {
             provider_request_id: None,
             stable_code: "PROVIDER_SCRIPT_EXHAUSTED".to_owned(),
             safe_summary: "provider has no configured response".to_owned(),
             retryable: false,
+            usage: ModelUsage::default(),
         })
     }
 }

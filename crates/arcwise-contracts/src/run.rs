@@ -4,7 +4,7 @@ use thiserror::Error;
 
 use crate::{
     ArtifactRef, CallRef, CheckpointRef, ErrorRef, EventId, ExternalOperationRef, MessageId,
-    PayloadRef, RunId, Sha256Digest, SourceRevisionRef, Timestamp,
+    ModelUsage, PayloadRef, RunId, Sha256Digest, SourceRevisionRef, Timestamp,
 };
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
@@ -34,6 +34,7 @@ pub struct RunSnapshot {
     pub base_agent_policy_hash: Sha256Digest,
     pub input_message_id: MessageId,
     pub input_content_hash: Sha256Digest,
+    pub budgets: ResolvedRunBudgets,
     pub retry_policy: ResolvedRetryPolicy,
     pub continuation: Option<ContinuationRef>,
 }
@@ -47,6 +48,9 @@ impl RunSnapshot {
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResolvedRetryPolicy {
+    pub max_model_attempts: u32,
+    pub retryable_model_error_codes: Vec<String>,
+    pub model_backoff_millis: Vec<u64>,
     pub max_tool_attempts: u32,
     pub retryable_tool_error_codes: Vec<String>,
     pub tool_backoff_millis: Vec<u64>,
@@ -61,6 +65,9 @@ impl ResolvedRetryPolicy {
         retryable_tool_error_codes.sort();
         retryable_tool_error_codes.dedup();
         let policy = Self {
+            max_model_attempts: 1,
+            retryable_model_error_codes: Vec::new(),
+            model_backoff_millis: Vec::new(),
             max_tool_attempts,
             retryable_tool_error_codes,
             tool_backoff_millis,
@@ -72,6 +79,9 @@ impl ResolvedRetryPolicy {
     #[must_use]
     pub fn no_retries() -> Self {
         Self {
+            max_model_attempts: 1,
+            retryable_model_error_codes: Vec::new(),
+            model_backoff_millis: Vec::new(),
             max_tool_attempts: 1,
             retryable_tool_error_codes: Vec::new(),
             tool_backoff_millis: Vec::new(),
@@ -79,28 +89,57 @@ impl ResolvedRetryPolicy {
     }
 
     pub fn validate(&self) -> Result<(), RetryPolicyError> {
-        if !(1..=10).contains(&self.max_tool_attempts) {
+        if !(1..=10).contains(&self.max_model_attempts)
+            || !(1..=10).contains(&self.max_tool_attempts)
+        {
             return Err(RetryPolicyError::AttemptLimitInvalid);
         }
-        if self.tool_backoff_millis.len() != self.max_tool_attempts.saturating_sub(1) as usize
+        if self.model_backoff_millis.len() != self.max_model_attempts.saturating_sub(1) as usize
+            || self
+                .model_backoff_millis
+                .iter()
+                .any(|delay| *delay > 60_000)
+            || self.tool_backoff_millis.len() != self.max_tool_attempts.saturating_sub(1) as usize
             || self.tool_backoff_millis.iter().any(|delay| *delay > 60_000)
         {
             return Err(RetryPolicyError::BackoffInvalid);
         }
-        if self.retryable_tool_error_codes.iter().any(|code| {
-            code.is_empty()
-                || code.len() > 128
-                || !code
-                    .bytes()
-                    .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
-        }) || self
-            .retryable_tool_error_codes
-            .windows(2)
-            .any(|pair| pair[0] >= pair[1])
+        if !stable_error_codes_are_valid(&self.retryable_model_error_codes)
+            || !stable_error_codes_are_valid(&self.retryable_tool_error_codes)
         {
             return Err(RetryPolicyError::ErrorCodeInvalid);
         }
         Ok(())
+    }
+
+    pub fn with_model_retries(
+        mut self,
+        max_model_attempts: u32,
+        mut retryable_model_error_codes: Vec<String>,
+        model_backoff_millis: Vec<u64>,
+    ) -> Result<Self, RetryPolicyError> {
+        retryable_model_error_codes.sort();
+        retryable_model_error_codes.dedup();
+        self.max_model_attempts = max_model_attempts;
+        self.retryable_model_error_codes = retryable_model_error_codes;
+        self.model_backoff_millis = model_backoff_millis;
+        self.validate()?;
+        Ok(self)
+    }
+
+    #[must_use]
+    pub fn allows_model_retry(&self, stable_code: &str, completed_attempt: u32) -> bool {
+        completed_attempt < self.max_model_attempts
+            && self
+                .retryable_model_error_codes
+                .binary_search_by(|candidate| candidate.as_str().cmp(stable_code))
+                .is_ok()
+    }
+
+    #[must_use]
+    pub fn model_backoff_after(&self, completed_attempt: u32) -> Option<u64> {
+        let index = completed_attempt.checked_sub(1)? as usize;
+        self.model_backoff_millis.get(index).copied()
     }
 
     #[must_use]
@@ -113,10 +152,25 @@ impl ResolvedRetryPolicy {
     }
 
     #[must_use]
-    pub fn backoff_after(&self, completed_attempt: u32) -> Option<u64> {
+    pub fn tool_backoff_after(&self, completed_attempt: u32) -> Option<u64> {
         let index = completed_attempt.checked_sub(1)? as usize;
         self.tool_backoff_millis.get(index).copied()
     }
+
+    #[must_use]
+    pub fn backoff_after(&self, completed_attempt: u32) -> Option<u64> {
+        self.tool_backoff_after(completed_attempt)
+    }
+}
+
+fn stable_error_codes_are_valid(codes: &[String]) -> bool {
+    !codes.iter().any(|code| {
+        code.is_empty()
+            || code.len() > 128
+            || !code
+                .bytes()
+                .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
+    }) && !codes.windows(2).any(|pair| pair[0] >= pair[1])
 }
 
 impl Default for ResolvedRetryPolicy {
@@ -128,12 +182,99 @@ impl Default for ResolvedRetryPolicy {
 #[derive(Clone, Debug, Deserialize, Error, JsonSchema, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RetryPolicyError {
-    #[error("Tool retry attempt limit must be between one and ten")]
+    #[error("retry attempt limits must be between one and ten")]
     AttemptLimitInvalid,
-    #[error("Tool retry backoff count or duration is invalid")]
+    #[error("retry backoff count or duration is invalid")]
     BackoffInvalid,
-    #[error("Tool retry error code must be a sorted stable uppercase code")]
+    #[error("retry error codes must be sorted stable uppercase codes")]
     ErrorCodeInvalid,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolvedRunBudgets {
+    pub max_model_tokens: Option<u64>,
+    pub max_model_cost_microunits: Option<u64>,
+    pub max_elapsed_millis: Option<u64>,
+    pub model_retry_reservation: ModelUsage,
+}
+
+impl ResolvedRunBudgets {
+    pub fn new(
+        max_model_tokens: Option<u64>,
+        max_model_cost_microunits: Option<u64>,
+        max_elapsed_millis: Option<u64>,
+        model_retry_reservation: ModelUsage,
+    ) -> Result<Self, RunBudgetError> {
+        let budgets = Self {
+            max_model_tokens,
+            max_model_cost_microunits,
+            max_elapsed_millis,
+            model_retry_reservation,
+        };
+        budgets.validate()?;
+        Ok(budgets)
+    }
+
+    #[must_use]
+    pub const fn unlimited() -> Self {
+        Self {
+            max_model_tokens: None,
+            max_model_cost_microunits: None,
+            max_elapsed_millis: None,
+            model_retry_reservation: ModelUsage::unknown(),
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), RunBudgetError> {
+        if self.max_model_tokens == Some(0)
+            || self.max_model_cost_microunits == Some(0)
+            || self.max_elapsed_millis == Some(0)
+        {
+            return Err(RunBudgetError::LimitInvalid);
+        }
+        if let Some(limit) = self.max_model_tokens {
+            if self.model_retry_reservation.tokens.is_none() {
+                return Err(RunBudgetError::ReservationUnknown);
+            }
+            let reserved_tokens = self
+                .model_retry_reservation
+                .total_tokens()
+                .ok_or(RunBudgetError::ReservationOverflow)?;
+            if reserved_tokens > limit {
+                return Err(RunBudgetError::ReservationExceedsLimit);
+            }
+        }
+        if let Some(limit) = self.max_model_cost_microunits {
+            let reserved_cost = self
+                .model_retry_reservation
+                .cost_microunits
+                .ok_or(RunBudgetError::ReservationUnknown)?;
+            if reserved_cost > limit {
+                return Err(RunBudgetError::ReservationExceedsLimit);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Default for ResolvedRunBudgets {
+    fn default() -> Self {
+        Self::unlimited()
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Error, JsonSchema, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunBudgetError {
+    #[error("run budget limits must be greater than zero")]
+    LimitInvalid,
+    #[error("model retry token reservation overflowed")]
+    ReservationOverflow,
+    #[error("model retry reservation is unknown for a constrained budget")]
+    ReservationUnknown,
+    #[error("model retry reservation exceeds its run budget")]
+    ReservationExceedsLimit,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]

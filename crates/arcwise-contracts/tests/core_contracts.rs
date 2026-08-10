@@ -1,7 +1,8 @@
 use arcwise_contracts::{
     ActorRef, CheckpointRef, ContinuationReason, ContinuationRef, EventId,
-    ExternalSideEffectStatus, MessageId, RunId, RunSnapshot, RunStatus, RunTermination,
-    RunTerminationKind, Sha256Digest, TextRange, ThreadId, Timestamp, TurnId,
+    ExternalSideEffectStatus, MessageId, ModelUsage, ResolvedRunBudgets, RunId, RunSnapshot,
+    RunStatus, RunTermination, RunTerminationKind, Sha256Digest, TextRange, ThreadId, Timestamp,
+    TurnId,
 };
 
 #[test]
@@ -78,6 +79,7 @@ fn run_snapshot_digest_covers_the_recovery_predecessor_and_checkpoint() {
         base_agent_policy_hash: Sha256Digest::hash_bytes(b"policy"),
         input_message_id: MessageId::parse("message-original-input").into_valid(),
         input_content_hash: Sha256Digest::hash_bytes(b"question"),
+        budgets: ResolvedRunBudgets::unlimited(),
         retry_policy: arcwise_contracts::ResolvedRetryPolicy::no_retries(),
         continuation: Some(ContinuationRef {
             reason: ContinuationReason::RuntimeRecovery,
@@ -122,6 +124,41 @@ fn retry_policy_is_bounded_and_canonicalizes_error_codes() {
         arcwise_contracts::ResolvedRetryPolicy::new(2, vec!["TEMPORARY".to_owned()], Vec::new(),)
             .is_err()
     );
+
+    let policy = policy
+        .with_model_retries(
+            2,
+            vec![
+                "MODEL_TEMPORARY_B".to_owned(),
+                "MODEL_TEMPORARY_A".to_owned(),
+            ],
+            vec![25],
+        )
+        .into_valid();
+    assert_eq!(
+        policy.retryable_model_error_codes,
+        vec!["MODEL_TEMPORARY_A", "MODEL_TEMPORARY_B"]
+    );
+    assert!(policy.allows_model_retry("MODEL_TEMPORARY_A", 1));
+    assert!(!policy.allows_model_retry("MODEL_TEMPORARY_A", 2));
+    assert_eq!(policy.model_backoff_after(1), Some(25));
+}
+
+#[test]
+fn run_budgets_reserve_token_and_cost_capacity_for_a_retry() {
+    let budgets = ResolvedRunBudgets::new(
+        Some(100),
+        Some(1_000),
+        Some(5_000),
+        ModelUsage::known(10, 20, 100),
+    )
+    .into_valid();
+
+    assert_eq!(budgets.max_model_tokens, Some(100));
+    assert_eq!(budgets.max_model_cost_microunits, Some(1_000));
+    assert_eq!(budgets.max_elapsed_millis, Some(5_000));
+    assert_eq!(budgets.model_retry_reservation.total_tokens(), Some(30));
+    assert!(ResolvedRunBudgets::new(Some(20), None, None, ModelUsage::known(10, 11, 0),).is_err());
 }
 
 trait IntoValid<T> {

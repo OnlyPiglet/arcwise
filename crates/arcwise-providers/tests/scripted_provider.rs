@@ -11,16 +11,14 @@ fn scripted_provider_returns_each_result_once_without_fallback_content() {
         directive: ModelDirective::FinalText {
             content: "answer".to_owned(),
         },
-        usage: ModelUsage {
-            input_tokens: 2,
-            output_tokens: 1,
-        },
+        usage: ModelUsage::known(2, 1, 0),
     };
     let failure = ModelFailure {
         provider_request_id: Some("provider-2".to_owned()),
         stable_code: "UPSTREAM_UNAVAILABLE".to_owned(),
         safe_summary: "provider unavailable".to_owned(),
         retryable: true,
+        usage: ModelUsage::default(),
     };
     let provider = ScriptedProvider::new(vec![Ok(success.clone()), Err(failure.clone())]);
     let request = request();

@@ -36,6 +36,7 @@ fn model_failure_diagnostic_preserves_context_and_refs_without_body() {
         stable_code: "MODEL_UPSTREAM_TIMEOUT".to_owned(),
         safe_summary: "model request timed out".to_owned(),
         retryable: true,
+        usage: ModelUsage::default(),
     })]));
     let engine = Engine::new(
         ledger.clone(),

@@ -16,14 +16,15 @@ use arcwise_contracts::{
     ExternalEffectState, ExternalOperationRef, ExternalOutcomeDisposition,
     ExternalOutcomeResolution, ExternalOutcomeView, ExternalSideEffectStatus, FailureClass,
     IdempotencyKey, LineageMapping, LineageNode, LineageNodeId, LineageNodeKind, LineageSelector,
-    MessageContentType, MessageEndReason, MessageId, ModelDirective, ModelFailure, ModelInput,
-    ModelInputRole, ModelRequest, ModelResponse, ModelStreamEvent, OperationKind, OperationStage,
-    PayloadPurpose, ProviderCheckpointRef, QueryExternalOutcomeCommand, RequestId,
-    ResolveExternalOutcomeCommand, ResolvedRetryPolicy, RunId, RunSnapshot, RunStatus,
-    RunTermination, RunTerminationKind, SerializedError, SessionId, Sha256Digest,
-    SourceRevisionRef, StopRunCommand, SubmitTextCommand, Timestamp, ToolAttemptId,
-    ToolEffectClass, ToolFailure, ToolOutcomeQueryRequest, ToolOutcomeQuerySupport, ToolRequest,
-    TraceEventId, TraceId, TraceRef, TurnId, UserActionId, UserActionKind,
+    MessageContentType, MessageEndReason, MessageId, ModelAttemptId, ModelDirective, ModelFailure,
+    ModelInput, ModelInputRole, ModelRequest, ModelResponse, ModelStreamEvent, ModelUsage,
+    OperationKind, OperationStage, PayloadPurpose, ProviderCheckpointRef,
+    QueryExternalOutcomeCommand, RequestId, ResolveExternalOutcomeCommand, ResolvedRetryPolicy,
+    ResolvedRunBudgets, RunId, RunSnapshot, RunStatus, RunTermination, RunTerminationKind,
+    SerializedError, SessionId, Sha256Digest, SourceRevisionRef, StopRunCommand, SubmitTextCommand,
+    Timestamp, ToolAttemptId, ToolEffectClass, ToolFailure, ToolOutcomeQueryRequest,
+    ToolOutcomeQuerySupport, ToolRequest, TraceEventId, TraceId, TraceRef, TurnId, UserActionId,
+    UserActionKind,
 };
 use arcwise_providers::{CancellationToken, ModelProvider};
 use serde::Serialize;
@@ -96,12 +97,25 @@ struct ModelInvocationResult {
     streamed_message: Option<StreamedMessageState>,
 }
 
+struct ModelAttemptResult {
+    invocation: ModelInvocationResult,
+    attempt_id: ModelAttemptId,
+    attempt: u32,
+    diagnostic_id: DiagnosticId,
+}
+
+enum ModelExecutionResult {
+    Attempt(Box<ModelAttemptResult>),
+    Terminated,
+}
+
 struct PreparedTextRun {
     scope: EventScope,
     session_id: SessionId,
     run_id: RunId,
     turn_id: TurnId,
     model_call_ref: CallRef,
+    model_attempt_id: ModelAttemptId,
     lineage_nodes: Vec<LineageNode>,
     lineage_edges: Vec<DerivationEdge>,
     input_context_node: LineageNode,
@@ -172,6 +186,7 @@ pub struct Engine<P: ModelProvider, K: KeyStore> {
     diagnostics: Arc<DiagnosticStore>,
     publication_validator: Arc<dyn PublicationValidator>,
     base_policy_hash: Sha256Digest,
+    run_budgets: ResolvedRunBudgets,
     retry_policy: ResolvedRetryPolicy,
     owner_lock: Mutex<()>,
     active_cancellations: Mutex<BTreeMap<RunId, CancellationToken>>,
@@ -195,6 +210,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             diagnostics,
             publication_validator: Arc::new(StrictPublicationValidator),
             base_policy_hash: Sha256Digest::hash_bytes(&base_policy),
+            run_budgets: ResolvedRunBudgets::unlimited(),
             retry_policy: ResolvedRetryPolicy::no_retries(),
             owner_lock: Mutex::new(()),
             active_cancellations: Mutex::new(BTreeMap::new()),
@@ -225,6 +241,17 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             .validate()
             .map_err(|error| EngineError::RetryPolicyInvalid(error.to_string()))?;
         self.retry_policy = retry_policy;
+        Ok(self)
+    }
+
+    pub fn with_run_budgets(
+        mut self,
+        run_budgets: ResolvedRunBudgets,
+    ) -> Result<Self, EngineError> {
+        run_budgets
+            .validate()
+            .map_err(|error| EngineError::RunBudgetInvalid(error.to_string()))?;
+        self.run_budgets = run_budgets;
         Ok(self)
     }
 
@@ -1166,6 +1193,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         let run_id = RunId::generate();
         let turn_id = TurnId::generate();
         let model_call_ref = CallRef::generate();
+        let model_attempt_id = ModelAttemptId::generate();
         let mut model_inputs = vec![ModelInput {
             role: ModelInputRole::User,
             content: input_text,
@@ -1336,10 +1364,18 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             base_agent_policy_hash: self.base_policy_hash.clone(),
             input_message_id,
             input_content_hash: input_content_hash.clone(),
+            budgets: self.run_budgets.clone(),
             retry_policy: self.retry_policy.clone(),
             continuation: Some(continuation),
         };
         let snapshot_hash = snapshot.digest().map_err(EngineError::serialization)?;
+        let request_hash = model_request_hash(&ModelRequest {
+            call_ref: model_call_ref.clone(),
+            run_id: run_id.clone(),
+            turn_id: turn_id.clone(),
+            snapshot_hash: snapshot_hash.clone(),
+            inputs: model_inputs.clone(),
+        })?;
         let model_context = normalize_model_context(
             diagnostic_context,
             &command.scope,
@@ -1353,7 +1389,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             parent_diagnostic_id: None,
             operation_kind: OperationKind::ModelAttempt,
             stage: OperationStage::ExternalCall,
-            resource_refs: vec![model_call_ref.to_string()],
+            resource_refs: vec![model_call_ref.to_string(), model_attempt_id.to_string()],
             started_at: self.now(),
             attempt: 1,
             payload: None,
@@ -1399,6 +1435,18 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                     call_ref: model_call_ref.clone(),
                 },
             ),
+            self.proposal(
+                &command.scope,
+                &run_id,
+                &turn_id,
+                DomainEvent::ModelAttemptStarted {
+                    call_ref: model_call_ref.clone(),
+                    attempt_id: model_attempt_id.clone(),
+                    attempt: 1,
+                    snapshot_hash: snapshot_hash.clone(),
+                    request_hash,
+                },
+            ),
         ]);
         if let Err(error) =
             self.ledger
@@ -1420,6 +1468,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             run_id,
             turn_id,
             model_call_ref,
+            model_attempt_id,
             lineage_nodes,
             lineage_edges,
             input_context_node,
@@ -1463,6 +1512,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         let turn_id = TurnId::generate();
         let user_message_id = MessageId::generate();
         let model_call_ref = CallRef::generate();
+        let model_attempt_id = ModelAttemptId::generate();
         let model_context = normalize_model_context(
             diagnostic_context,
             &command.scope,
@@ -1476,7 +1526,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             parent_diagnostic_id: None,
             operation_kind: OperationKind::ModelAttempt,
             stage: OperationStage::ExternalCall,
-            resource_refs: vec![model_call_ref.to_string()],
+            resource_refs: vec![model_call_ref.to_string(), model_attempt_id.to_string()],
             started_at: self.now(),
             attempt: 1,
             payload: None,
@@ -1518,10 +1568,23 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             base_agent_policy_hash: self.base_policy_hash.clone(),
             input_message_id: user_message_id.clone(),
             input_content_hash: input_content_hash.clone(),
+            budgets: self.run_budgets.clone(),
             retry_policy: self.retry_policy.clone(),
             continuation: None,
         };
         let snapshot_hash = snapshot.digest().map_err(EngineError::serialization)?;
+        let model_inputs = vec![ModelInput {
+            role: ModelInputRole::User,
+            content: command.payload.text.clone(),
+            content_hash: input_content_hash.clone(),
+        }];
+        let request_hash = model_request_hash(&ModelRequest {
+            call_ref: model_call_ref.clone(),
+            run_id: run_id.clone(),
+            turn_id: turn_id.clone(),
+            snapshot_hash: snapshot_hash.clone(),
+            inputs: model_inputs.clone(),
+        })?;
         let initial_events = vec![
             EventProposal {
                 event_id: EventId::generate(),
@@ -1580,6 +1643,21 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 },
                 occurred_at: self.now(),
             },
+            EventProposal {
+                event_id: EventId::generate(),
+                scope: command.scope.clone(),
+                run_id: Some(run_id.clone()),
+                turn_id: Some(turn_id.clone()),
+                payload_refs: Vec::new(),
+                event: DomainEvent::ModelAttemptStarted {
+                    call_ref: model_call_ref.clone(),
+                    attempt_id: model_attempt_id.clone(),
+                    attempt: 1,
+                    snapshot_hash: snapshot_hash.clone(),
+                    request_hash,
+                },
+                occurred_at: self.now(),
+            },
         ];
         if let Err(error) =
             self.ledger
@@ -1601,14 +1679,11 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             run_id,
             turn_id,
             model_call_ref,
+            model_attempt_id,
             lineage_nodes: vec![root_node.clone()],
             lineage_edges: Vec::new(),
             input_context_node: root_node,
-            model_inputs: vec![ModelInput {
-                role: ModelInputRole::User,
-                content: command.payload.text.clone(),
-                content_hash: input_content_hash,
-            }],
+            model_inputs,
             snapshot_hash,
             model_context,
             model_diagnostic_id,
@@ -1628,6 +1703,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             run_id,
             turn_id,
             model_call_ref,
+            model_attempt_id,
             lineage_nodes,
             lineage_edges,
             input_context_node,
@@ -1643,7 +1719,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             snapshot_hash,
             inputs: model_inputs.clone(),
         };
-        let invocation = self.invoke_model_stream(
+        let execution = self.invoke_model_with_retries(
             &scope,
             &session_id,
             &run_id,
@@ -1652,10 +1728,27 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             &input_context_node,
             &model_request,
             &cancellation,
+            model_attempt_id,
+            1,
+            model_diagnostic_id,
+            &model_context,
+            None,
         )?;
-        let provider_result = invocation.result;
-        let failure_code = invocation.failure_code;
-        let streamed_message = invocation.streamed_message;
+        let ModelExecutionResult::Attempt(attempt_result) = execution else {
+            let _owner = self
+                .owner_lock
+                .lock()
+                .map_err(|_| EngineError::OwnerStateCorrupt)?;
+            self.remove_cancellation(&run_id)?;
+            return self.load_outcome(&run_id, &session_id);
+        };
+        let attempt_result = *attempt_result;
+        let model_attempt_id = attempt_result.attempt_id;
+        let model_attempt = attempt_result.attempt;
+        let model_diagnostic_id = attempt_result.diagnostic_id;
+        let provider_result = attempt_result.invocation.result;
+        let failure_code = attempt_result.invocation.failure_code;
+        let streamed_message = attempt_result.invocation.streamed_message;
         let cancellation_provider_request_id = match &provider_result {
             Ok(response) => Some(response.provider_request_id.clone()),
             Err(failure) => failure.provider_request_id.clone(),
@@ -1666,10 +1759,11 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             .map_err(|_| EngineError::OwnerStateCorrupt)?;
         self.remove_cancellation(&run_id)?;
         if self.run_termination(&run_id)?.is_some() {
-            self.finish_model_diagnostic_from_ledger(
+            self.finish_model_attempt_diagnostic_from_ledger(
                 &model_diagnostic_id,
                 &run_id,
                 &model_call_ref,
+                &model_attempt_id,
             )?;
             drop(owner);
             return self.load_outcome(&run_id, &session_id);
@@ -1682,17 +1776,33 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 &stop_request,
                 CancelledModelAttempt {
                     call_ref: &model_call_ref,
+                    attempt_id: &model_attempt_id,
+                    attempt: model_attempt,
                     provider_request_id: cancellation_provider_request_id,
+                    usage: model_result_usage(&provider_result),
                     streamed_message: streamed_message.as_ref(),
                 },
             )?;
-            self.finish_model_diagnostic_from_ledger(
+            self.finish_model_attempt_diagnostic_from_ledger(
                 &model_diagnostic_id,
                 &run_id,
                 &model_call_ref,
+                &model_attempt_id,
             )?;
             drop(owner);
             return self.load_outcome(&run_id, &session_id);
+        }
+
+        if let Ok(response) = &provider_result {
+            self.commit_model_attempt_completed(
+                &scope,
+                &run_id,
+                &turn_id,
+                &model_call_ref,
+                &model_attempt_id,
+                model_attempt,
+                response,
+            )?;
         }
 
         let tool_turn = match provider_result {
@@ -1727,6 +1837,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                         "model returned an empty final response",
                         ErrorCode::ModelProtocolFailure,
                         streamed_message.as_ref(),
+                        None,
                     )?;
                     None
                 }
@@ -1746,6 +1857,11 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                     &failure.safe_summary,
                     failure_code,
                     streamed_message.as_ref(),
+                    Some(FailedModelAttempt {
+                        attempt_id: &model_attempt_id,
+                        attempt: model_attempt,
+                        usage: failure.usage,
+                    }),
                 )?;
                 None
             }
@@ -1769,8 +1885,216 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 &model_diagnostic_id,
             )?;
         }
-        self.finish_model_diagnostic_from_ledger(&model_diagnostic_id, &run_id, &model_call_ref)?;
+        self.finish_model_attempt_diagnostic_from_ledger(
+            &model_diagnostic_id,
+            &run_id,
+            &model_call_ref,
+            &model_attempt_id,
+        )?;
         self.load_outcome(&run_id, &session_id)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn invoke_model_with_retries(
+        &self,
+        scope: &EventScope,
+        session_id: &SessionId,
+        run_id: &RunId,
+        turn_id: &TurnId,
+        model_call_ref: &CallRef,
+        input_context_node: &LineageNode,
+        request: &ModelRequest,
+        cancellation: &CancellationToken,
+        mut attempt_id: ModelAttemptId,
+        mut attempt: u32,
+        mut diagnostic_id: DiagnosticId,
+        diagnostic_context: &DiagnosticContext,
+        parent_diagnostic_id: Option<&DiagnosticId>,
+    ) -> Result<ModelExecutionResult, EngineError> {
+        let retry_policy = self.run_retry_policy(run_id)?;
+        let budgets = self.run_budgets(run_id)?;
+        let request_hash = model_request_hash(request)?;
+        loop {
+            let invocation = self.invoke_model_stream(
+                scope,
+                session_id,
+                run_id,
+                turn_id,
+                model_call_ref,
+                input_context_node,
+                request,
+                cancellation,
+            )?;
+            let decision = match &invocation.result {
+                Ok(_) => ModelRetryDecision::Finish,
+                Err(failure) => self.model_retry_decision(
+                    run_id,
+                    &retry_policy,
+                    &budgets,
+                    failure,
+                    invocation.failure_code.clone(),
+                    invocation.streamed_message.is_some(),
+                    attempt,
+                )?,
+            };
+            match decision {
+                ModelRetryDecision::Finish => {
+                    return Ok(ModelExecutionResult::Attempt(Box::new(
+                        ModelAttemptResult {
+                            invocation,
+                            attempt_id,
+                            attempt,
+                            diagnostic_id,
+                        },
+                    )));
+                }
+                ModelRetryDecision::Retry { backoff_millis }
+                | ModelRetryDecision::BudgetExhausted { backoff_millis }
+                | ModelRetryDecision::DeadlineExhausted { backoff_millis } => {
+                    let failure = match &invocation.result {
+                        Err(failure) => failure,
+                        Ok(_) => return Err(EngineError::ModelRetryStateInvalid),
+                    };
+                    let owner = self
+                        .owner_lock
+                        .lock()
+                        .map_err(|_| EngineError::OwnerStateCorrupt)?;
+                    if self.run_termination(run_id)?.is_some() {
+                        self.finish_model_attempt_diagnostic_from_ledger(
+                            &diagnostic_id,
+                            run_id,
+                            model_call_ref,
+                            &attempt_id,
+                        )?;
+                        return Ok(ModelExecutionResult::Terminated);
+                    }
+                    if self.stop_request(run_id)?.is_some() {
+                        drop(owner);
+                        return Ok(ModelExecutionResult::Attempt(Box::new(
+                            ModelAttemptResult {
+                                invocation,
+                                attempt_id,
+                                attempt,
+                                diagnostic_id,
+                            },
+                        )));
+                    }
+                    let retry_scheduled = matches!(decision, ModelRetryDecision::Retry { .. });
+                    let attempt_failure = self.model_attempt_failed_proposal(
+                        scope,
+                        run_id,
+                        turn_id,
+                        model_call_ref,
+                        &attempt_id,
+                        attempt,
+                        invocation.failure_code.clone(),
+                        failure,
+                        retry_scheduled,
+                    );
+                    if !retry_scheduled {
+                        let exhaustion =
+                            if matches!(decision, ModelRetryDecision::BudgetExhausted { .. }) {
+                                ModelRetryExhaustion::Budget
+                            } else {
+                                ModelRetryExhaustion::Deadline
+                            };
+                        self.commit_model_retry_exhausted(
+                            scope,
+                            run_id,
+                            turn_id,
+                            model_call_ref,
+                            failure.provider_request_id.clone(),
+                            attempt_failure,
+                            exhaustion,
+                        )?;
+                        self.finish_model_attempt_diagnostic_from_ledger(
+                            &diagnostic_id,
+                            run_id,
+                            model_call_ref,
+                            &attempt_id,
+                        )?;
+                        return Ok(ModelExecutionResult::Terminated);
+                    }
+                    let command = self.worker_command(
+                        scope,
+                        run_id,
+                        &format!("model_attempt_{attempt}_failed_retrying"),
+                    );
+                    self.ledger.commit_command(
+                        "worker.model_attempt_failed",
+                        RUNTIME_PRINCIPAL,
+                        &command,
+                        vec![attempt_failure],
+                    )?;
+                    self.finish_model_attempt_diagnostic_from_ledger(
+                        &diagnostic_id,
+                        run_id,
+                        model_call_ref,
+                        &attempt_id,
+                    )?;
+                    drop(owner);
+                    wait_for_retry_backoff(backoff_millis, cancellation);
+                    let next_owner = self
+                        .owner_lock
+                        .lock()
+                        .map_err(|_| EngineError::OwnerStateCorrupt)?;
+                    if self.run_termination(run_id)?.is_some() {
+                        return Ok(ModelExecutionResult::Terminated);
+                    }
+                    if let Some(stop_request) = self.stop_request(run_id)? {
+                        self.commit_model_retry_wait_cancelled(
+                            scope,
+                            run_id,
+                            turn_id,
+                            model_call_ref,
+                            &stop_request,
+                        )?;
+                        return Ok(ModelExecutionResult::Terminated);
+                    }
+                    if cancellation.is_cancelled() {
+                        return Err(EngineError::ControlStateCorrupt);
+                    }
+                    attempt = attempt
+                        .checked_add(1)
+                        .ok_or(EngineError::ModelRetryStateInvalid)?;
+                    attempt_id = ModelAttemptId::generate();
+                    diagnostic_id = self.diagnostics.start(NewOperationDiagnostic {
+                        context: diagnostic_context.clone(),
+                        parent_diagnostic_id: parent_diagnostic_id.cloned(),
+                        operation_kind: OperationKind::ModelAttempt,
+                        stage: OperationStage::ExternalCall,
+                        resource_refs: vec![model_call_ref.to_string(), attempt_id.to_string()],
+                        started_at: self.now(),
+                        attempt,
+                        payload: None,
+                    })?;
+                    let started = self.proposal(
+                        scope,
+                        run_id,
+                        turn_id,
+                        DomainEvent::ModelAttemptStarted {
+                            call_ref: model_call_ref.clone(),
+                            attempt_id: attempt_id.clone(),
+                            attempt,
+                            snapshot_hash: request.snapshot_hash.clone(),
+                            request_hash: request_hash.clone(),
+                        },
+                    );
+                    let command = self.worker_command(
+                        scope,
+                        run_id,
+                        &format!("model_attempt_{attempt}_started"),
+                    );
+                    self.ledger.commit_command(
+                        "worker.model_attempt_started",
+                        RUNTIME_PRINCIPAL,
+                        &command,
+                        vec![started],
+                    )?;
+                    drop(next_owner);
+                }
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2413,11 +2737,27 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 .find_map(|event| event.turn_id.clone())
                 .ok_or(EngineError::CommittedRunMissing)?;
             let active_calls = Self::active_calls(&run_events);
+            let active_model_attempts = Self::active_model_attempts(&run_events)?;
             let active_tool_attempts = Self::active_tool_attempts(&run_events)?;
             let affected_call_refs: Vec<_> = active_calls.keys().cloned().collect();
             let side_effect_status = self.run_external_effect_status(&run_events);
             let active_message = Self::active_streamed_message(&run_events)?;
             let mut proposals = Vec::new();
+            for (call_ref, (attempt_id, attempt)) in active_model_attempts {
+                proposals.push(self.proposal(
+                    &scope,
+                    &run_id,
+                    &turn_id,
+                    DomainEvent::ModelAttemptAborted {
+                        call_ref,
+                        attempt_id,
+                        attempt,
+                        provider_request_id: None,
+                        reason_code: "RUNTIME_RESTART".to_owned(),
+                        usage: ModelUsage::default(),
+                    },
+                ));
+            }
             for (
                 call_ref,
                 (attempt_id, attempt, effect_class, operation_ref, idempotency_key_hash),
@@ -2457,6 +2797,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                         call_ref,
                         provider_request_id: None,
                         reason_code: "RUNTIME_RESTART".to_owned(),
+                        error: None,
                     },
                     ActiveCallKind::Tool => DomainEvent::ToolCallAborted {
                         call_ref,
@@ -2651,16 +2992,12 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             return Ok(());
         }
         if let Some(stop_request) = self.stop_request(run_id)? {
-            self.commit_model_cancelled(
+            self.commit_model_retry_wait_cancelled(
                 scope,
                 run_id,
                 turn_id,
+                first_model_call_ref,
                 &stop_request,
-                CancelledModelAttempt {
-                    call_ref: first_model_call_ref,
-                    provider_request_id: Some(provider_request_id),
-                    streamed_message: None,
-                },
             )?;
             return Ok(());
         }
@@ -3151,6 +3488,28 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             created_by_event_id: observation_edge_event_id.clone(),
         };
         let second_model_call_ref = CallRef::generate();
+        let second_model_attempt_id = ModelAttemptId::generate();
+        let second_request = ModelRequest {
+            call_ref: second_model_call_ref.clone(),
+            run_id: run_id.clone(),
+            turn_id: turn_id.clone(),
+            snapshot_hash: self.run_snapshot_hash(run_id)?,
+            inputs: model_inputs
+                .iter()
+                .cloned()
+                .chain([ModelInput {
+                    role: ModelInputRole::Tool,
+                    content: output_text,
+                    content_hash: output_payload.content_hash.clone(),
+                }])
+                .collect(),
+        };
+        let second_request_hash = model_request_hash(&second_request)?;
+        let second_model_context = child_diagnostic_context(
+            diagnostic_context,
+            &second_model_call_ref,
+            parent_diagnostic_id,
+        );
         let side_effect_status = self.side_effect_status_with_operation(
             match descriptor.effect_class {
                 ToolEffectClass::ReadOnly => ExternalEffectState::NotApplicable,
@@ -3218,17 +3577,28 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                     call_ref: second_model_call_ref.clone(),
                 },
             ),
+            self.proposal(
+                scope,
+                run_id,
+                turn_id,
+                DomainEvent::ModelAttemptStarted {
+                    call_ref: second_model_call_ref.clone(),
+                    attempt_id: second_model_attempt_id.clone(),
+                    attempt: 1,
+                    snapshot_hash: second_request.snapshot_hash.clone(),
+                    request_hash: second_request_hash,
+                },
+            ),
         ];
         let second_model_diagnostic_id = self.diagnostics.start(NewOperationDiagnostic {
-            context: child_diagnostic_context(
-                diagnostic_context,
-                &second_model_call_ref,
-                parent_diagnostic_id,
-            ),
+            context: second_model_context.clone(),
             parent_diagnostic_id: Some(parent_diagnostic_id.clone()),
             operation_kind: OperationKind::ModelAttempt,
             stage: OperationStage::ExternalCall,
-            resource_refs: vec![second_model_call_ref.to_string()],
+            resource_refs: vec![
+                second_model_call_ref.to_string(),
+                second_model_attempt_id.to_string(),
+            ],
             started_at: self.now(),
             attempt: 1,
             payload: None,
@@ -3245,22 +3615,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         self.register_cancellation(run_id, model_cancellation.clone())?;
         drop(owner);
 
-        let second_request = ModelRequest {
-            call_ref: second_model_call_ref.clone(),
-            run_id: run_id.clone(),
-            turn_id: turn_id.clone(),
-            snapshot_hash: self.run_snapshot_hash(run_id)?,
-            inputs: model_inputs
-                .iter()
-                .cloned()
-                .chain([ModelInput {
-                    role: ModelInputRole::Tool,
-                    content: output_text,
-                    content_hash: output_payload.content_hash,
-                }])
-                .collect(),
-        };
-        let invocation = self.invoke_model_stream(
+        let execution = self.invoke_model_with_retries(
             scope,
             session_id,
             run_id,
@@ -3269,10 +3624,27 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             &observation_node,
             &second_request,
             &model_cancellation,
+            second_model_attempt_id,
+            1,
+            second_model_diagnostic_id,
+            &second_model_context,
+            Some(parent_diagnostic_id),
         )?;
-        let provider_result = invocation.result;
-        let failure_code = invocation.failure_code;
-        let streamed_message = invocation.streamed_message;
+        let ModelExecutionResult::Attempt(attempt_result) = execution else {
+            let _owner = self
+                .owner_lock
+                .lock()
+                .map_err(|_| EngineError::OwnerStateCorrupt)?;
+            self.remove_cancellation(run_id)?;
+            return Ok(());
+        };
+        let attempt_result = *attempt_result;
+        let second_model_attempt_id = attempt_result.attempt_id;
+        let second_model_attempt = attempt_result.attempt;
+        let second_model_diagnostic_id = attempt_result.diagnostic_id;
+        let provider_result = attempt_result.invocation.result;
+        let failure_code = attempt_result.invocation.failure_code;
+        let streamed_message = attempt_result.invocation.streamed_message;
         let cancellation_provider_request_id = match &provider_result {
             Ok(response) => Some(response.provider_request_id.clone()),
             Err(failure) => failure.provider_request_id.clone(),
@@ -3283,10 +3655,11 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             .map_err(|_| EngineError::OwnerStateCorrupt)?;
         self.remove_cancellation(run_id)?;
         if self.run_termination(run_id)?.is_some() {
-            self.finish_model_diagnostic_from_ledger(
+            self.finish_model_attempt_diagnostic_from_ledger(
                 &second_model_diagnostic_id,
                 run_id,
                 &second_model_call_ref,
+                &second_model_attempt_id,
             )?;
             return Ok(());
         }
@@ -3298,16 +3671,31 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 &stop_request,
                 CancelledModelAttempt {
                     call_ref: &second_model_call_ref,
+                    attempt_id: &second_model_attempt_id,
+                    attempt: second_model_attempt,
                     provider_request_id: cancellation_provider_request_id,
+                    usage: model_result_usage(&provider_result),
                     streamed_message: streamed_message.as_ref(),
                 },
             )?;
-            self.finish_model_diagnostic_from_ledger(
+            self.finish_model_attempt_diagnostic_from_ledger(
                 &second_model_diagnostic_id,
                 run_id,
                 &second_model_call_ref,
+                &second_model_attempt_id,
             )?;
             return Ok(());
+        }
+        if let Ok(response) = &provider_result {
+            self.commit_model_attempt_completed(
+                scope,
+                run_id,
+                turn_id,
+                &second_model_call_ref,
+                &second_model_attempt_id,
+                second_model_attempt,
+                response,
+            )?;
         }
         match provider_result {
             Ok(response) => match response.directive {
@@ -3348,6 +3736,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                         "model returned an empty final response",
                         ErrorCode::ModelProtocolFailure,
                         streamed_message.as_ref(),
+                        None,
                     )?;
                 }
                 ModelDirective::ToolCall { .. } => {
@@ -3361,6 +3750,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                         "the current run slice permits one tool call",
                         ErrorCode::InvalidStateTransition,
                         streamed_message.as_ref(),
+                        None,
                     )?;
                 }
             },
@@ -3375,13 +3765,19 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                     &failure.safe_summary,
                     failure_code,
                     streamed_message.as_ref(),
+                    Some(FailedModelAttempt {
+                        attempt_id: &second_model_attempt_id,
+                        attempt: second_model_attempt,
+                        usage: failure.usage,
+                    }),
                 )?;
             }
         }
-        self.finish_model_diagnostic_from_ledger(
+        self.finish_model_attempt_diagnostic_from_ledger(
             &second_model_diagnostic_id,
             run_id,
             &second_model_call_ref,
+            &second_model_attempt_id,
         )?;
         Ok(())
     }
@@ -4220,6 +4616,229 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
     }
 
     #[allow(clippy::too_many_arguments)]
+    fn commit_model_attempt_completed(
+        &self,
+        scope: &EventScope,
+        run_id: &RunId,
+        turn_id: &TurnId,
+        call_ref: &CallRef,
+        attempt_id: &ModelAttemptId,
+        attempt: u32,
+        response: &ModelResponse,
+    ) -> Result<(), EngineError> {
+        let event = self.proposal(
+            scope,
+            run_id,
+            turn_id,
+            DomainEvent::ModelAttemptCompleted {
+                call_ref: call_ref.clone(),
+                attempt_id: attempt_id.clone(),
+                attempt,
+                provider_request_id: response.provider_request_id.clone(),
+                usage: response.usage,
+            },
+        );
+        let command =
+            self.worker_command(scope, run_id, &format!("model_attempt_{attempt}_completed"));
+        self.ledger.commit_command(
+            "worker.model_attempt_completed",
+            RUNTIME_PRINCIPAL,
+            &command,
+            vec![event],
+        )?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn model_attempt_failed_proposal(
+        &self,
+        scope: &EventScope,
+        run_id: &RunId,
+        turn_id: &TurnId,
+        call_ref: &CallRef,
+        attempt_id: &ModelAttemptId,
+        attempt: u32,
+        code: ErrorCode,
+        failure: &ModelFailure,
+        retry_scheduled: bool,
+    ) -> EventProposal {
+        self.proposal(
+            scope,
+            run_id,
+            turn_id,
+            DomainEvent::ModelAttemptFailed {
+                call_ref: call_ref.clone(),
+                attempt_id: attempt_id.clone(),
+                attempt,
+                provider_request_id: failure.provider_request_id.clone(),
+                provider_error_code: failure.stable_code.clone(),
+                error: SerializedError {
+                    code,
+                    safe_summary: failure.safe_summary.clone(),
+                    context: DiagnosticContext {
+                        thread_id: match scope {
+                            EventScope::Thread(id) => Some(id.clone()),
+                            EventScope::Profile(_)
+                            | EventScope::Workspace(_)
+                            | EventScope::Session(_) => None,
+                        },
+                        run_id: Some(run_id.clone()),
+                        turn_id: Some(turn_id.clone()),
+                        call_ref: Some(call_ref.clone()),
+                        ..DiagnosticContext::default()
+                    },
+                },
+                usage: failure.usage,
+                retry_scheduled,
+            },
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn commit_model_retry_exhausted(
+        &self,
+        scope: &EventScope,
+        run_id: &RunId,
+        turn_id: &TurnId,
+        call_ref: &CallRef,
+        provider_request_id: Option<String>,
+        attempt_failure: EventProposal,
+        exhaustion: ModelRetryExhaustion,
+    ) -> Result<(), EngineError> {
+        let (kind, terminal_status, error_code, reason_code, summary) = match exhaustion {
+            ModelRetryExhaustion::Budget => (
+                RunTerminationKind::BudgetExceeded,
+                RunStatus::BudgetExhausted,
+                ErrorCode::ModelRetryBudgetExhausted,
+                "MODEL_RETRY_BUDGET_EXHAUSTED",
+                "model retry would exceed the resolved run budget",
+            ),
+            ModelRetryExhaustion::Deadline => (
+                RunTerminationKind::DeadlineExceeded,
+                RunStatus::DeadlineExhausted,
+                ErrorCode::ModelRetryDeadlineExhausted,
+                "MODEL_RETRY_DEADLINE_EXHAUSTED",
+                "model retry would exceed the resolved run deadline",
+            ),
+        };
+        let error = SerializedError {
+            code: error_code,
+            safe_summary: summary.to_owned(),
+            context: DiagnosticContext {
+                thread_id: match scope {
+                    EventScope::Thread(id) => Some(id.clone()),
+                    EventScope::Profile(_) | EventScope::Workspace(_) | EventScope::Session(_) => {
+                        None
+                    }
+                },
+                run_id: Some(run_id.clone()),
+                turn_id: Some(turn_id.clone()),
+                call_ref: Some(call_ref.clone()),
+                ..DiagnosticContext::default()
+            },
+        };
+        let aborted_event_id = EventId::generate();
+        let termination = RunTermination {
+            kind,
+            terminal_status,
+            initiator: ActorRef::Runtime,
+            requested_at: None,
+            effective_at: self.now(),
+            last_committed_event_id: aborted_event_id.clone(),
+            last_checkpoint_ref: None,
+            error_ref: Some(ErrorRef::generate()),
+            affected_call_refs: vec![call_ref.clone()],
+            partial_artifact_refs: Vec::new(),
+            external_side_effect_status: ExternalSideEffectStatus::none(self.now()),
+        };
+        let events = vec![
+            attempt_failure,
+            self.proposal_with_id(
+                aborted_event_id,
+                scope,
+                run_id,
+                turn_id,
+                Vec::new(),
+                DomainEvent::ModelCallAborted {
+                    call_ref: call_ref.clone(),
+                    provider_request_id,
+                    reason_code: reason_code.to_owned(),
+                    error: Some(error),
+                },
+            ),
+            self.proposal(
+                scope,
+                run_id,
+                turn_id,
+                DomainEvent::RunTerminated(termination),
+            ),
+        ];
+        let command = self.worker_command(scope, run_id, reason_code);
+        self.ledger.commit_command(
+            "worker.model_retry_exhausted",
+            RUNTIME_PRINCIPAL,
+            &command,
+            events,
+        )?;
+        Ok(())
+    }
+
+    fn commit_model_retry_wait_cancelled(
+        &self,
+        scope: &EventScope,
+        run_id: &RunId,
+        turn_id: &TurnId,
+        call_ref: &CallRef,
+        stop_request: &StopRequestState,
+    ) -> Result<(), EngineError> {
+        let aborted_event_id = EventId::generate();
+        let termination = RunTermination {
+            kind: RunTerminationKind::UserRequestedStop,
+            terminal_status: RunStatus::Cancelled,
+            initiator: ActorRef::User {
+                subject_id: USER_PRINCIPAL.to_owned(),
+            },
+            requested_at: Some(stop_request.requested_at),
+            effective_at: self.now(),
+            last_committed_event_id: aborted_event_id.clone(),
+            last_checkpoint_ref: None,
+            error_ref: None,
+            affected_call_refs: stop_request.affected_call_refs.clone(),
+            partial_artifact_refs: Vec::new(),
+            external_side_effect_status: stop_request.external_side_effect_status.clone(),
+        };
+        let events = vec![
+            self.proposal_with_id(
+                aborted_event_id,
+                scope,
+                run_id,
+                turn_id,
+                Vec::new(),
+                DomainEvent::ModelCallAborted {
+                    call_ref: call_ref.clone(),
+                    provider_request_id: None,
+                    reason_code: "USER_REQUESTED_STOP".to_owned(),
+                    error: None,
+                },
+            ),
+            self.proposal(
+                scope,
+                run_id,
+                turn_id,
+                DomainEvent::RunTerminated(termination),
+            ),
+        ];
+        let command = self.worker_command(scope, run_id, "model_retry_wait_cancelled");
+        self.ledger.commit_command(
+            "worker.model_retry_wait_cancelled",
+            RUNTIME_PRINCIPAL,
+            &command,
+            events,
+        )?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn commit_model_failure(
         &self,
         scope: &EventScope,
@@ -4231,6 +4850,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         safe_summary: &str,
         code: ErrorCode,
         streamed_message: Option<&StreamedMessageState>,
+        failed_attempt: Option<FailedModelAttempt<'_>>,
     ) -> Result<(), EngineError> {
         let context = DiagnosticContext {
             thread_id: match scope {
@@ -4263,6 +4883,23 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             external_side_effect_status: ExternalSideEffectStatus::none(self.now()),
         };
         let mut events = Vec::new();
+        if let Some(attempt) = failed_attempt {
+            events.push(self.proposal(
+                scope,
+                run_id,
+                turn_id,
+                DomainEvent::ModelAttemptFailed {
+                    call_ref: model_call_ref.clone(),
+                    attempt_id: attempt.attempt_id.clone(),
+                    attempt: attempt.attempt,
+                    provider_request_id: provider_request_id.clone(),
+                    provider_error_code: stable_code.to_owned(),
+                    error: error.clone(),
+                    usage: attempt.usage,
+                    retry_scheduled: false,
+                },
+            ));
+        }
         if let Some(message) = streamed_message {
             events.push(self.message_aborted_proposal(
                 scope,
@@ -4349,6 +4986,19 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             };
             events.push(self.message_aborted_proposal(scope, run_id, turn_id, message, error));
         }
+        events.push(self.proposal(
+            scope,
+            run_id,
+            turn_id,
+            DomainEvent::ModelAttemptAborted {
+                call_ref: attempt.call_ref.clone(),
+                attempt_id: attempt.attempt_id.clone(),
+                attempt: attempt.attempt,
+                provider_request_id: attempt.provider_request_id.clone(),
+                reason_code: "USER_REQUESTED_STOP".to_owned(),
+                usage: attempt.usage,
+            },
+        ));
         events.extend([
             self.proposal_with_id(
                 aborted_event_id,
@@ -4360,6 +5010,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                     call_ref: attempt.call_ref.clone(),
                     provider_request_id: attempt.provider_request_id,
                     reason_code: "USER_REQUESTED_STOP".to_owned(),
+                    error: None,
                 },
             ),
             self.proposal(
@@ -4755,6 +5406,105 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         Ok(policy)
     }
 
+    fn run_budgets(&self, run_id: &RunId) -> Result<ResolvedRunBudgets, EngineError> {
+        let events = self.run_events(run_id)?;
+        let budgets = events.iter().find_map(|event| match &event.event {
+            DomainEvent::RunSnapshotResolved { snapshot, .. } => Some(snapshot.budgets.clone()),
+            _ => None,
+        });
+        let budgets = budgets.ok_or_else(|| EngineError::RunSnapshotMissing(run_id.clone()))?;
+        budgets
+            .validate()
+            .map_err(|error| EngineError::RunBudgetInvalid(error.to_string()))?;
+        Ok(budgets)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn model_retry_decision(
+        &self,
+        run_id: &RunId,
+        retry_policy: &ResolvedRetryPolicy,
+        budgets: &ResolvedRunBudgets,
+        failure: &ModelFailure,
+        failure_code: ErrorCode,
+        has_adopted_output: bool,
+        completed_attempt: u32,
+    ) -> Result<ModelRetryDecision, EngineError> {
+        if failure_code != ErrorCode::ModelProviderFailure
+            || !failure.retryable
+            || has_adopted_output
+            || !retry_policy.allows_model_retry(&failure.stable_code, completed_attempt)
+        {
+            return Ok(ModelRetryDecision::Finish);
+        }
+        let backoff_millis = retry_policy
+            .model_backoff_after(completed_attempt)
+            .ok_or(EngineError::ModelRetryStateInvalid)?;
+        let prior_usage = match self.run_model_usage(run_id) {
+            Ok(usage) => usage,
+            Err(EngineError::ModelUsageOverflow) => {
+                return Ok(ModelRetryDecision::BudgetExhausted { backoff_millis });
+            }
+            Err(error) => return Err(error),
+        };
+        let Some(used) = prior_usage.checked_add(&failure.usage) else {
+            return Ok(ModelRetryDecision::BudgetExhausted { backoff_millis });
+        };
+        let Some(reserved) = used.checked_add(&budgets.model_retry_reservation) else {
+            return Ok(ModelRetryDecision::BudgetExhausted { backoff_millis });
+        };
+        let token_budget_unavailable = budgets.max_model_tokens.is_some_and(|limit| {
+            reserved
+                .total_tokens()
+                .is_none_or(|reserved_tokens| reserved_tokens > limit)
+        });
+        let cost_budget_unavailable = budgets.max_model_cost_microunits.is_some_and(|limit| {
+            reserved
+                .cost_microunits
+                .is_none_or(|reserved_cost| reserved_cost > limit)
+        });
+        if token_budget_unavailable || cost_budget_unavailable {
+            return Ok(ModelRetryDecision::BudgetExhausted { backoff_millis });
+        }
+        if let Some(max_elapsed_millis) = budgets.max_elapsed_millis {
+            let started_at = self
+                .run_events(run_id)?
+                .iter()
+                .find_map(|event| match event.event {
+                    DomainEvent::RunStarted { .. } => Some(event.occurred_at),
+                    _ => None,
+                })
+                .ok_or_else(|| EngineError::RunSnapshotMissing(run_id.clone()))?;
+            let now = self.logical_clock.load(Ordering::SeqCst);
+            let elapsed = now
+                .checked_sub(started_at.as_unix_millis())
+                .and_then(|value| u64::try_from(value).ok())
+                .ok_or(EngineError::ModelRetryStateInvalid)?;
+            let projected = elapsed
+                .checked_add(backoff_millis)
+                .ok_or(EngineError::ModelRetryStateInvalid)?;
+            if projected >= max_elapsed_millis {
+                return Ok(ModelRetryDecision::DeadlineExhausted { backoff_millis });
+            }
+        }
+        Ok(ModelRetryDecision::Retry { backoff_millis })
+    }
+
+    fn run_model_usage(&self, run_id: &RunId) -> Result<ModelUsage, EngineError> {
+        self.run_events(run_id)?
+            .iter()
+            .try_fold(ModelUsage::known_zero(), |total, event| {
+                match &event.event {
+                    DomainEvent::ModelAttemptCompleted { usage, .. }
+                    | DomainEvent::ModelAttemptFailed { usage, .. }
+                    | DomainEvent::ModelAttemptAborted { usage, .. } => total
+                        .checked_add(usage)
+                        .ok_or(EngineError::ModelUsageOverflow),
+                    _ => Ok(total),
+                }
+            })
+    }
+
     fn verified_recovery_checkpoint(
         &self,
         events: &[EventEnvelope],
@@ -5087,6 +5837,55 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         Ok(active)
     }
 
+    fn active_model_attempts(
+        events: &[EventEnvelope],
+    ) -> Result<BTreeMap<CallRef, (ModelAttemptId, u32)>, EngineError> {
+        let mut active = BTreeMap::new();
+        for event in events {
+            match &event.event {
+                DomainEvent::ModelAttemptStarted {
+                    call_ref,
+                    attempt_id,
+                    attempt,
+                    ..
+                } => {
+                    if *attempt == 0
+                        || active
+                            .insert(call_ref.clone(), (attempt_id.clone(), *attempt))
+                            .is_some()
+                    {
+                        return Err(EngineError::RecoveryModelAttemptStateInvalid);
+                    }
+                }
+                DomainEvent::ModelAttemptCompleted {
+                    call_ref,
+                    attempt_id,
+                    attempt,
+                    ..
+                }
+                | DomainEvent::ModelAttemptFailed {
+                    call_ref,
+                    attempt_id,
+                    attempt,
+                    ..
+                }
+                | DomainEvent::ModelAttemptAborted {
+                    call_ref,
+                    attempt_id,
+                    attempt,
+                    ..
+                } => {
+                    if active.get(call_ref) != Some(&(attempt_id.clone(), *attempt)) {
+                        return Err(EngineError::RecoveryModelAttemptStateInvalid);
+                    }
+                    active.remove(call_ref);
+                }
+                _ => {}
+            }
+        }
+        Ok(active)
+    }
+
     fn active_streamed_message(
         events: &[EventEnvelope],
     ) -> Result<Option<StreamedMessageState>, EngineError> {
@@ -5396,6 +6195,9 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             DomainEvent::ModelCallFailed { error, .. }
             | DomainEvent::ToolCallFailed { error, .. }
             | DomainEvent::ProvenanceRejected { error } => Some(error.clone()),
+            DomainEvent::ModelCallAborted {
+                error: Some(error), ..
+            } => Some(error.clone()),
             _ => None,
         });
         Ok(RunOutcome {
@@ -5517,88 +6319,99 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         Ok(())
     }
 
-    fn finish_model_diagnostic_from_ledger(
+    fn finish_model_attempt_diagnostic_from_ledger(
         &self,
         diagnostic_id: &DiagnosticId,
         run_id: &RunId,
         call_ref: &CallRef,
+        attempt_id: &ModelAttemptId,
     ) -> Result<(), EngineError> {
         if self.diagnostic_is_terminal(diagnostic_id)? {
             return Ok(());
         }
         let started_at = self.diagnostic_started_at(diagnostic_id)?;
-        let events = self.run_events(run_id)?;
-        let terminal = events.iter().find_map(|event| match &event.event {
-            DomainEvent::ModelCallCompleted {
-                call_ref: event_call_ref,
-                provider_request_id,
-            } if event_call_ref == call_ref => Some(TerminalDiagnostic {
-                status: DiagnosticStatus::Succeeded,
-                ended_at: event.occurred_at.max(started_at),
-                ledger_event_refs: vec![event.event_id.clone()],
-                outcome: DiagnosticOutcome {
-                    provider_request_id: Some(provider_request_id.clone()),
-                    ..DiagnosticOutcome::default()
-                },
-                failure: None,
-            }),
-            DomainEvent::ModelCallFailed {
-                call_ref: event_call_ref,
-                provider_request_id,
-                error,
-                ..
-            } if event_call_ref == call_ref => Some(TerminalDiagnostic {
-                status: DiagnosticStatus::Failed,
-                ended_at: event.occurred_at.max(started_at),
-                ledger_event_refs: vec![event.event_id.clone()],
-                outcome: DiagnosticOutcome {
-                    provider_request_id: provider_request_id.clone(),
-                    ..DiagnosticOutcome::default()
-                },
-                failure: Some(DiagnosticFailure {
-                    error_code: error.code.clone(),
-                    failure_class: FailureClass::Model,
-                    safe_summary: error.safe_summary.clone(),
-                    cause_diagnostic_id: None,
-                    provider_error_ref: None,
-                    external_side_effect_status: ExternalSideEffectStatus::none(event.occurred_at),
-                }),
-            }),
-            DomainEvent::ModelCallAborted {
-                call_ref: event_call_ref,
-                provider_request_id,
-                reason_code,
-            } if event_call_ref == call_ref => {
-                let abandoned = reason_code == "RUNTIME_RESTART";
-                Some(TerminalDiagnostic {
-                    status: if abandoned {
-                        DiagnosticStatus::Abandoned
-                    } else {
-                        DiagnosticStatus::Cancelled
-                    },
-                    ended_at: event.occurred_at.max(started_at),
-                    ledger_event_refs: vec![event.event_id.clone()],
-                    outcome: DiagnosticOutcome {
-                        provider_request_id: provider_request_id.clone(),
-                        ..DiagnosticOutcome::default()
-                    },
-                    failure: abandoned.then(|| DiagnosticFailure {
-                        error_code: ErrorCode::RuntimeRestartInterrupted,
-                        failure_class: FailureClass::Runtime,
-                        safe_summary: "runtime restart interrupted the model attempt".to_owned(),
-                        cause_diagnostic_id: None,
-                        provider_error_ref: None,
-                        external_side_effect_status: ExternalSideEffectStatus::none(
-                            event.occurred_at,
-                        ),
-                    }),
-                })
-            }
-            _ => None,
-        });
-        let terminal = terminal.ok_or_else(|| EngineError::DiagnosticTerminalMissing {
-            call_ref: call_ref.clone(),
-        })?;
+        let terminal = self
+            .run_events(run_id)?
+            .iter()
+            .find_map(|event| match &event.event {
+                DomainEvent::ModelAttemptCompleted {
+                    call_ref: event_call_ref,
+                    attempt_id: event_attempt_id,
+                    provider_request_id,
+                    usage,
+                    ..
+                } if event_call_ref == call_ref && event_attempt_id == attempt_id => {
+                    Some(TerminalDiagnostic {
+                        status: DiagnosticStatus::Succeeded,
+                        ended_at: event.occurred_at.max(started_at),
+                        ledger_event_refs: vec![event.event_id.clone()],
+                        outcome: DiagnosticOutcome {
+                            provider_request_id: Some(provider_request_id.clone()),
+                            usage: Some(*usage),
+                            ..DiagnosticOutcome::default()
+                        },
+                        failure: None,
+                    })
+                }
+                DomainEvent::ModelAttemptFailed {
+                    call_ref: event_call_ref,
+                    attempt_id: event_attempt_id,
+                    provider_request_id,
+                    error,
+                    usage,
+                    ..
+                } if event_call_ref == call_ref && event_attempt_id == attempt_id => {
+                    Some(TerminalDiagnostic {
+                        status: DiagnosticStatus::Failed,
+                        ended_at: event.occurred_at.max(started_at),
+                        ledger_event_refs: vec![event.event_id.clone()],
+                        outcome: DiagnosticOutcome {
+                            provider_request_id: provider_request_id.clone(),
+                            usage: Some(*usage),
+                            ..DiagnosticOutcome::default()
+                        },
+                        failure: Some(DiagnosticFailure {
+                            error_code: error.code.clone(),
+                            failure_class: FailureClass::Model,
+                            safe_summary: error.safe_summary.clone(),
+                            cause_diagnostic_id: None,
+                            provider_error_ref: None,
+                            external_side_effect_status: ExternalSideEffectStatus::none(
+                                event.occurred_at,
+                            ),
+                        }),
+                    })
+                }
+                DomainEvent::ModelAttemptAborted {
+                    call_ref: event_call_ref,
+                    attempt_id: event_attempt_id,
+                    provider_request_id,
+                    reason_code,
+                    usage,
+                    ..
+                } if event_call_ref == call_ref && event_attempt_id == attempt_id => {
+                    Some(TerminalDiagnostic {
+                        status: if reason_code == "RUNTIME_RESTART" {
+                            DiagnosticStatus::Abandoned
+                        } else {
+                            DiagnosticStatus::Cancelled
+                        },
+                        ended_at: event.occurred_at.max(started_at),
+                        ledger_event_refs: vec![event.event_id.clone()],
+                        outcome: DiagnosticOutcome {
+                            provider_request_id: provider_request_id.clone(),
+                            usage: Some(*usage),
+                            ..DiagnosticOutcome::default()
+                        },
+                        failure: None,
+                    })
+                }
+                _ => None,
+            })
+            .ok_or_else(|| EngineError::DiagnosticAttemptTerminalMissing {
+                call_ref: call_ref.clone(),
+                attempt_id: attempt_id.clone(),
+            })?;
         self.diagnostics.finish(diagnostic_id, terminal)?;
         Ok(())
     }
@@ -5796,10 +6609,26 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 OperationKind::ModelAttempt => leaf.call_ref.as_ref().map_or_else(
                     || Err(EngineError::DiagnosticRecordMissingCallRef),
                     |call_ref| {
-                        self.finish_model_diagnostic_from_ledger(
+                        let attempt_id = self
+                            .run_events(run_id)?
+                            .iter()
+                            .find_map(|event| match &event.event {
+                                DomainEvent::ModelAttemptStarted {
+                                    call_ref: event_call_ref,
+                                    attempt_id,
+                                    attempt,
+                                    ..
+                                } if event_call_ref == call_ref && *attempt == leaf.attempt => {
+                                    Some(attempt_id.clone())
+                                }
+                                _ => None,
+                            })
+                            .ok_or(EngineError::RecoveryModelAttemptStateInvalid)?;
+                        self.finish_model_attempt_diagnostic_from_ledger(
                             &leaf.diagnostic_id,
                             run_id,
                             call_ref,
+                            &attempt_id,
                         )
                     },
                 ),
@@ -5904,6 +6733,33 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ModelRetryDecision {
+    Finish,
+    Retry { backoff_millis: u64 },
+    BudgetExhausted { backoff_millis: u64 },
+    DeadlineExhausted { backoff_millis: u64 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ModelRetryExhaustion {
+    Budget,
+    Deadline,
+}
+
+fn model_request_hash(request: &ModelRequest) -> Result<Sha256Digest, EngineError> {
+    serde_json::to_vec(request)
+        .map(|bytes| Sha256Digest::hash_bytes(&bytes))
+        .map_err(EngineError::serialization)
+}
+
+fn model_result_usage(result: &Result<ModelResponse, ModelFailure>) -> ModelUsage {
+    match result {
+        Ok(response) => response.usage,
+        Err(failure) => failure.usage,
+    }
+}
+
 fn stream_failure(
     accumulator: &ModelStreamAccumulator,
     stable_code: &str,
@@ -5916,6 +6772,7 @@ fn stream_failure(
             stable_code: stable_code.to_owned(),
             safe_summary: safe_summary.to_owned(),
             retryable: false,
+            usage: ModelUsage::default(),
         }),
         failure_code,
         streamed_message: accumulator.message.clone(),
@@ -5929,6 +6786,7 @@ fn cancelled_stream_result(accumulator: &ModelStreamAccumulator) -> ModelInvocat
             stable_code: "MODEL_CANCELLED".to_owned(),
             safe_summary: "model request was cancelled".to_owned(),
             retryable: false,
+            usage: ModelUsage::default(),
         }),
         failure_code: ErrorCode::ModelProviderFailure,
         streamed_message: accumulator.message.clone(),
@@ -6106,8 +6964,17 @@ struct StopRequestState {
 
 struct CancelledModelAttempt<'a> {
     call_ref: &'a CallRef,
+    attempt_id: &'a ModelAttemptId,
+    attempt: u32,
     provider_request_id: Option<String>,
+    usage: ModelUsage,
     streamed_message: Option<&'a StreamedMessageState>,
+}
+
+struct FailedModelAttempt<'a> {
+    attempt_id: &'a ModelAttemptId,
+    attempt: u32,
+    usage: ModelUsage,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -6168,6 +7035,12 @@ fn map_outcome_query_error(
 pub enum EngineError {
     #[error("resolved retry policy is invalid: {0}")]
     RetryPolicyInvalid(String),
+    #[error("resolved run budget is invalid: {0}")]
+    RunBudgetInvalid(String),
+    #[error("model retry state is invalid")]
+    ModelRetryStateInvalid,
+    #[error("model usage overflowed")]
+    ModelUsageOverflow,
     #[error(transparent)]
     Ledger(#[from] LedgerError),
     #[error(transparent)]
@@ -6313,6 +7186,11 @@ pub enum EngineError {
     DiagnosticContextInvalid(String),
     #[error("call {call_ref} has no committed diagnostic terminal event")]
     DiagnosticTerminalMissing { call_ref: CallRef },
+    #[error("model attempt {attempt_id} for call {call_ref} has no committed terminal event")]
+    DiagnosticAttemptTerminalMissing {
+        call_ref: CallRef,
+        attempt_id: ModelAttemptId,
+    },
     #[error("provenance validation has no committed diagnostic terminal event")]
     ProvenanceDiagnosticTerminalMissing,
     #[error("diagnostic recovery graph contains a parent cycle")]
@@ -6325,6 +7203,8 @@ pub enum EngineError {
     RecoveryMessageStateInvalid,
     #[error("recovery found an invalid Tool attempt lifecycle")]
     RecoveryToolAttemptStateInvalid,
+    #[error("recovery found an invalid Model attempt lifecycle")]
+    RecoveryModelAttemptStateInvalid,
     #[error("diagnostic record {0} is missing")]
     DiagnosticRecordMissing(DiagnosticId),
 }

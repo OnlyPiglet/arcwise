@@ -3,8 +3,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     CallRef, CheckpointRef, CommandId, DiagnosticHealthId, DiagnosticId, EventId,
-    ExternalEffectState, ExternalSideEffectStatus, PayloadRef, RunId, Sha256Digest, ThreadId,
-    Timestamp, TraceEventId, TraceId, TurnId,
+    ExternalEffectState, ExternalSideEffectStatus, ModelUsage, PayloadRef, RunId, Sha256Digest,
+    ThreadId, Timestamp, TraceEventId, TraceId, TurnId,
 };
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
@@ -17,6 +17,8 @@ pub enum ErrorCode {
     RunCancelled,
     ModelProviderFailure,
     ModelProtocolFailure,
+    ModelRetryBudgetExhausted,
+    ModelRetryDeadlineExhausted,
     ToolArgumentInvalid,
     ToolNotFound,
     ToolSchemaInvalid,
@@ -177,6 +179,7 @@ pub struct DiagnosticPayload {
 #[serde(rename_all = "camelCase")]
 pub struct DiagnosticOutcome {
     pub provider_request_id: Option<String>,
+    pub usage: Option<ModelUsage>,
     pub checkpoint_ref: Option<CheckpointRef>,
     pub output_payload_ref: Option<PayloadRef>,
     pub output_hash: Option<Sha256Digest>,

@@ -110,6 +110,7 @@ impl ModelProvider for DeterministicProvider {
                 stable_code: "TEST_STATE_CORRUPT".to_owned(),
                 safe_summary: "test provider state is corrupt".to_owned(),
                 retryable: false,
+                usage: arcwise_contracts::ModelUsage::default(),
             })?
             .pop()
             .ok_or_else(|| ModelFailure {
@@ -117,6 +118,7 @@ impl ModelProvider for DeterministicProvider {
                 stable_code: "TEST_SCRIPT_EXHAUSTED".to_owned(),
                 safe_summary: "test provider script is exhausted".to_owned(),
                 retryable: false,
+                usage: arcwise_contracts::ModelUsage::default(),
             })?
     }
 }

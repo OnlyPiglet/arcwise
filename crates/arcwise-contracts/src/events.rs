@@ -4,10 +4,11 @@ use serde::{Deserialize, Serialize};
 use crate::{
     ActorRef, CallRef, CheckpointRef, ClientInstanceId, CommandId, DerivationEdge, EventId,
     ExternalOperationRef, ExternalOutcomeResolution, ExternalSideEffectStatus, IdempotencyKey,
-    LineageNode, LineageNodeId, MessageId, PayloadRef, ProfileId, ProviderCheckpointRef, RequestId,
-    RunId, RunSnapshot, RunStatus, RunTermination, SerializedError, SessionId, Sha256Digest,
-    SourceRevisionRef, ThreadId, Timestamp, ToolAttemptId, ToolEffectClass, ToolOutcomeQueryStatus,
-    ToolOutcomeQuerySupport, TurnId, UserActionId, WorkspaceId,
+    LineageNode, LineageNodeId, MessageId, ModelAttemptId, ModelUsage, PayloadRef, ProfileId,
+    ProviderCheckpointRef, RequestId, RunId, RunSnapshot, RunStatus, RunTermination,
+    SerializedError, SessionId, Sha256Digest, SourceRevisionRef, ThreadId, Timestamp,
+    ToolAttemptId, ToolEffectClass, ToolOutcomeQueryStatus, ToolOutcomeQuerySupport, TurnId,
+    UserActionId, WorkspaceId,
 };
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
@@ -122,6 +123,38 @@ pub enum DomainEvent {
     ModelCallStarted {
         call_ref: CallRef,
     },
+    ModelAttemptStarted {
+        call_ref: CallRef,
+        attempt_id: ModelAttemptId,
+        attempt: u32,
+        snapshot_hash: Sha256Digest,
+        request_hash: Sha256Digest,
+    },
+    ModelAttemptCompleted {
+        call_ref: CallRef,
+        attempt_id: ModelAttemptId,
+        attempt: u32,
+        provider_request_id: String,
+        usage: ModelUsage,
+    },
+    ModelAttemptFailed {
+        call_ref: CallRef,
+        attempt_id: ModelAttemptId,
+        attempt: u32,
+        provider_request_id: Option<String>,
+        provider_error_code: String,
+        error: SerializedError,
+        usage: ModelUsage,
+        retry_scheduled: bool,
+    },
+    ModelAttemptAborted {
+        call_ref: CallRef,
+        attempt_id: ModelAttemptId,
+        attempt: u32,
+        provider_request_id: Option<String>,
+        reason_code: String,
+        usage: ModelUsage,
+    },
     ModelCallCompleted {
         call_ref: CallRef,
         provider_request_id: String,
@@ -136,6 +169,7 @@ pub enum DomainEvent {
         call_ref: CallRef,
         provider_request_id: Option<String>,
         reason_code: String,
+        error: Option<SerializedError>,
     },
     ToolCallStarted {
         call_ref: CallRef,

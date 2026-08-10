@@ -22,10 +22,7 @@ fn text_run_publishes_once_with_complete_lineage_and_one_termination() {
         directive: ModelDirective::FinalText {
             content: "verified answer".to_owned(),
         },
-        usage: ModelUsage {
-            input_tokens: 2,
-            output_tokens: 2,
-        },
+        usage: ModelUsage::known(2, 2, 0),
     })]));
     let engine = Engine::new(
         ledger.clone(),
@@ -92,10 +89,7 @@ fn successful_stream_persists_contiguous_unicode_deltas_before_message_end() {
                 directive: ModelDirective::FinalText {
                     content: content.clone(),
                 },
-                usage: ModelUsage {
-                    input_tokens: 2,
-                    output_tokens: 9,
-                },
+                usage: ModelUsage::known(2, 9, 0),
             },
         }),
     ]]));

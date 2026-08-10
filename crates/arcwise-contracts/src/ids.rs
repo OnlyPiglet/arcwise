@@ -101,6 +101,7 @@ string_id!(CheckpointRef, "checkpoint");
 string_id!(ProviderCheckpointRef, "provider-checkpoint");
 string_id!(ErrorRef, "error");
 string_id!(CallRef, "call");
+string_id!(ModelAttemptId, "model-attempt");
 string_id!(ToolAttemptId, "tool-attempt");
 string_id!(PayloadRef, "payload");
 string_id!(TraceRef, "trace-ref");

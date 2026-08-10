@@ -1,6 +1,6 @@
 # Arcwise 双版本模块架构
 
-状态：Draft v3.31（架构层、组件分工与交付门禁已确认）
+状态：Draft v3.32（架构层、组件分工与交付门禁已确认）
 日期：2026-08-10
 架构单一事实源：本文档
 已确认组件分工：`CO1-CO48`
@@ -25,7 +25,7 @@ Arcwise 是一个 provenance-first 专家工作框架。它用 Expert 组合 LLM
 
 “开源版只有 TUI”不意味着核心 Runtime 闭源。为了让 TUI 可审计、可扩展并形成 Tool/Skill/LLM 生态，Runtime、SDK、扩展协议、Provenance、Session 和 wire protocol 必须公开。商业差异来自桌面体验、原生系统集成、商业服务和可选私有能力包，而不是私有分叉的 Agent Loop。
 
-当前实现重点仍是先验证公共 Runtime 的最小文本闭环，再按纵向切片启用 Provenance、Context、Sandbox、Voice、Team 和闭源 macOS UI。后续切片已经确认的公共合同用于约束将来实现和 E2E，不授权提前创建空 crate、占位协议或未验证界面；Windows 的细节协议仍留到对应切片再确认。
+当前实现已通过公共 Runtime 最小文本闭环，并启用 Phase 1 的可靠重试与外部结果处理切片；多 ToolCall、PendingInteraction、完整 Artifact sealing、Context、Sandbox、Voice、Team 和闭源 macOS UI 仍按后续纵向切片启用。后续切片已经确认的公共合同用于约束将来实现和 E2E，不授权提前创建空 crate、占位协议或未验证界面；Windows 的细节协议仍留到对应切片再确认。
 
 实时语音是公共 Runtime 能力、不是 Desktop 私有 Agent Loop。公共核心定义 Voice Session、STT/TTS Provider、阶段播报、打断和语音 Provenance；闭源 macOS 客户端只实现原生麦克风、扬声器、权限与交互界面。开启语音后，Runtime 在每个已确认的执行阶段生成一段额外的可追溯短总结，校验后交给 TTS 播放；不会逐 token 朗读未验证内容。
 
@@ -1529,7 +1529,11 @@ provider token/chunk 先通过有界 transient channel 驱动低延迟 UI；它�
 
 #### 9.2.2 安全且有限的重试
 
-`ResolvedRetryPolicy` 固定每类 operation 的 `max_attempts`、backoff schedule、eligible error codes、deadline、预算计费方式和幂等要求。一个逻辑 ModelCall/ToolCall 使用稳定 call ID，每次尝试使用新的 `attempt_id`；started、terminal、usage、provider operation ID 和 error/cause 分别持久化。所有尝试都计入 Run 的时间、费用、token 和 Tool 次数预算。
+`ResolvedRetryPolicy` 分别固定 Model 与 Tool 的 `max_attempts`、backoff schedule 和 eligible error codes；`ResolvedRunBudgets` 固定 token、cost、elapsed deadline 和下一次 Model attempt 的保守预留。一个逻辑 ModelCall/ToolCall 使用稳定 call ID，每次尝试使用新的 `attempt_id`；started、terminal、usage、provider operation ID 和 error/cause 分别持久化。所有尝试都计入 Run 的时间、费用、token 和 Tool 次数预算。
+
+Phase 1 当前实现对首次 Model call、恢复 continuation 和 Tool 完成后的 Model call 使用同一套有限重试路径。每次重试复用完全相同的 `ModelRequest`、call ref、snapshot hash、输入和 request hash，只更换 attempt ID；任一 durable stream delta 已被采用后禁止自动重试。失败、成功和 Runtime 恢复中止分别写入 `model.attempt.failed`、`completed` 或 `aborted`，逻辑 Model call 与 Run 必须在活动 attempt 闭合后才能终止。
+
+`ModelUsage` 将 token 计数和 cost 分别表示为已知值或未知。OpenAI-compatible provider 返回 token usage 时记录准确 token，但没有价格结算信息时 cost 保持未知；在 usage 返回前中断则两者都未知，禁止写成零。有限 token/cost 预算只有在已用量与下一 attempt 预留都可证明不超限时才允许重试；任一受约束维度未知、溢出或超限都在 dispatch 前按 typed budget termination 失败关闭。
 
 ```rust
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -2280,6 +2284,8 @@ ExpertTeam 的 shared memory 归属于一次 `team_run_id`，用于成员协作�
 #### 11.2.1 记忆保存、抽取、索引和召回
 
 EverOS 展示的“保存原始内容 -> 抽取记忆 -> 建立索引 -> 按任务召回 -> 展示来源 -> 后台反思”链路可作为产品流程参考，但 Arcwise 不采用 Markdown、SQLite 表或向量库作为可直接修改的正式记忆。Canonical Event Ledger 仍是唯一事实源，Search 只是可删除并重建的读取投影。
+
+截至当前 Phase 1，这一节仍是已确认但未激活的合同：仓库尚没有可运行的 Thread Context 保存、抽取 worker、Search 索引和 recall adoption 完整链路，也不声称已经兼容或集成 EverOS。
 
 完整链路由现有 owner 分工完成，不增加第二套 Memory Runtime：
 
@@ -3830,6 +3836,8 @@ Arcwise 将端到端自动化作为纵向切片和发布的强制门禁。规范
 - 增加一个隔离 Tool 的真实用例，再据此定义 `SandboxProvider` contract；
 - 完成 Runtime Base Agent Policy 装配和 hash；
 - 保持公共 Rust command/event interface 可由 TUI 进程内调用；helper transport 延后到 Desktop 切片，不为路线图预建空进程边界。
+
+当前已激活并通过 `E2E-RETRY-001/002` 的首个纵向切片包括：Model/Tool 有限重试、逐 attempt 终态和诊断、用量未知的诚实表达、token/cost/deadline fail-closed 门禁，以及外部副作用 `outcome_unknown` 的查询、人工补录、放弃和恢复。上列多 ToolCall、PendingInteraction、Artifact sealing、真实隔离 Tool 等其余项目仍未激活，不能因 Phase 1 已进入实施就声称完成。
 
 验收：带多个 ToolCall 和一次 `ask -> pause -> restart -> resume` 的 Run 可重放；重复 command 幂等；外部副作用结果未知时显式停在 `outcome_unknown`；published deliverable 的 origin coverage 完整。
 

@@ -3,8 +3,8 @@
   "scenarioId": "E2E-PROV-004",
   "status": "passing",
   "executionProfile": "runtime-hermetic",
-  "coverageLedgerHash": "9cf5afe1f5826ca6e26a5542953202b652bbb0781d80610e388da208363fb851",
-  "workspaceSourceHash": "132006c851e87400ed123f77cf04ca3f3638cee82a159d66f9e7ed4dd4925229",
+  "coverageLedgerHash": "a824d9ee32947534484749f51c0659056876a8fb7c4337896276c0dd4c3b0a95",
+  "workspaceSourceHash": "610920c0d986470697f4c57ad09c939a1174dc0efb4418feffa6a5106e7ec735",
   "requiredEvidence": [
     "junit",
     "ledger-summary",
@@ -24,54 +24,54 @@
       "testTarget": "reducer_and_lineage",
       "testFunction": "lineage_batches_are_atomic_when_a_parent_is_unknown",
       "sourcePath": "crates/arcwise-runtime/tests/reducer_and_lineage.rs",
-      "sourceHash": "b1f68530a3fa27b5c9b750e3214cb7cca516988a3f702bb0f77532ce9c2bebc8",
+      "sourceHash": "21fc1cb4dfdbffb7caae6ae8dc76038fbb537171c532eab1cd4b35a212d1d364",
       "status": "passing",
       "exitCode": 0,
-      "durationMs": 6833,
+      "durationMs": 6715,
       "stdoutHash": "aa2ebf60ab3130a7572ae61603d68551dd8ce6ff02369f9a460c053420a293e0",
-      "stderrHash": "66066e2f80e92a52bee6228fb3aeca893f6f61af66c2bf11b38124aa26135d22"
+      "stderrHash": "0ca085fccbfcd689f1f69e2a742265242a0d1eeb8420dbe8fc359c6a1d2bce5d"
     },
     {
       "package": "arcwise-runtime",
       "testTarget": "reducer_and_lineage",
       "testFunction": "lineage_batches_reject_cycles",
       "sourcePath": "crates/arcwise-runtime/tests/reducer_and_lineage.rs",
-      "sourceHash": "b1f68530a3fa27b5c9b750e3214cb7cca516988a3f702bb0f77532ce9c2bebc8",
+      "sourceHash": "21fc1cb4dfdbffb7caae6ae8dc76038fbb537171c532eab1cd4b35a212d1d364",
       "status": "passing",
       "exitCode": 0,
-      "durationMs": 107,
+      "durationMs": 91,
       "stdoutHash": "bd25908c73d939b95322d5172630346bb71d0515a421a1ee6f1cc01cee4dc43e",
-      "stderrHash": "1b1a85d798f036491d1ce8e255921480aa438b868ea4e153548e63b81e375668"
+      "stderrHash": "44a80bd0b5cfe25abfd53072c48f2c372da328d47b4f26ae304389f459afae31"
     },
     {
       "package": "arcwise-runtime",
       "testTarget": "reducer_and_lineage",
       "testFunction": "canonical_ledger_rejects_every_invalid_lineage_batch_without_partial_events",
       "sourcePath": "crates/arcwise-runtime/tests/reducer_and_lineage.rs",
-      "sourceHash": "b1f68530a3fa27b5c9b750e3214cb7cca516988a3f702bb0f77532ce9c2bebc8",
+      "sourceHash": "21fc1cb4dfdbffb7caae6ae8dc76038fbb537171c532eab1cd4b35a212d1d364",
       "status": "passing",
       "exitCode": 0,
-      "durationMs": 108,
+      "durationMs": 84,
       "stdoutHash": "e4bc46b1c5cdbebafc7da3663b42c4cefa88c6ccd337600b73ad087c8e861bee",
-      "stderrHash": "de10440cad3de8ff38a84ab0cf8dfb7cfe055ffc81c57f16fd8ba3b439c56b29"
+      "stderrHash": "12b3b992172dc0a887205d7ed0f6cd93d779f407c046c9af2c0007681af987df"
     }
   ],
   "targetEvidence": [
     {
-      "path": "docs/e2e-evidence/targets/E2E-PROV-004/request-5df93d8f-dec1-41ef-896f-716a86956f63/structured-log-E2E-PROV-004.json",
+      "path": "docs/e2e-evidence/targets/E2E-PROV-004/request-d4e8ab97-bff5-48c5-b85d-43b329971fd4/structured-log-E2E-PROV-004.json",
       "sha256": "d4c53f037f3cdb7371da99fd667a9999ef8e1eadd0ef1e7ca1d27fc59adacbc5"
     },
     {
-      "path": "docs/e2e-evidence/targets/E2E-PROV-004/request-5df93d8f-dec1-41ef-896f-716a86956f63/trace-E2E-PROV-004.json",
+      "path": "docs/e2e-evidence/targets/E2E-PROV-004/request-d4e8ab97-bff5-48c5-b85d-43b329971fd4/trace-E2E-PROV-004.json",
       "sha256": "f4bcf163ffe6423b9503663b8527bdd6b326b30ef45022bd537ae9aaaa206b0b"
     },
     {
-      "path": "docs/e2e-evidence/targets/E2E-PROV-004/request-5df93d8f-dec1-41ef-896f-716a86956f63/E2E-PROV-004.json",
-      "sha256": "5f8e3f0e328f688a3b4a8db8d7d5eda5ef9e512b8964392e76271242046e5da0"
+      "path": "docs/e2e-evidence/targets/E2E-PROV-004/request-d4e8ab97-bff5-48c5-b85d-43b329971fd4/E2E-PROV-004.json",
+      "sha256": "22ba6309ea847aac0fdaefc9acbf74f0d3884189593ac03c5817c186134152af"
     }
   ],
   "junit": {
     "path": "docs/e2e-evidence/aggregate/junit-E2E-PROV-004.xml",
-    "sha256": "6d2aebc0c775ec02f8be9e6b036deddc381df9ace85cffdb241427463dbf75b7"
+    "sha256": "1d07b9704263acb571dcb967dd1d07876e5c6e0991464c9a9e5e8a548b46a6fe"
   }
 }

@@ -29,20 +29,14 @@ fn one_tool_run_tracks_tool_result_and_calls_the_model_again() {
                 tool_name: "lookup".to_owned(),
                 arguments: json!({"query": "arcwise"}),
             },
-            usage: ModelUsage {
-                input_tokens: 2,
-                output_tokens: 2,
-            },
+            usage: ModelUsage::known(2, 2, 0),
         }),
         Ok(ModelResponse {
             provider_request_id: "provider-final".to_owned(),
             directive: ModelDirective::FinalText {
                 content: "tool-backed answer".to_owned(),
             },
-            usage: ModelUsage {
-                input_tokens: 4,
-                output_tokens: 2,
-            },
+            usage: ModelUsage::known(4, 2, 0),
         }),
     ]));
     let tool = Arc::new(ScriptedTool::new(

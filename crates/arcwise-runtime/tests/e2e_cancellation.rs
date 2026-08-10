@@ -265,6 +265,7 @@ impl ModelProvider for CancellableProvider {
                 stable_code: "TEST_PROVIDER_STATE_CORRUPT".to_owned(),
                 safe_summary: "test provider state is unavailable".to_owned(),
                 retryable: false,
+                usage: ModelUsage::default(),
             })?;
             sender
                 .send((request.run_id.clone(), request.call_ref.clone()))
@@ -273,18 +274,21 @@ impl ModelProvider for CancellableProvider {
                     stable_code: "TEST_DRIVER_DISCONNECTED".to_owned(),
                     safe_summary: "test driver disconnected".to_owned(),
                     retryable: false,
+                    usage: ModelUsage::default(),
                 })?;
             cancellation.wait_cancelled().map_err(|_| ModelFailure {
                 provider_request_id: None,
                 stable_code: "CANCELLATION_STATE_CORRUPT".to_owned(),
                 safe_summary: "cancellation state is unavailable".to_owned(),
                 retryable: false,
+                usage: ModelUsage::default(),
             })?;
             return Err(ModelFailure {
                 provider_request_id: Some("provider-cancelled-1".to_owned()),
                 stable_code: "MODEL_CANCELLED".to_owned(),
                 safe_summary: "model request was cancelled".to_owned(),
                 retryable: false,
+                usage: ModelUsage::default(),
             });
         }
         Ok(ModelResponse {

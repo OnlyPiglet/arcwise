@@ -32,6 +32,7 @@ fn model_failure_retains_request_identity_and_never_publishes() {
         stable_code: "MODEL_UPSTREAM_TIMEOUT".to_owned(),
         safe_summary: "model request timed out".to_owned(),
         retryable: true,
+        usage: ModelUsage::default(),
     })]));
     let engine = Engine::new(
         ledger.clone(),
@@ -99,6 +100,7 @@ fn provider_stream_failure_replays_only_durable_unicode_deltas_and_aborts_messag
             stable_code: "MODEL_STREAM_DISCONNECTED".to_owned(),
             safe_summary: "model stream disconnected".to_owned(),
             retryable: true,
+            usage: ModelUsage::default(),
         }),
     ]]));
     let diagnostics = Arc::new(arcwise_runtime::DiagnosticStore::open_in_memory().into_valid());

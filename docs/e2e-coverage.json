@@ -5,7 +5,8 @@
     "docs/e2e-testing.md"
   ],
   "activatedPhases": [
-    "phase-0"
+    "phase-0",
+    "phase-1"
   ],
   "evidenceProfiles": {
     "domain": [
@@ -352,8 +353,42 @@
       "evidenceBundle": "docs/e2e-evidence/aggregate/E2E-OBS-003.json"
     },
 
-    {"id":"E2E-RETRY-001","phase":"phase-1","activation":"planned","implementationStatus":"planned","requirements":["MODEL-006","TOOL-005","TOOL-010"],"executionProfile":"runtime-hermetic","testTargets":[],"evidenceBundle":null},
-    {"id":"E2E-RETRY-002","phase":"phase-1","activation":"planned","implementationStatus":"planned","requirements":["TOOL-005","TOOL-010","RUN-020","REC-006"],"executionProfile":"runtime-hermetic","testTargets":[],"evidenceBundle":null},
+    {
+      "id": "E2E-RETRY-001",
+      "phase": "phase-1",
+      "activation": "required",
+      "implementationStatus": "passing",
+      "requirements": ["MODEL-006", "TOOL-005", "TOOL-010"],
+      "executionProfile": "runtime-hermetic",
+      "testTargets": [
+        {"package": "arcwise-runtime", "testTarget": "e2e_retry", "testFunction": "retryable_model_failure_reuses_the_request_and_closes_every_attempt_with_usage"},
+        {"package": "arcwise-runtime", "testTarget": "e2e_retry", "testFunction": "durable_partial_model_output_blocks_retry"},
+        {"package": "arcwise-runtime", "testTarget": "e2e_retry", "testFunction": "token_or_cost_budget_blocks_a_model_retry_before_dispatch"},
+        {"package": "arcwise-runtime", "testTarget": "e2e_retry", "testFunction": "unknown_failed_attempt_cost_blocks_retry_under_a_finite_cost_budget"},
+        {"package": "arcwise-runtime", "testTarget": "e2e_retry", "testFunction": "overflowed_model_usage_blocks_retry_with_a_budget_termination"},
+        {"package": "arcwise-runtime", "testTarget": "e2e_retry", "testFunction": "deadline_budget_blocks_a_model_retry_before_backoff"},
+        {"package": "arcwise-runtime", "testTarget": "e2e_retry", "testFunction": "retryable_read_only_failure_uses_bounded_distinct_attempts_for_one_logical_call"},
+        {"package": "arcwise-runtime", "testTarget": "e2e_retry", "testFunction": "retry_limit_closes_the_call_and_run_after_the_last_attempt"},
+        {"package": "arcwise-runtime", "testTarget": "e2e_retry", "testFunction": "retryable_flag_does_not_bypass_the_snapshot_error_code_allowlist"}
+      ],
+      "evidenceBundle": "docs/e2e-evidence/aggregate/E2E-RETRY-001.json"
+    },
+    {
+      "id": "E2E-RETRY-002",
+      "phase": "phase-1",
+      "activation": "required",
+      "implementationStatus": "passing",
+      "requirements": ["TOOL-005", "TOOL-010", "RUN-020", "REC-006"],
+      "executionProfile": "runtime-hermetic",
+      "testTargets": [
+        {"package": "arcwise-runtime", "testTarget": "e2e_retry", "testFunction": "outcome_unknown_blocks_retry_even_when_the_tool_marks_the_failure_retryable"},
+        {"package": "arcwise-runtime", "testTarget": "e2e_recovery", "testFunction": "recovery_marks_dispatched_mutating_tool_unknown_and_rejects_late_success"},
+        {"package": "arcwise-runtime", "testTarget": "e2e_recovery", "testFunction": "provider_status_query_adopts_applied_result_without_replaying_the_external_action"},
+        {"package": "arcwise-runtime", "testTarget": "e2e_recovery", "testFunction": "provider_status_query_failure_is_persisted_and_keeps_the_outcome_unresolved"},
+        {"package": "arcwise-runtime", "testTarget": "e2e_recovery", "testFunction": "recovery_aborts_an_open_status_query_and_rejects_its_late_result"}
+      ],
+      "evidenceBundle": "docs/e2e-evidence/aggregate/E2E-RETRY-002.json"
+    },
 
     {"id":"E2E-PROTO-001","phase":"phase-2","activation":"planned","implementationStatus":"planned","requirements":["MAC-006","PARITY-001","OBS-005"],"executionProfile":"desktop-macos","testTargets":[],"evidenceBundle":null},
     {"id":"E2E-PROTO-002","phase":"phase-2","activation":"planned","implementationStatus":"planned","requirements":["REC-001","REC-003","DIAG-001"],"executionProfile":"desktop-macos","testTargets":[],"evidenceBundle":null},

@@ -49,8 +49,15 @@ fn openai_compatible_provider_maps_a_non_streaming_response() {
         .into_valid();
 
     assert_eq!(response.provider_request_id, "provider-request-http-1");
-    assert_eq!(response.usage.input_tokens, 3);
-    assert_eq!(response.usage.output_tokens, 4);
+    assert_eq!(
+        response.usage.tokens.map(|usage| usage.input_tokens),
+        Some(3)
+    );
+    assert_eq!(
+        response.usage.tokens.map(|usage| usage.output_tokens),
+        Some(4)
+    );
+    assert_eq!(response.usage.cost_microunits, None);
     assert_eq!(
         response.directive,
         ModelDirective::FinalText {
@@ -126,10 +133,7 @@ fn openai_compatible_provider_emits_sse_text_deltas_and_terminal_usage() {
                     directive: ModelDirective::FinalText {
                         content: "证据🙂e\u{301}".to_owned(),
                     },
-                    usage: arcwise_contracts::ModelUsage {
-                        input_tokens: 5,
-                        output_tokens: 3,
-                    },
+                    usage: arcwise_contracts::ModelUsage::tokens_known(5, 3),
                 },
             },
         ]

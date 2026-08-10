@@ -42,11 +42,101 @@ pub enum ModelDirective {
     },
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ModelUsage {
+pub struct ModelTokenUsage {
     pub input_tokens: u64,
     pub output_tokens: u64,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelUsage {
+    pub tokens: Option<ModelTokenUsage>,
+    pub cost_microunits: Option<u64>,
+}
+
+impl ModelUsage {
+    #[must_use]
+    pub const fn unknown() -> Self {
+        Self {
+            tokens: None,
+            cost_microunits: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn known(input_tokens: u64, output_tokens: u64, cost_microunits: u64) -> Self {
+        Self {
+            tokens: Some(ModelTokenUsage {
+                input_tokens,
+                output_tokens,
+            }),
+            cost_microunits: Some(cost_microunits),
+        }
+    }
+
+    #[must_use]
+    pub const fn tokens_known(input_tokens: u64, output_tokens: u64) -> Self {
+        Self {
+            tokens: Some(ModelTokenUsage {
+                input_tokens,
+                output_tokens,
+            }),
+            cost_microunits: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn known_zero() -> Self {
+        Self::known(0, 0, 0)
+    }
+
+    #[must_use]
+    pub const fn total_tokens(&self) -> Option<u64> {
+        let Some(tokens) = self.tokens else {
+            return None;
+        };
+        tokens.input_tokens.checked_add(tokens.output_tokens)
+    }
+
+    #[must_use]
+    pub const fn checked_add(&self, other: &Self) -> Option<Self> {
+        let tokens = match (self.tokens, other.tokens) {
+            (Some(left), Some(right)) => {
+                let input_tokens = match left.input_tokens.checked_add(right.input_tokens) {
+                    Some(value) => value,
+                    None => return None,
+                };
+                let output_tokens = match left.output_tokens.checked_add(right.output_tokens) {
+                    Some(value) => value,
+                    None => return None,
+                };
+                Some(ModelTokenUsage {
+                    input_tokens,
+                    output_tokens,
+                })
+            }
+            _ => None,
+        };
+        let cost_microunits = match (self.cost_microunits, other.cost_microunits) {
+            (Some(left), Some(right)) => match left.checked_add(right) {
+                Some(value) => Some(value),
+                None => return None,
+            },
+            _ => None,
+        };
+        Some(Self {
+            tokens,
+            cost_microunits,
+        })
+    }
+}
+
+impl Default for ModelUsage {
+    fn default() -> Self {
+        Self::unknown()
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
@@ -83,4 +173,5 @@ pub struct ModelFailure {
     pub stable_code: String,
     pub safe_summary: String,
     pub retryable: bool,
+    pub usage: ModelUsage,
 }
