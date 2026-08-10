@@ -112,6 +112,9 @@ impl RunProjection {
             | DomainEvent::ToolCallAborted { .. }
             | DomainEvent::RunStopRequested { .. }
             | DomainEvent::RunRecoveryAborted { .. }
+            | DomainEvent::SourceCaptured { .. }
+            | DomainEvent::ExternalOutcomeResolved { .. }
+            | DomainEvent::ExternalOutcomeAbandoned { .. }
             | DomainEvent::MessageStarted { .. }
             | DomainEvent::MessageDelta { .. }
             | DomainEvent::MessageEnded { .. }

@@ -3,9 +3,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     ActorRef, CallRef, CheckpointRef, ClientInstanceId, CommandId, DerivationEdge, EventId,
-    ExternalSideEffectStatus, IdempotencyKey, LineageNode, MessageId, PayloadRef, ProfileId,
-    RequestId, RunId, RunSnapshot, RunStatus, RunTermination, SerializedError, SessionId,
-    Sha256Digest, ThreadId, Timestamp, ToolEffectClass, TurnId, UserActionId, WorkspaceId,
+    ExternalOutcomeResolution, ExternalSideEffectStatus, IdempotencyKey, LineageNode, MessageId,
+    PayloadRef, ProfileId, RequestId, RunId, RunSnapshot, RunStatus, RunTermination,
+    SerializedError, SessionId, Sha256Digest, SourceRevisionRef, ThreadId, Timestamp,
+    ToolEffectClass, TurnId, UserActionId, WorkspaceId,
 };
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
@@ -75,6 +76,8 @@ pub enum EventScope {
 pub enum UserActionKind {
     StopRun,
     ContinueRun,
+    ResolveExternalOutcome,
+    AbandonExternalOutcome,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
@@ -164,6 +167,26 @@ pub enum DomainEvent {
     RunRecoveryAborted {
         reason_code: String,
         interrupted_call_refs: Vec<CallRef>,
+    },
+    SourceCaptured {
+        source_revision_ref: SourceRevisionRef,
+        payload_ref: PayloadRef,
+        media_type: String,
+        content_hash: Sha256Digest,
+        content_code_point_length: u64,
+        captured_by: ActorRef,
+    },
+    ExternalOutcomeResolved {
+        call_ref: CallRef,
+        resolution: ExternalOutcomeResolution,
+        source_revision_ref: SourceRevisionRef,
+        source_content_hash: Sha256Digest,
+        resolved_by: ActorRef,
+    },
+    ExternalOutcomeAbandoned {
+        call_ref: CallRef,
+        reason_code: String,
+        abandoned_by: ActorRef,
     },
     MessageStarted {
         message_id: MessageId,

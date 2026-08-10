@@ -4,7 +4,7 @@ use thiserror::Error;
 
 use crate::{
     ArtifactRef, CallRef, CheckpointRef, ErrorRef, EventId, ExternalOperationRef, MessageId,
-    PayloadRef, RunId, Sha256Digest, Timestamp,
+    PayloadRef, RunId, Sha256Digest, SourceRevisionRef, Timestamp,
 };
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
@@ -106,6 +106,46 @@ pub enum ExternalEffectState {
     KnownNotApplied,
     Applied,
     OutcomeUnknown,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExternalOutcomeResolution {
+    Applied,
+    KnownNotApplied,
+}
+
+impl ExternalOutcomeResolution {
+    #[must_use]
+    pub const fn effect_state(self) -> ExternalEffectState {
+        match self {
+            Self::Applied => ExternalEffectState::Applied,
+            Self::KnownNotApplied => ExternalEffectState::KnownNotApplied,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ExternalOutcomeDisposition {
+    Unresolved,
+    Abandoned {
+        reason_code: String,
+    },
+    Resolved {
+        resolution: ExternalOutcomeResolution,
+        source_revision_ref: SourceRevisionRef,
+        source_content_hash: Sha256Digest,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalOutcomeView {
+    pub run_id: RunId,
+    pub call_ref: CallRef,
+    pub original_status: ExternalSideEffectStatus,
+    pub disposition: ExternalOutcomeDisposition,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]

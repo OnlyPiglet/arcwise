@@ -1,0 +1,59 @@
+{
+  "schemaVersion": 1,
+  "scenarioId": "E2E-RUN-001",
+  "artifactKind": "structured-log",
+  "recordCount": 2,
+  "stateHash": "87ce78f9187a505911ee31758fa0279788695fae8ae08fd6b6a261849a74de8b",
+  "payload": {
+    "schemaVersion": 1,
+    "records": [
+      {
+        "diagnosticId": "diagnostic-947c5336-371d-4481-bc61-69d4a5bf102d",
+        "traceId": "trace-87546c53-7bec-4bf0-bde1-5494ad191e2e",
+        "parentDiagnosticId": null,
+        "operationKind": "model_attempt",
+        "stage": "external_call",
+        "status": "succeeded",
+        "scenarioId": null,
+        "threadId": "thread-pty-process",
+        "runId": "run-acab8771-0e35-4b37-93bf-7d9e4df04ada",
+        "turnId": "turn-e4c3419b-a0a5-44bb-9a5e-4e123bcc7419",
+        "callRef": "call-a8c4b51e-42a0-48df-adef-14b81413b74a",
+        "causationCommandId": "command-30c0908e-d7ea-4c99-a3e8-2888f697076a",
+        "ledgerEventRefs": [
+          "event-1c6aedb7-babd-4e3c-9fe7-b94029c7d3b9"
+        ],
+        "startedAt": 1,
+        "endedAt": 15,
+        "attempt": 1,
+        "errorCode": null,
+        "failureClass": null,
+        "externalEffectState": null
+      },
+      {
+        "diagnosticId": "diagnostic-13b2ff0a-91ff-41c1-a6e1-8c848e4ea342",
+        "traceId": "trace-87546c53-7bec-4bf0-bde1-5494ad191e2e",
+        "parentDiagnosticId": "diagnostic-947c5336-371d-4481-bc61-69d4a5bf102d",
+        "operationKind": "provenance_validation",
+        "stage": "result_validation",
+        "status": "succeeded",
+        "scenarioId": null,
+        "threadId": "thread-pty-process",
+        "runId": "run-acab8771-0e35-4b37-93bf-7d9e4df04ada",
+        "turnId": "turn-e4c3419b-a0a5-44bb-9a5e-4e123bcc7419",
+        "callRef": "call-a8c4b51e-42a0-48df-adef-14b81413b74a",
+        "causationCommandId": "command-30c0908e-d7ea-4c99-a3e8-2888f697076a",
+        "ledgerEventRefs": [
+          "event-88a92f7c-9513-4b6c-ab91-baf362b4ba63"
+        ],
+        "startedAt": 11,
+        "endedAt": 25,
+        "attempt": 1,
+        "errorCode": null,
+        "failureClass": null,
+        "externalEffectState": null
+      }
+    ],
+    "stateHash": "87ce78f9187a505911ee31758fa0279788695fae8ae08fd6b6a261849a74de8b"
+  }
+}

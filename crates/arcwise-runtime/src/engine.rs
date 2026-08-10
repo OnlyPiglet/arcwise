@@ -7,18 +7,20 @@ use std::{
 };
 
 use arcwise_contracts::{
-    ActorRef, ArtifactAudience, ArtifactRef, ArtifactRole, CallRef, CheckpointRef,
-    ClientInstanceId, CommandEnvelope, CommandId, ContinuationReason, ContinuationRef,
-    ContinueRunCommand, DerivationEdge, DerivationEdgeId, DerivationRelation, DiagnosticContext,
-    DiagnosticFailure, DiagnosticId, DiagnosticOutcome, DiagnosticQuery, DiagnosticStatus,
-    DomainEvent, ErrorCode, ErrorRef, EventEnvelope, EventId, EventScope, ExternalEffectState,
-    ExternalSideEffectStatus, FailureClass, IdempotencyKey, LineageMapping, LineageNode,
-    LineageNodeId, LineageNodeKind, LineageSelector, MessageContentType, MessageEndReason,
-    MessageId, ModelDirective, ModelFailure, ModelInput, ModelInputRole, ModelRequest,
-    ModelResponse, ModelStreamEvent, OperationKind, OperationStage, PayloadPurpose, RequestId,
-    RunId, RunSnapshot, RunStatus, RunTermination, RunTerminationKind, SerializedError, SessionId,
-    Sha256Digest, StopRunCommand, SubmitTextCommand, Timestamp, ToolEffectClass, ToolRequest,
-    TraceEventId, TraceId, TraceRef, TurnId, UserActionId, UserActionKind,
+    AbandonExternalOutcomeCommand, ActorRef, ArtifactAudience, ArtifactRef, ArtifactRole, CallRef,
+    CheckpointRef, ClientInstanceId, CommandEnvelope, CommandId, ContinuationReason,
+    ContinuationRef, ContinueRunCommand, DerivationEdge, DerivationEdgeId, DerivationRelation,
+    DiagnosticContext, DiagnosticFailure, DiagnosticId, DiagnosticOutcome, DiagnosticQuery,
+    DiagnosticStatus, DomainEvent, ErrorCode, ErrorRef, EventEnvelope, EventId, EventScope,
+    ExternalEffectState, ExternalOutcomeDisposition, ExternalOutcomeResolution,
+    ExternalOutcomeView, ExternalSideEffectStatus, FailureClass, IdempotencyKey, LineageMapping,
+    LineageNode, LineageNodeId, LineageNodeKind, LineageSelector, MessageContentType,
+    MessageEndReason, MessageId, ModelDirective, ModelFailure, ModelInput, ModelInputRole,
+    ModelRequest, ModelResponse, ModelStreamEvent, OperationKind, OperationStage, PayloadPurpose,
+    RequestId, ResolveExternalOutcomeCommand, RunId, RunSnapshot, RunStatus, RunTermination,
+    RunTerminationKind, SerializedError, SessionId, Sha256Digest, SourceRevisionRef,
+    StopRunCommand, SubmitTextCommand, Timestamp, ToolEffectClass, ToolRequest, TraceEventId,
+    TraceId, TraceRef, TurnId, UserActionId, UserActionKind,
 };
 use arcwise_providers::{CancellationToken, ModelProvider};
 use serde::Serialize;
@@ -33,6 +35,8 @@ use crate::{
 const USER_METHOD: &str = "run.submit_text";
 const CONTINUE_METHOD: &str = "run.continue";
 const STOP_METHOD: &str = "run.request_stop";
+const RESOLVE_EXTERNAL_OUTCOME_METHOD: &str = "tool.outcome.resolve";
+const ABANDON_EXTERNAL_OUTCOME_METHOD: &str = "tool.outcome.abandon";
 const USER_PRINCIPAL: &str = "local-user";
 const RUNTIME_PRINCIPAL: &str = "runtime";
 const STREAM_POLICY_VERSION: u64 = 1;
@@ -229,6 +233,367 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         self.continue_run_with_context(command, context)
     }
 
+    pub fn external_outcomes(
+        &self,
+        run_id: &RunId,
+    ) -> Result<Vec<ExternalOutcomeView>, EngineError> {
+        let events = self.run_events(run_id)?;
+        let mut outcomes = BTreeMap::<CallRef, ExternalOutcomeView>::new();
+        let mut captured_sources = BTreeMap::new();
+        let mut source_lineage = BTreeMap::new();
+        for event in events {
+            match event.event {
+                DomainEvent::SourceCaptured {
+                    source_revision_ref,
+                    payload_ref,
+                    content_hash,
+                    content_code_point_length,
+                    ..
+                } => {
+                    if content_code_point_length == 0
+                        || captured_sources
+                            .insert(
+                                source_revision_ref,
+                                (payload_ref, content_hash, content_code_point_length),
+                            )
+                            .is_some()
+                    {
+                        return Err(EngineError::ExternalOutcomeSourceReferenceInvalid);
+                    }
+                }
+                DomainEvent::LineageNodeCreated(node)
+                    if node.kind == LineageNodeKind::CapturedSource =>
+                {
+                    if source_lineage
+                        .insert(
+                            node.subject_ref,
+                            (node.content_hash, node.content_code_point_length),
+                        )
+                        .is_some()
+                    {
+                        return Err(EngineError::ExternalOutcomeSourceReferenceInvalid);
+                    }
+                }
+                DomainEvent::ToolCallCompleted {
+                    call_ref,
+                    side_effect_status,
+                    ..
+                }
+                | DomainEvent::ToolCallFailed {
+                    call_ref,
+                    side_effect_status,
+                    ..
+                }
+                | DomainEvent::ToolCallAborted {
+                    call_ref,
+                    side_effect_status,
+                    ..
+                } if side_effect_status.outcome_unknown() => {
+                    if outcomes
+                        .insert(
+                            call_ref.clone(),
+                            ExternalOutcomeView {
+                                run_id: run_id.clone(),
+                                call_ref,
+                                original_status: side_effect_status,
+                                disposition: ExternalOutcomeDisposition::Unresolved,
+                            },
+                        )
+                        .is_some()
+                    {
+                        return Err(EngineError::DuplicateUnknownExternalOutcome);
+                    }
+                }
+                DomainEvent::ExternalOutcomeAbandoned {
+                    call_ref,
+                    reason_code,
+                    ..
+                } => {
+                    let outcome = outcomes
+                        .get_mut(&call_ref)
+                        .ok_or(EngineError::ExternalOutcomeEventWithoutUnknownCall)?;
+                    if matches!(
+                        outcome.disposition,
+                        ExternalOutcomeDisposition::Resolved { .. }
+                            | ExternalOutcomeDisposition::Abandoned { .. }
+                    ) {
+                        return Err(EngineError::ExternalOutcomeAlreadyHandled(call_ref));
+                    }
+                    outcome.disposition = ExternalOutcomeDisposition::Abandoned { reason_code };
+                }
+                DomainEvent::ExternalOutcomeResolved {
+                    call_ref,
+                    resolution,
+                    source_revision_ref,
+                    source_content_hash,
+                    ..
+                } => {
+                    let outcome = outcomes
+                        .get_mut(&call_ref)
+                        .ok_or(EngineError::ExternalOutcomeEventWithoutUnknownCall)?;
+                    if matches!(
+                        outcome.disposition,
+                        ExternalOutcomeDisposition::Resolved { .. }
+                    ) {
+                        return Err(EngineError::ExternalOutcomeAlreadyHandled(call_ref));
+                    }
+                    let source = captured_sources
+                        .get(&source_revision_ref)
+                        .ok_or(EngineError::ExternalOutcomeSourceReferenceInvalid)?;
+                    let descriptor = self
+                        .ledger
+                        .payload_descriptor(&source.0)?
+                        .ok_or(EngineError::ExternalOutcomeSourceReferenceInvalid)?;
+                    let source_subject = TraceRef::parse(source_revision_ref.as_str())
+                        .map_err(EngineError::identifier)?;
+                    let lineage = source_lineage
+                        .get(&source_subject)
+                        .ok_or(EngineError::ExternalOutcomeSourceReferenceInvalid)?;
+                    if source.1 != source_content_hash
+                        || descriptor.purpose != PayloadPurpose::Source
+                        || descriptor.content_hash != source_content_hash
+                        || lineage.0 != source_content_hash
+                        || lineage.1 != Some(source.2)
+                    {
+                        return Err(EngineError::ExternalOutcomeSourceReferenceInvalid);
+                    }
+                    outcome.disposition = ExternalOutcomeDisposition::Resolved {
+                        resolution,
+                        source_revision_ref,
+                        source_content_hash,
+                    };
+                }
+                _ => {}
+            }
+        }
+        Ok(outcomes.into_values().collect())
+    }
+
+    pub fn abandon_external_outcome(
+        &self,
+        command: &CommandEnvelope<AbandonExternalOutcomeCommand>,
+    ) -> Result<ExternalOutcomeView, EngineError> {
+        let _owner = self
+            .owner_lock
+            .lock()
+            .map_err(|_| EngineError::OwnerStateCorrupt)?;
+        if !matches!(command.scope, EventScope::Thread(_)) {
+            return Err(EngineError::ExternalOutcomeRequiresThreadScope);
+        }
+        if !valid_reason_code(&command.payload.reason_code) {
+            return Err(EngineError::ExternalOutcomeReasonCodeInvalid);
+        }
+        if self
+            .ledger
+            .existing_command_receipt(ABANDON_EXTERNAL_OUTCOME_METHOD, USER_PRINCIPAL, command)?
+            .is_some()
+        {
+            return self.external_outcome(&command.payload.run_id, &command.payload.call_ref);
+        }
+        let run_events = self.run_events(&command.payload.run_id)?;
+        self.validate_external_outcome_scope(&run_events, &command.scope, &command.payload.run_id)?;
+        self.validate_closed_unknown_run(&run_events, &command.payload.run_id)?;
+        let existing = self.external_outcome(&command.payload.run_id, &command.payload.call_ref)?;
+        if !matches!(existing.disposition, ExternalOutcomeDisposition::Unresolved) {
+            return Err(EngineError::ExternalOutcomeAlreadyHandled(
+                command.payload.call_ref.clone(),
+            ));
+        }
+        let turn_id = run_turn_id(&run_events)?;
+        let actor = local_user_actor();
+        let events = vec![
+            self.proposal(
+                &command.scope,
+                &command.payload.run_id,
+                &turn_id,
+                DomainEvent::UserActionRecorded {
+                    action_id: UserActionId::generate(),
+                    action: UserActionKind::AbandonExternalOutcome,
+                    actor: actor.clone(),
+                },
+            ),
+            self.proposal(
+                &command.scope,
+                &command.payload.run_id,
+                &turn_id,
+                DomainEvent::ExternalOutcomeAbandoned {
+                    call_ref: command.payload.call_ref.clone(),
+                    reason_code: command.payload.reason_code.clone(),
+                    abandoned_by: actor,
+                },
+            ),
+        ];
+        let diagnostic_id = self.start_external_outcome_diagnostic(
+            &command.scope,
+            &command.payload.run_id,
+            &turn_id,
+            &command.payload.call_ref,
+            &command.command_id,
+        )?;
+        let receipt = match self.ledger.commit_command(
+            ABANDON_EXTERNAL_OUTCOME_METHOD,
+            USER_PRINCIPAL,
+            command,
+            events,
+        ) {
+            Ok(receipt) => receipt,
+            Err(error) => {
+                self.finish_attempt_without_ledger(
+                    &diagnostic_id,
+                    ErrorCode::StorageCommitFailed,
+                    FailureClass::Storage,
+                    "external outcome abandonment could not be committed",
+                )?;
+                return Err(error.into());
+            }
+        };
+        self.finish_external_outcome_diagnostic(&diagnostic_id, &receipt)?;
+        self.external_outcome(&command.payload.run_id, &command.payload.call_ref)
+    }
+
+    pub fn resolve_external_outcome(
+        &self,
+        command: &CommandEnvelope<ResolveExternalOutcomeCommand>,
+    ) -> Result<ExternalOutcomeView, EngineError> {
+        let _owner = self
+            .owner_lock
+            .lock()
+            .map_err(|_| EngineError::OwnerStateCorrupt)?;
+        if !matches!(command.scope, EventScope::Thread(_)) {
+            return Err(EngineError::ExternalOutcomeRequiresThreadScope);
+        }
+        if let Some(_receipt) = self.ledger.existing_command_receipt(
+            RESOLVE_EXTERNAL_OUTCOME_METHOD,
+            USER_PRINCIPAL,
+            command,
+        )? {
+            return self.external_outcome(&command.payload.run_id, &command.payload.call_ref);
+        }
+        if command.payload.source.content.is_empty() {
+            return Err(EngineError::ExternalOutcomeSourceEmpty);
+        }
+        if Sha256Digest::hash_bytes(command.payload.source.content.as_bytes())
+            != command.payload.source.content_hash
+        {
+            return Err(EngineError::ExternalOutcomeSourceHashMismatch);
+        }
+        let run_events = self.run_events(&command.payload.run_id)?;
+        self.validate_external_outcome_scope(&run_events, &command.scope, &command.payload.run_id)?;
+        self.validate_closed_unknown_run(&run_events, &command.payload.run_id)?;
+        self.validate_external_outcome_session(&run_events, &command.payload.session_id)?;
+        let existing = self.external_outcome(&command.payload.run_id, &command.payload.call_ref)?;
+        if matches!(
+            existing.disposition,
+            ExternalOutcomeDisposition::Resolved { .. }
+        ) {
+            return Err(EngineError::ExternalOutcomeAlreadyHandled(
+                command.payload.call_ref.clone(),
+            ));
+        }
+        let turn_id = run_turn_id(&run_events)?;
+        let source_payload = self.payloads.seal(
+            &command.payload.session_id,
+            PayloadPurpose::Source,
+            &command.payload.source.media_type,
+            command.payload.source.content.as_bytes(),
+        )?;
+        if source_payload.content_hash != command.payload.source.content_hash {
+            return Err(EngineError::ExternalOutcomeSourceHashMismatch);
+        }
+        let source_revision_ref = SourceRevisionRef::generate();
+        let source_subject =
+            TraceRef::parse(source_revision_ref.as_str()).map_err(EngineError::identifier)?;
+        let source_event_id = EventId::generate();
+        let source_node = LineageNode {
+            node_id: LineageNodeId::generate(),
+            kind: LineageNodeKind::CapturedSource,
+            subject_ref: source_subject,
+            content_hash: source_payload.content_hash.clone(),
+            content_code_point_length: Some(
+                u64::try_from(command.payload.source.content.chars().count())
+                    .map_err(|_| EngineError::ExternalOutcomeSourceTooLarge)?,
+            ),
+            schema_ref: None,
+            producer_trace_event_id: None,
+            created_by_event_id: source_event_id.clone(),
+            created_at: self.now(),
+        };
+        let actor = local_user_actor();
+        let events = vec![
+            self.proposal(
+                &command.scope,
+                &command.payload.run_id,
+                &turn_id,
+                DomainEvent::UserActionRecorded {
+                    action_id: UserActionId::generate(),
+                    action: UserActionKind::ResolveExternalOutcome,
+                    actor: actor.clone(),
+                },
+            ),
+            self.proposal_with_id(
+                source_event_id,
+                &command.scope,
+                &command.payload.run_id,
+                &turn_id,
+                vec![source_payload.payload_ref.clone()],
+                DomainEvent::SourceCaptured {
+                    source_revision_ref: source_revision_ref.clone(),
+                    payload_ref: source_payload.payload_ref,
+                    media_type: command.payload.source.media_type.clone(),
+                    content_hash: source_payload.content_hash.clone(),
+                    content_code_point_length: source_node
+                        .content_code_point_length
+                        .ok_or(EngineError::ExternalOutcomeSourceTooLarge)?,
+                    captured_by: actor.clone(),
+                },
+            ),
+            self.proposal(
+                &command.scope,
+                &command.payload.run_id,
+                &turn_id,
+                DomainEvent::LineageNodeCreated(source_node),
+            ),
+            self.proposal(
+                &command.scope,
+                &command.payload.run_id,
+                &turn_id,
+                DomainEvent::ExternalOutcomeResolved {
+                    call_ref: command.payload.call_ref.clone(),
+                    resolution: command.payload.resolution,
+                    source_revision_ref,
+                    source_content_hash: source_payload.content_hash,
+                    resolved_by: actor,
+                },
+            ),
+        ];
+        let diagnostic_id = self.start_external_outcome_diagnostic(
+            &command.scope,
+            &command.payload.run_id,
+            &turn_id,
+            &command.payload.call_ref,
+            &command.command_id,
+        )?;
+        let receipt = match self.ledger.commit_command(
+            RESOLVE_EXTERNAL_OUTCOME_METHOD,
+            USER_PRINCIPAL,
+            command,
+            events,
+        ) {
+            Ok(receipt) => receipt,
+            Err(error) => {
+                self.finish_attempt_without_ledger(
+                    &diagnostic_id,
+                    ErrorCode::StorageCommitFailed,
+                    FailureClass::Storage,
+                    "external outcome resolution could not be committed",
+                )?;
+                return Err(error.into());
+            }
+        };
+        self.finish_external_outcome_diagnostic(&diagnostic_id, &receipt)?;
+        self.external_outcome(&command.payload.run_id, &command.payload.call_ref)
+    }
+
     pub fn continue_run_with_context(
         &self,
         command: &CommandEnvelope<ContinueRunCommand>,
@@ -272,9 +637,38 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             .external_side_effect_status
             .outcome_unknown()
         {
-            return Err(EngineError::ContinuationBlockedByUnknownExternalEffect(
-                command.payload.predecessor_run_id.clone(),
-            ));
+            let outcomes = self.external_outcomes(&command.payload.predecessor_run_id)?;
+            if outcomes.is_empty() {
+                return Err(EngineError::ContinuationBlockedByUnknownExternalEffect(
+                    command.payload.predecessor_run_id.clone(),
+                ));
+            }
+            for outcome in outcomes {
+                match outcome.disposition {
+                    ExternalOutcomeDisposition::Unresolved => {
+                        return Err(EngineError::ContinuationBlockedByUnknownExternalEffect(
+                            command.payload.predecessor_run_id.clone(),
+                        ));
+                    }
+                    ExternalOutcomeDisposition::Abandoned { .. } => {
+                        return Err(EngineError::ContinuationRequiresFreshRunAfterAbandon(
+                            command.payload.predecessor_run_id.clone(),
+                        ));
+                    }
+                    ExternalOutcomeDisposition::Resolved {
+                        resolution: ExternalOutcomeResolution::Applied,
+                        ..
+                    } => {
+                        return Err(EngineError::ContinuationRequiresExternalResultAdoption(
+                            command.payload.predecessor_run_id.clone(),
+                        ));
+                    }
+                    ExternalOutcomeDisposition::Resolved {
+                        resolution: ExternalOutcomeResolution::KnownNotApplied,
+                        ..
+                    } => {}
+                }
+            }
         }
         if predecessor_termination.kind != RunTerminationKind::RuntimeFailure
             || !predecessor_events
@@ -2745,6 +3139,127 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         Ok(events)
     }
 
+    fn external_outcome(
+        &self,
+        run_id: &RunId,
+        call_ref: &CallRef,
+    ) -> Result<ExternalOutcomeView, EngineError> {
+        self.external_outcomes(run_id)?
+            .into_iter()
+            .find(|outcome| &outcome.call_ref == call_ref)
+            .ok_or_else(|| EngineError::UnknownExternalOutcomeCall(call_ref.clone()))
+    }
+
+    fn validate_external_outcome_scope(
+        &self,
+        run_events: &[EventEnvelope],
+        command_scope: &EventScope,
+        run_id: &RunId,
+    ) -> Result<(), EngineError> {
+        if run_events.first().map(|event| &event.scope) != Some(command_scope) {
+            return Err(EngineError::RunScopeMismatch(run_id.clone()));
+        }
+        Ok(())
+    }
+
+    fn validate_closed_unknown_run(
+        &self,
+        run_events: &[EventEnvelope],
+        run_id: &RunId,
+    ) -> Result<(), EngineError> {
+        let terminations = run_events
+            .iter()
+            .filter_map(|event| match &event.event {
+                DomainEvent::RunTerminated(termination) => Some(termination),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        if terminations.len() != 1
+            || !terminations[0]
+                .external_side_effect_status
+                .outcome_unknown()
+        {
+            return Err(EngineError::ExternalOutcomeRunNotUnknown(run_id.clone()));
+        }
+        Ok(())
+    }
+
+    fn validate_external_outcome_session(
+        &self,
+        run_events: &[EventEnvelope],
+        session_id: &SessionId,
+    ) -> Result<(), EngineError> {
+        let input_payload_ref = run_events
+            .iter()
+            .find_map(|event| match &event.event {
+                DomainEvent::UserMessageRecorded { payload_ref, .. } => Some(payload_ref),
+                _ => None,
+            })
+            .ok_or(EngineError::ExternalOutcomeRunInputMissing)?;
+        let descriptor = self
+            .ledger
+            .payload_descriptor(input_payload_ref)?
+            .ok_or(EngineError::ExternalOutcomeRunInputMissing)?;
+        if &descriptor.owner_session_id != session_id {
+            return Err(EngineError::ExternalOutcomeSessionMismatch);
+        }
+        Ok(())
+    }
+
+    fn start_external_outcome_diagnostic(
+        &self,
+        scope: &EventScope,
+        run_id: &RunId,
+        turn_id: &TurnId,
+        call_ref: &CallRef,
+        command_id: &CommandId,
+    ) -> Result<DiagnosticId, EngineError> {
+        let thread_id = match scope {
+            EventScope::Thread(thread_id) => thread_id.clone(),
+            EventScope::Profile(_) | EventScope::Workspace(_) | EventScope::Session(_) => {
+                return Err(EngineError::ExternalOutcomeRequiresThreadScope);
+            }
+        };
+        self.diagnostics
+            .start(NewOperationDiagnostic {
+                context: DiagnosticContext {
+                    trace_id: Some(TraceId::generate()),
+                    thread_id: Some(thread_id),
+                    run_id: Some(run_id.clone()),
+                    turn_id: Some(turn_id.clone()),
+                    call_ref: Some(call_ref.clone()),
+                    command_id: Some(command_id.clone()),
+                    ..DiagnosticContext::default()
+                },
+                parent_diagnostic_id: None,
+                operation_kind: OperationKind::ExternalOutcomeReconciliation,
+                stage: OperationStage::ResultValidation,
+                resource_refs: vec![call_ref.to_string()],
+                started_at: self.now(),
+                attempt: 1,
+                payload: None,
+            })
+            .map_err(EngineError::from)
+    }
+
+    fn finish_external_outcome_diagnostic(
+        &self,
+        diagnostic_id: &DiagnosticId,
+        receipt: &CommitReceipt,
+    ) -> Result<(), EngineError> {
+        self.diagnostics.finish(
+            diagnostic_id,
+            TerminalDiagnostic {
+                status: DiagnosticStatus::Succeeded,
+                ended_at: self.now(),
+                ledger_event_refs: receipt.event_ids.clone(),
+                outcome: DiagnosticOutcome::default(),
+                failure: None,
+            },
+        )?;
+        Ok(())
+    }
+
     fn run_termination(&self, run_id: &RunId) -> Result<Option<RunTermination>, EngineError> {
         Ok(self
             .run_events(run_id)?
@@ -3633,6 +4148,27 @@ fn take_prefix(value: &mut String, length: usize) -> String {
     std::mem::replace(value, suffix)
 }
 
+fn run_turn_id(events: &[EventEnvelope]) -> Result<TurnId, EngineError> {
+    events
+        .iter()
+        .find_map(|event| event.turn_id.clone())
+        .ok_or(EngineError::CommittedRunMissing)
+}
+
+fn local_user_actor() -> ActorRef {
+    ActorRef::User {
+        subject_id: USER_PRINCIPAL.to_owned(),
+    }
+}
+
+fn valid_reason_code(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
+}
+
 fn normalize_model_context(
     mut context: DiagnosticContext,
     scope: &EventScope,
@@ -3773,6 +4309,36 @@ pub enum EngineError {
     ContinuationRequiresClosedPredecessor(RunId),
     #[error("run {0} has an unresolved external side effect and cannot continue")]
     ContinuationBlockedByUnknownExternalEffect(RunId),
+    #[error("run {0} has an abandoned external outcome and requires a fresh run")]
+    ContinuationRequiresFreshRunAfterAbandon(RunId),
+    #[error("run {0} has an applied external result that must be adopted before continuation")]
+    ContinuationRequiresExternalResultAdoption(RunId),
+    #[error("external outcome operations require Thread scope")]
+    ExternalOutcomeRequiresThreadScope,
+    #[error("external outcome reason code is invalid")]
+    ExternalOutcomeReasonCodeInvalid,
+    #[error("external outcome Source must not be empty")]
+    ExternalOutcomeSourceEmpty,
+    #[error("external outcome Source hash does not match its content")]
+    ExternalOutcomeSourceHashMismatch,
+    #[error("external outcome Source is too large")]
+    ExternalOutcomeSourceTooLarge,
+    #[error("external outcome Source payload or lineage reference is invalid")]
+    ExternalOutcomeSourceReferenceInvalid,
+    #[error("external outcome Run has no protected input payload")]
+    ExternalOutcomeRunInputMissing,
+    #[error("external outcome Source session does not match the Run session")]
+    ExternalOutcomeSessionMismatch,
+    #[error("run {0} is not closed with outcome_unknown")]
+    ExternalOutcomeRunNotUnknown(RunId),
+    #[error("external outcome call {0} does not exist or is not outcome_unknown")]
+    UnknownExternalOutcomeCall(CallRef),
+    #[error("external outcome call {0} was already handled")]
+    ExternalOutcomeAlreadyHandled(CallRef),
+    #[error("external outcome ledger event has no preceding outcome_unknown call")]
+    ExternalOutcomeEventWithoutUnknownCall,
+    #[error("external outcome ledger contains duplicate outcome_unknown call terminals")]
+    DuplicateUnknownExternalOutcome,
     #[error("run {0} was not terminated by runtime recovery")]
     PredecessorIsNotRecoveryEligible(RunId),
     #[error("run {0} has no recoverable user input")]

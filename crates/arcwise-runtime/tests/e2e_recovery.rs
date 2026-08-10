@@ -6,17 +6,19 @@ use std::sync::{
 use std::time::Duration;
 
 use arcwise_contracts::{
-    CallRef, ClientInstanceId, CommandEnvelope, CommandId, ContinuationReason, ContinueRunCommand,
-    DiagnosticQuery, DiagnosticStatus, DomainEvent, EventScope, ExternalEffectState,
-    IdempotencyKey, ModelDirective, ModelFailure, ModelRequest, ModelResponse, ModelStreamEvent,
-    ModelUsage, OperationKind, RequestId, RunId, RunStatus, RunTerminationKind, SessionId,
-    SubmitTextCommand, ThreadId, ToolDescriptor, ToolEffectClass, ToolFailure, ToolOutput,
-    ToolRequest,
+    AbandonExternalOutcomeCommand, CallRef, ClientInstanceId, CommandEnvelope, CommandId,
+    ContinuationReason, ContinueRunCommand, DiagnosticQuery, DiagnosticStatus, DomainEvent,
+    DomainEventKind, EventScope, ExternalEffectState, ExternalOutcomeDisposition,
+    ExternalOutcomeResolution, ExternalOutcomeSourceInput, IdempotencyKey, ModelDirective,
+    ModelFailure, ModelRequest, ModelResponse, ModelStreamEvent, ModelUsage, OperationKind,
+    PayloadPurpose, RequestId, ResolveExternalOutcomeCommand, RunId, RunStatus, RunTerminationKind,
+    SessionId, Sha256Digest, SubmitTextCommand, ThreadId, ToolDescriptor, ToolEffectClass,
+    ToolFailure, ToolOutput, ToolRequest,
 };
 use arcwise_providers::{CancellationToken, ModelEventStream, ModelProvider, ScriptedProvider};
 use arcwise_runtime::{
     DiagnosticStore, Engine, EngineError, InMemoryKeyStore, ProtectedPayloadStore, SqliteLedger,
-    ToolExecutor, ToolRegistry, build_projection,
+    ToolExecutor, ToolRegistry, build_projection, build_run_trace,
 };
 use serde_json::json;
 
@@ -393,10 +395,16 @@ fn recovery_marks_dispatched_mutating_tool_unknown_and_rejects_late_success() {
     let worker = std::thread::spawn(move || worker_engine.submit_text(&worker_command));
 
     let (run_id, tool_call_ref) = started_rx.recv_timeout(Duration::from_secs(5)).into_valid();
-    let recovery_provider = Arc::new(ScriptedProvider::new(Vec::new()));
+    let recovery_provider = Arc::new(ScriptedProvider::new(vec![Ok(ModelResponse {
+        provider_request_id: "provider-after-known-not-applied".to_owned(),
+        directive: ModelDirective::FinalText {
+            content: "continued after verified non-application".to_owned(),
+        },
+        usage: ModelUsage::default(),
+    })]));
     let recovery_engine = Engine::new(
         ledger.clone(),
-        payloads,
+        payloads.clone(),
         recovery_provider.clone(),
         b"policy".to_vec(),
         diagnostics.clone(),
@@ -406,7 +414,7 @@ fn recovery_marks_dispatched_mutating_tool_unknown_and_rejects_late_success() {
     assert_eq!(recovered[0].run_id, run_id);
     assert_eq!(
         recovered[0].termination.affected_call_refs,
-        vec![tool_call_ref]
+        vec![tool_call_ref.clone()]
     );
     assert_eq!(
         recovered[0].termination.external_side_effect_status.state,
@@ -449,8 +457,179 @@ fn recovery_marks_dispatched_mutating_tool_unknown_and_rejects_late_success() {
         ledger.event_count().into_valid(),
         event_count_before_blocked_continue
     );
+
+    let unknown = recovery_engine.external_outcomes(&run_id).into_valid();
+    assert_eq!(unknown.len(), 1);
+    assert_eq!(unknown[0].call_ref, tool_call_ref);
+    assert_eq!(
+        unknown[0].disposition,
+        ExternalOutcomeDisposition::Unresolved
+    );
+
+    let abandon_command =
+        generated_abandon_command(&command, run_id.clone(), tool_call_ref.clone());
+    let abandoned = recovery_engine
+        .abandon_external_outcome(&abandon_command)
+        .into_valid();
+    assert_eq!(
+        abandoned.disposition,
+        ExternalOutcomeDisposition::Abandoned {
+            reason_code: "USER_WILL_VERIFY_LATER".to_owned()
+        }
+    );
+    let after_abandon = ledger.event_count().into_valid();
+    assert_eq!(
+        recovery_engine
+            .abandon_external_outcome(&abandon_command)
+            .into_valid(),
+        abandoned
+    );
+    assert_eq!(ledger.event_count().into_valid(), after_abandon);
+    let abandoned_continue = recovery_engine
+        .continue_run(&generated_continue_command(&command, run_id.clone()))
+        .into_error();
+    assert!(matches!(
+        abandoned_continue,
+        EngineError::ContinuationRequiresFreshRunAfterAbandon(blocked) if blocked == run_id
+    ));
+    assert_eq!(recovery_provider.request_count(), 0);
+
+    let source_body = "external receipt confirms no mutation was applied";
+    let mut wrong_session_resolution = generated_resolution_command(
+        &command,
+        run_id.clone(),
+        tool_call_ref.clone(),
+        source_body,
+        Sha256Digest::hash_bytes(source_body.as_bytes()),
+    );
+    wrong_session_resolution.payload.session_id = SessionId::generate();
+    let before_wrong_session = ledger.event_count().into_valid();
+    assert!(matches!(
+        recovery_engine
+            .resolve_external_outcome(&wrong_session_resolution)
+            .into_error(),
+        EngineError::ExternalOutcomeSessionMismatch
+    ));
+    assert_eq!(ledger.event_count().into_valid(), before_wrong_session);
+
+    let invalid_resolution = generated_resolution_command(
+        &command,
+        run_id.clone(),
+        tool_call_ref.clone(),
+        source_body,
+        Sha256Digest::hash_bytes(b"different source"),
+    );
+    let before_invalid_resolution = ledger.event_count().into_valid();
+    assert!(matches!(
+        recovery_engine
+            .resolve_external_outcome(&invalid_resolution)
+            .into_error(),
+        EngineError::ExternalOutcomeSourceHashMismatch
+    ));
+    assert_eq!(ledger.event_count().into_valid(), before_invalid_resolution);
+
+    let resolution_command = generated_resolution_command(
+        &command,
+        run_id.clone(),
+        tool_call_ref.clone(),
+        source_body,
+        Sha256Digest::hash_bytes(source_body.as_bytes()),
+    );
+    let resolved = recovery_engine
+        .resolve_external_outcome(&resolution_command)
+        .into_valid();
+    assert!(matches!(
+        resolved.disposition,
+        ExternalOutcomeDisposition::Resolved {
+            resolution: ExternalOutcomeResolution::KnownNotApplied,
+            ..
+        }
+    ));
+    let after_resolution = ledger.event_count().into_valid();
+    assert_eq!(
+        recovery_engine
+            .resolve_external_outcome(&resolution_command)
+            .into_valid(),
+        resolved
+    );
+    assert_eq!(ledger.event_count().into_valid(), after_resolution);
+    let reconciliation_diagnostics = diagnostics
+        .query(&DiagnosticQuery {
+            run_id: Some(run_id.clone()),
+            operation_kind: Some(OperationKind::ExternalOutcomeReconciliation),
+            ..DiagnosticQuery::default()
+        })
+        .into_valid();
+    assert_eq!(reconciliation_diagnostics.len(), 2);
+    assert!(
+        reconciliation_diagnostics
+            .iter()
+            .all(|record| record.status == DiagnosticStatus::Succeeded)
+    );
+
+    let source_payload_ref = ledger
+        .replay(None, 300)
+        .into_valid()
+        .iter()
+        .find_map(|event| match &event.event {
+            DomainEvent::SourceCaptured { payload_ref, .. } => Some(payload_ref.clone()),
+            _ => None,
+        })
+        .into_present();
+    assert_eq!(
+        payloads
+            .open(
+                &source_payload_ref,
+                &command.payload.session_id,
+                PayloadPurpose::Source,
+            )
+            .into_valid(),
+        source_body.as_bytes()
+    );
+
+    let continued = recovery_engine
+        .continue_run(&generated_continue_command(&command, run_id.clone()))
+        .into_valid();
+    assert_ne!(continued.run_id, run_id);
+    assert_eq!(
+        continued.termination.kind,
+        RunTerminationKind::NormalCompletion
+    );
+    assert_eq!(recovery_provider.request_count(), 1);
     let events = ledger.replay(None, 300).into_valid();
+    let event_json = serde_json::to_string(&events).into_valid();
+    assert!(!event_json.contains(source_body));
+    let trace = build_run_trace(&events, &run_id).into_valid();
+    trace.validate_hash().into_valid();
+    assert!(
+        trace
+            .events
+            .iter()
+            .any(|event| event.kind == DomainEventKind::SourceCaptured)
+    );
+    assert!(
+        trace
+            .events
+            .iter()
+            .any(|event| event.kind == DomainEventKind::ExternalOutcomeResolved)
+    );
+    let projection = build_projection(&events).into_valid();
+    let predecessor_view = projection
+        .runs
+        .iter()
+        .find(|view| view.run_id == run_id)
+        .into_present();
+    assert_eq!(
+        predecessor_view
+            .termination
+            .as_ref()
+            .into_present()
+            .external_side_effect_status
+            .state,
+        ExternalEffectState::OutcomeUnknown
+    );
     assert_eq!(termination_count(&events, &run_id), 1);
+    assert_eq!(run_started_count(&events, &run_id), 1);
     assert_eq!(
         event_count(&events, &run_id, RecoveryEventKind::ToolAborted),
         1
@@ -829,6 +1008,56 @@ fn generated_continue_command(
         payload: ContinueRunCommand {
             session_id: submit.payload.session_id.clone(),
             predecessor_run_id,
+        },
+    }
+}
+
+fn generated_abandon_command(
+    submit: &CommandEnvelope<SubmitTextCommand>,
+    run_id: RunId,
+    call_ref: CallRef,
+) -> CommandEnvelope<AbandonExternalOutcomeCommand> {
+    CommandEnvelope {
+        request_id: RequestId::generate(),
+        command_id: CommandId::generate(),
+        idempotency_key: IdempotencyKey::generate(),
+        client_instance_id: submit.client_instance_id.clone(),
+        scope: submit.scope.clone(),
+        expected_scope_sequence: None,
+        session_control_lease: None,
+        payload: AbandonExternalOutcomeCommand {
+            run_id,
+            call_ref,
+            reason_code: "USER_WILL_VERIFY_LATER".to_owned(),
+        },
+    }
+}
+
+fn generated_resolution_command(
+    submit: &CommandEnvelope<SubmitTextCommand>,
+    run_id: RunId,
+    call_ref: CallRef,
+    content: &str,
+    content_hash: Sha256Digest,
+) -> CommandEnvelope<ResolveExternalOutcomeCommand> {
+    CommandEnvelope {
+        request_id: RequestId::generate(),
+        command_id: CommandId::generate(),
+        idempotency_key: IdempotencyKey::generate(),
+        client_instance_id: submit.client_instance_id.clone(),
+        scope: submit.scope.clone(),
+        expected_scope_sequence: None,
+        session_control_lease: None,
+        payload: ResolveExternalOutcomeCommand {
+            session_id: submit.payload.session_id.clone(),
+            run_id,
+            call_ref,
+            resolution: ExternalOutcomeResolution::KnownNotApplied,
+            source: ExternalOutcomeSourceInput {
+                media_type: "text/plain".to_owned(),
+                content: content.to_owned(),
+                content_hash,
+            },
         },
     }
 }

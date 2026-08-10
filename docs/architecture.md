@@ -1,6 +1,6 @@
 # Arcwise 双版本模块架构
 
-状态：Draft v3.27（架构层、组件分工与交付门禁已确认）
+状态：Draft v3.28（架构层、组件分工与交付门禁已确认）
 日期：2026-08-10
 架构单一事实源：本文档
 已确认组件分工：`CO1-CO48`
@@ -1610,7 +1610,9 @@ Tool terminal failure event 必须保留 Tool 返回的稳定错误码、映射�
 
 恢复 owner 对每个未闭合 Run 在一个 transaction 中先写活动 Model/Tool call 的 aborted terminal event，再写 `run.recovery_aborted` 和唯一的 `RuntimeFailure/Aborted` termination。`run.recovery_aborted` 固定稳定 reason code 与 interrupted call refs；写 Tool 已 dispatch 但没有可信 receipt 时，Tool aborted event 与 Run termination 都记录 `outcome_unknown`。恢复完成后到达的旧 worker result 必须在 owner 接纳前发现 Run 已 terminal 并丢弃，不能追加 call success、Observation、第二次模型请求、Artifact 或另一个 termination。
 
-Phase 0 已实现第一条用户确认的 recovery continuation：`ContinueRunCommand` 只接受已由恢复扫描终止、与命令处于同一 Thread、且不存在 `outcome_unknown` 的 predecessor。Runtime 从受保护 payload store 重新读取并校验原始 User Message 的正文 hash、Unicode 长度和 CapturedSource lineage，创建新的 Run/Turn/ModelCall、新的 `RunSnapshotResolved` 和 `RunStarted`，并在 snapshot 内保存 `RuntimeRecovery`、predecessor 和采用的 Message；旧 Run 不追加第二个 start 或 termination。当前 provider-independent 路径诚实地从已封存原始输入重新执行，因此不把旧的 partial stream checkpoint 标成已采用；旧 checkpoint 仍保留在 predecessor termination 中。公共 projection v3 直接暴露 snapshot/hash/continuation，跨 Run 的 outcome lineage 从全 Ledger 节点解析，客户端不能自行拼接 predecessor 关系。查询、带 Source 的外部结果补录、放弃 `outcome_unknown`，以及采用 provider 可验证 checkpoint 的 continuation 仍属于后续切片，相关 E2E 场景保持 `incomplete`。
+Phase 0 已实现第一条用户确认的 recovery continuation：`ContinueRunCommand` 只接受已由恢复扫描终止、与命令处于同一 Thread、且不存在未处理 `outcome_unknown` 的 predecessor。Runtime 从受保护 payload store 重新读取并校验原始 User Message 的正文 hash、Unicode 长度和 CapturedSource lineage，创建新的 Run/Turn/ModelCall、新的 `RunSnapshotResolved` 和 `RunStarted`，并在 snapshot 内保存 `RuntimeRecovery`、predecessor 和采用的 Message；旧 Run 不追加第二个 start 或 termination。当前 provider-independent 路径诚实地从已封存原始输入重新执行，因此不把旧的 partial stream checkpoint 标成已采用；旧 checkpoint 仍保留在 predecessor termination 中。公共 projection v3 直接暴露 snapshot/hash/continuation，跨 Run 的 outcome lineage 从全 Ledger 节点解析，客户端不能自行拼接 predecessor 关系。
+
+Phase 0 也已实现 Ledger 本地状态查询、人工 Source 补录和放弃处理：`external_outcomes` 从原 Tool terminal 与后续事件确定性返回 `Unresolved | Abandoned | Resolved`；`tool.outcome.abandon` 记录用户动作和稳定原因，但旧 Tool/Run 的 `outcome_unknown` 事实不被改写；`tool.outcome.resolve` 只接受 `Applied | KnownNotApplied`、同一 Session、非空 Source 正文及匹配 hash，把正文以 `PayloadPurpose::Source` 加密保存，并在同一领域 transaction 提交 `SourceCaptured`、CapturedSource lineage root 和 resolution event。查询重新核对 Source revision、payload purpose/hash 和 lineage root，未知或不一致的引用是硬错误。命令幂等，错误 hash、跨 Session、错误 Thread/call、非未知 Run 或重复处理在写事件前失败；成功路径有独立诊断并关联 committed event IDs。`KnownNotApplied` 证明旧动作未发生后才允许从原输入继续；`Applied` 仍阻止当前简化 continuation，直到后续切片能把 exact Source revision 和已执行结果纳入新 Run Snapshot/Model Context，放弃状态也要求创建与旧动作无自动重放关系的 fresh Run。调用原 Tool/provider 的 operation-status 查询、采用 provider 可验证 checkpoint，以及 Applied 结果采用仍属于后续切片，相关完整 E2E 场景保持 `incomplete`。
 
 ### 9.3 HITL、暂停与恢复
 

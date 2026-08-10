@@ -1,7 +1,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{RunId, SessionId};
+use crate::{CallRef, ExternalOutcomeResolution, RunId, SessionId, Sha256Digest};
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -21,4 +21,30 @@ pub struct StopRunCommand {
 pub struct ContinueRunCommand {
     pub session_id: SessionId,
     pub predecessor_run_id: RunId,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalOutcomeSourceInput {
+    pub media_type: String,
+    pub content: String,
+    pub content_hash: Sha256Digest,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolveExternalOutcomeCommand {
+    pub session_id: SessionId,
+    pub run_id: RunId,
+    pub call_ref: CallRef,
+    pub resolution: ExternalOutcomeResolution,
+    pub source: ExternalOutcomeSourceInput,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AbandonExternalOutcomeCommand {
+    pub run_id: RunId,
+    pub call_ref: CallRef,
+    pub reason_code: String,
 }

@@ -54,6 +54,7 @@ pub enum OperationKind {
     ModelAttempt,
     ToolValidation,
     ToolExecution,
+    ExternalOutcomeReconciliation,
     PolicyDecision,
     SandboxLifecycle,
     ArtifactImport,

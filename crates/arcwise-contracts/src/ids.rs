@@ -105,6 +105,7 @@ string_id!(TraceRef, "trace-ref");
 string_id!(SchemaRef, "schema");
 string_id!(ResourceRef, "resource");
 string_id!(ExternalOperationRef, "external-operation");
+string_id!(SourceRevisionRef, "source-revision");
 string_id!(KeyRef, "key");
 
 #[derive(
