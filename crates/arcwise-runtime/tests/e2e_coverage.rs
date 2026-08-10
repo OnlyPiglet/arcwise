@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use arcwise_contracts::Sha256Digest;
 use serde::Deserialize;
 
+mod support;
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CoverageLedger {
@@ -69,6 +71,7 @@ struct AggregateEvidence {
     status: EvidenceStatus,
     execution_profile: String,
     coverage_ledger_hash: Sha256Digest,
+    workspace_source_hash: Sha256Digest,
     required_evidence: Vec<String>,
     observed_evidence: Vec<String>,
     missing_evidence: Vec<String>,
@@ -114,6 +117,7 @@ fn coverage_ledger_matches_normative_docs_and_executable_evidence() -> Result<()
     let scenario_document = read(&repository.join("docs/e2e-testing.md"))?;
     let ledger_text = read(&repository.join("docs/e2e-coverage.json"))?;
     let coverage_ledger_hash = Sha256Digest::hash_bytes(ledger_text.as_bytes());
+    let workspace_source_hash = support::workspace_source_hash(&repository)?;
     let ledger: CoverageLedger = serde_json::from_str(&ledger_text)
         .map_err(|error| format!("invalid docs/e2e-coverage.json: {error}"))?;
 
@@ -143,6 +147,7 @@ fn coverage_ledger_matches_normative_docs_and_executable_evidence() -> Result<()
             &normative_scenarios,
             scenario,
             &coverage_ledger_hash,
+            &workspace_source_hash,
         )?;
         for requirement in &scenario.requirements {
             feature_to_scenarios
@@ -251,6 +256,7 @@ fn validate_scenario(
     normative_scenarios: &BTreeMap<String, Vec<String>>,
     scenario: &ScenarioCoverage,
     coverage_ledger_hash: &Sha256Digest,
+    workspace_source_hash: &Sha256Digest,
 ) -> Result<(), String> {
     let normative_requirements = normative_scenarios
         .get(&scenario.id)
@@ -334,7 +340,14 @@ fn validate_scenario(
                 scenario.id
             ),
         )?;
-        validate_aggregate_evidence(repository, ledger, scenario, evidence, coverage_ledger_hash)?;
+        validate_aggregate_evidence(
+            repository,
+            ledger,
+            scenario,
+            evidence,
+            coverage_ledger_hash,
+            workspace_source_hash,
+        )?;
     }
     Ok(())
 }
@@ -345,6 +358,7 @@ fn validate_aggregate_evidence(
     scenario: &ScenarioCoverage,
     evidence_path: &str,
     coverage_ledger_hash: &Sha256Digest,
+    workspace_source_hash: &Sha256Digest,
 ) -> Result<(), String> {
     let evidence_text = read(&repository.join(evidence_path))?;
     let evidence: AggregateEvidence = serde_json::from_str(&evidence_text)
@@ -369,6 +383,13 @@ fn validate_aggregate_evidence(
         &evidence.coverage_ledger_hash == coverage_ledger_hash,
         format!(
             "{} evidence was generated from a different coverage ledger",
+            scenario.id
+        ),
+    )?;
+    ensure(
+        &evidence.workspace_source_hash == workspace_source_hash,
+        format!(
+            "{} evidence was generated from different workspace sources",
             scenario.id
         ),
     )?;

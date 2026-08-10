@@ -1,6 +1,6 @@
 # Arcwise 双版本模块架构
 
-状态：Draft v3.26（架构层、组件分工与交付门禁已确认）
+状态：Draft v3.27（架构层、组件分工与交付门禁已确认）
 日期：2026-08-10
 架构单一事实源：本文档
 已确认组件分工：`CO1-CO48`
@@ -2788,7 +2788,7 @@ Phase 0 的 `arcwise` 可执行文件已经使用真实进程入口装配 `Store
 
 TUI 启动参数只保存非秘密配置。payload wrapping key 和可选 provider credential 必须由用户配置的独立可执行 adapter 从 stdout 提供；TUI 不经 shell 启动它、不传 stdin、不采集 stderr，不把输出写入参数、环境、日志、SQLite 或诊断，并把读取上限固定为 4096 bytes。命令失败、输出超限、编码错误、空 credential 或非 32-byte hexadecimal wrapping key 都使启动失败；超限进程先终止再等待，不能因填满 pipe 而挂起。该窄边界允许 TUI 对接用户选择的公共 secure-store/credential-store adapter，不把命令路径本身冒充 credential，也不改变 `key-store` 与 provider/Tool credential 两个领域的所有权。后续正式 credential broker 切片仍需把 provider 每次调用改为 opaque handle 的单次解析。
 
-Phase 0 E2E aggregate harness 从 `docs/e2e-coverage.json` 读取单个 activated scenario 的完整 test target 集合，通过真实 Cargo test process 逐项执行 exact test，并记录 test source hash、退出状态、耗时以及 stdout/stderr hash；原始输出不写入 bundle。每次执行使用独立 evidence run 目录，不能消费旧 target evidence。aggregate JSON 和 JUnit 只在全部目标通过且 execution profile 要求的 evidence kind 全部存在时标记 `passing`；允许诊断 incomplete 的显式模式仍列出缺失种类，不能修改覆盖账本状态。Harness 是测试逻辑，不进入产品 Runtime 或创建新产品 crate。
+Phase 0 E2E aggregate harness 从 `docs/e2e-coverage.json` 读取单个 activated scenario 的完整 test target 集合，通过真实 Cargo test process 逐项执行 exact test，并记录 test source hash、退出状态、耗时以及 stdout/stderr hash；原始输出不写入 bundle。每次执行使用独立 evidence run 目录，不能消费旧 target evidence。aggregate JSON 和 JUnit 只在全部目标通过且 execution profile 要求的 evidence kind 全部存在时标记 `passing`；允许诊断 incomplete 的显式模式仍列出缺失种类，不能修改覆盖账本状态。每个聚合包还固定排除 Git 元数据、构建产物和 evidence 输出后的整个工作区源码 hash；源码、规范或 fixture 发生任何变化都会让旧包失效，不能只靠单个 test target 文件未变化继续接受旧证据。Harness 是测试逻辑，不进入产品 Runtime 或创建新产品 crate。
 
 Phase 0 不构建或测试空的 helper transport。Desktop 切片激活 public `arcwise-runtime` helper 后，TUI 才可以在测试或故障隔离模式连接 helper；两个模式必须共享 command/event schema、行为 fixtures 和 golden projection，并产生相同的领域结果。
 
@@ -3489,6 +3489,8 @@ pub struct DiagnosticFailure {
 Phase 0 当前已启用的实现仍遵守“四个真实 crate”的边界：公共 `DiagnosticId`、`TraceId`、`DiagnosticContext`、operation/stage/status 枚举和查询结果由 `arcwise-contracts` 定义；append-only diagnostic store 暂时是 `arcwise-runtime` 的内部模块，不提前创建空的 `arcwise-observability` crate。Engine 构造时必须显式取得一个 `DiagnosticStore`，调用方不能退化为无诊断运行；TUI/后续 Desktop 生产装配必须给它持久化路径，内存 store 只用于测试。
 
 当前 diagnostic store 使用独立的 SQLite schema v2。主诊断流只追加 `started`、单一 terminal 和 payload-retention tombstone 事件，查询结果由事件 fold 得到；独立 health 流只追加 context、schema、redaction 和 exporter failure。两条流使用不同的表，主流即使出现无法解析的记录，health 查询仍必须可用。v1 store 打开时在一个事务内新增 health 表并升级版本，既有主流记录保持不变；未知版本或缺失 v2 表直接失败。store 可按 diagnostic、trace、Thread/Run/Turn、call/resource、operation/stage/status、error/cause 和时间过滤主流，也可按 health ID、component、stable error code、context、resource 和时间查询 health；health 记录总数提供本地单调失败计数。两条流都不更新或删除旧记录，也不成为可重放的领域事实源。payload 清理只移除受控 `PayloadRef`，保留 hash、关系和 tombstone；重启后查询语义不变。
+
+Phase 0 的机器可审阅 Trace 由 Canonical Event Ledger 中目标 Run 的真实领域事件确定性投影，保留 event ID、sequence、commit position、Run/Turn/Message/ModelCall/ToolCall/Artifact 引用、事件类型和前一事件 hash，并对有序记录计算自验证 state hash。结构化日志由 append-only diagnostic store 的真实查询结果投影，保留关联 ID、阶段、状态、时间、attempt、稳定错误类别和外部副作用状态，并独立计算 state hash。两种导出都不得包含 Message、Source、Tool result、provider response 或 credential 正文，也不得由场景名称、测试断言或固定计数伪造。
 
 本切片已接入 Model attempt、Tool validation/execution 和 Provenance validation。调用方通过 `submit_text_with_context` 显式传入 context，Runtime 校验并补齐本次生成的 Thread/Run/Turn/call/command ID；普通 `submit_text` 为单进程调用生成新的 trace。Tool validation、Tool execution、第二次 Model call 和 Provenance validation 是首个 Model attempt 的受测子操作；父操作不能在仍有 started 子操作时结束。终态只在对应 Ledger terminal event 成功提交后写入 diagnostic stream，并保存相关 event ref；正文不写诊断。恢复流程在提交 `RunRecoveryAborted` 后按子到父顺序把未结束操作标记为 `abandoned`，保留 `outcome_unknown`，迟到 worker 不得再追加第二个终态。
 

@@ -12,6 +12,8 @@ use junit_report::{Duration as JunitDuration, ReportBuilder, TestCase, TestSuite
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
+mod support;
+
 const SCENARIO_ENV: &str = "ARCWISE_E2E_SCENARIO";
 const EVIDENCE_DIR_ENV: &str = "ARCWISE_E2E_EVIDENCE_DIR";
 const ALLOW_INCOMPLETE_ENV: &str = "ARCWISE_E2E_ALLOW_INCOMPLETE";
@@ -29,9 +31,23 @@ fn evidence_completeness_requires_every_profile_artifact() {
 }
 
 #[test]
+fn relative_evidence_directory_is_anchored_to_the_repository() {
+    let repository = Path::new("/workspace/arcwise");
+    assert_eq!(
+        resolve_evidence_root(repository, Some(OsString::from("docs/evidence"))),
+        repository.join("docs/evidence")
+    );
+    assert_eq!(
+        resolve_evidence_root(repository, Some(OsString::from("/retained/evidence"))),
+        PathBuf::from("/retained/evidence")
+    );
+}
+
+#[test]
 #[ignore = "runs coverage-ledger targets as child cargo processes; invoke explicitly"]
 fn aggregate_scenario_evidence() -> Result<(), String> {
     let repository = repository_root()?;
+    let workspace_source_hash = support::workspace_source_hash(&repository)?;
     let scenario_id = required_environment(SCENARIO_ENV)?;
     let output_root = evidence_root(&repository);
     let evidence_run_id = RequestId::generate();
@@ -204,6 +220,7 @@ fn aggregate_scenario_evidence() -> Result<(), String> {
         status,
         execution_profile: &scenario.execution_profile,
         coverage_ledger_hash: Sha256Digest::hash_bytes(&ledger_bytes).to_string(),
+        workspace_source_hash,
         required_evidence: required_evidence.into_iter().collect(),
         observed_evidence: observed_evidence.into_iter().collect(),
         missing_evidence,
@@ -273,9 +290,21 @@ fn missing_evidence(required: &BTreeSet<String>, observed: &BTreeSet<String>) ->
 }
 
 fn evidence_root(repository: &Path) -> PathBuf {
-    std::env::var_os(EVIDENCE_DIR_ENV)
-        .map(PathBuf::from)
-        .unwrap_or_else(|| repository.join("target/e2e-evidence"))
+    resolve_evidence_root(repository, std::env::var_os(EVIDENCE_DIR_ENV))
+}
+
+fn resolve_evidence_root(repository: &Path, configured: Option<OsString>) -> PathBuf {
+    configured.map_or_else(
+        || repository.join("target/e2e-evidence"),
+        |value| {
+            let path = PathBuf::from(value);
+            if path.is_absolute() {
+                path
+            } else {
+                repository.join(path)
+            }
+        },
+    )
 }
 
 fn repository_root() -> Result<PathBuf, String> {
@@ -371,6 +400,7 @@ struct AggregateEvidence<'a> {
     status: &'a str,
     execution_profile: &'a str,
     coverage_ledger_hash: String,
+    workspace_source_hash: Sha256Digest,
     required_evidence: Vec<String>,
     observed_evidence: Vec<String>,
     missing_evidence: Vec<String>,

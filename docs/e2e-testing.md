@@ -1,6 +1,6 @@
 # Arcwise 端到端自动化测试策略
 
-状态：Normative v1.18
+状态：Normative v1.19
 日期：2026-08-10
 架构定义：[architecture.md](architecture.md)
 功能范围：[feature-checklist.md](feature-checklist.md)
@@ -78,7 +78,9 @@ Fault injection 必须位于命名明确、可观测的真实边界，例如 eve
 
 Phase 0 TUI 黑盒 harness 固定使用 `portable-pty 0.9.0` 创建真实子进程终端，以 `vt100 0.15.2` 按终端 cell 语义解析 Ratatui 输出；不能直接在原始 ANSI byte stream 中搜索中文宽字符。场景使用本地 OpenAI-compatible SSE fixture 但经过真实 HTTP provider adapter，并在进程退出后只读检查持久 Ledger 和 diagnostic store。每次成功运行在 `target/e2e-evidence/` 写入不含正文的 JSON evidence 和由 `junit-report 0.9.1` 生成的 JUnit XML；CI 可通过 `ARCWISE_E2E_EVIDENCE_DIR` 指定保留目录。单个测试生成的局部证据不能替代场景中其他 test target 的 oracle，只有聚合包包含场景全部目标后才能在覆盖账本标为 `passing`。
 
-场景聚合使用默认 ignored 的 `arcwise-runtime/tests/e2e_harness.rs`，必须显式提供 `ARCWISE_E2E_SCENARIO`。Harness 只执行覆盖账本中该场景的 exact targets，拒绝递归执行自身；每次使用独立 target-evidence 目录并保存 test source、stdout、stderr、local evidence 和 JUnit 的 SHA-256。默认任一 target 失败或 profile evidence 缺失都会使聚合失败；`ARCWISE_E2E_ALLOW_INCOMPLETE=1` 只用于生成带 `missingEvidence` 的诊断包，不构成门禁通过，也不得据此把 coverage status 改为 `passing`。
+场景聚合使用默认 ignored 的 `arcwise-runtime/tests/e2e_harness.rs`，必须显式提供 `ARCWISE_E2E_SCENARIO`。Harness 只执行覆盖账本中该场景的 exact targets，拒绝递归执行自身；每次使用独立 target-evidence 目录并保存 test source、stdout、stderr、local evidence 和 JUnit 的 SHA-256。Trace 必须由目标 Run 的 Canonical Event Ledger 事件投影，structured log 必须由 append-only diagnostic store 投影；二者都计算可复核 state hash 且不含受保护正文，不能用测试元数据合成占位文件。默认任一 target 失败或 profile evidence 缺失都会使聚合失败；`ARCWISE_E2E_ALLOW_INCOMPLETE=1` 只用于生成带 `missingEvidence` 的诊断包，不构成门禁通过，也不得据此把 coverage status 改为 `passing`。
+
+聚合包同时保存整个工作区源码的 SHA-256，计算范围包括代码、规范、fixture、workspace 配置和 lockfile，排除 `.git/`、`target/`、`docs/e2e-evidence/` 与 `.DS_Store`。覆盖审计按同一确定性 framing 和路径排序重新计算；任一输入文件新增、删除、改名或内容变化都会使旧 evidence bundle 失效。coverage ledger 自身仍另存独立 hash，便于区分“场景状态或目标变化”和“其他实现输入变化”。
 
 ## 4. CI 与发布门禁
 

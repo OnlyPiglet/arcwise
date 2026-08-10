@@ -1,0 +1,79 @@
+{
+  "schemaVersion": 1,
+  "scenarioId": "E2E-RUN-001",
+  "status": "passing",
+  "executionProfile": "tui-hermetic",
+  "coverageLedgerHash": "6e8b506192ec9b559b97813f2ec94488db7e2f2091dc840b58ec357bf5215587",
+  "workspaceSourceHash": "1b767da3a34deee78cbc395186bbd2ffa7161c3d0c65fe1ed9b4fdc584d4b82e",
+  "requiredEvidence": [
+    "client-capture",
+    "junit",
+    "ledger-summary",
+    "structured-log",
+    "trace"
+  ],
+  "observedEvidence": [
+    "client-capture",
+    "junit",
+    "ledger-summary",
+    "structured-log",
+    "trace"
+  ],
+  "missingEvidence": [],
+  "targets": [
+    {
+      "package": "arcwise-runtime",
+      "testTarget": "e2e_text_run",
+      "testFunction": "text_run_publishes_once_with_complete_lineage_and_one_termination",
+      "sourcePath": "crates/arcwise-runtime/tests/e2e_text_run.rs",
+      "sourceHash": "95d3bde8995cb5b2c645bba91e652fc733317e45c9d0493abbfad361efa09482",
+      "status": "passing",
+      "exitCode": 0,
+      "durationMs": 4994,
+      "stdoutHash": "53313d0916b0a7f27cf9a68da3d431b5b8db7d83e138cf79060cd6f991e10c7a",
+      "stderrHash": "8ca8bc221e409e0c388282cd576364de2b0012eec48f121f6368060cad9a718a"
+    },
+    {
+      "package": "arcwise-tui",
+      "testTarget": "in_process_runtime",
+      "testFunction": "in_process_client_submits_to_engine_and_projects_real_tool_and_lineage_data",
+      "sourcePath": "crates/arcwise-tui/tests/in_process_runtime.rs",
+      "sourceHash": "d5f8634203d021294315401864af2dcbdb512c3b1f966d95b34df182779ef5f4",
+      "status": "passing",
+      "exitCode": 0,
+      "durationMs": 4174,
+      "stdoutHash": "d8cde5df0f3ae6c56fbe64c261b333c104d4231714352f031be11e5b36264383",
+      "stderrHash": "ae66f3f65d0fcadfac831891721b579785517740c28171fbe5e2a0f202045ee6"
+    },
+    {
+      "package": "arcwise-tui",
+      "testTarget": "pty_process",
+      "testFunction": "real_tui_process_submits_unicode_resizes_searches_and_restores_terminal",
+      "sourcePath": "crates/arcwise-tui/tests/pty_process.rs",
+      "sourceHash": "c9d071f7678e92f832f1fa19a2d6f404d59246b3852902b3dba35de12df699cf",
+      "status": "passing",
+      "exitCode": 0,
+      "durationMs": 1865,
+      "stdoutHash": "4eab9961a0d0568e5c14c27a88548fdefff05de3ba1a03d13ff696c7c196fe65",
+      "stderrHash": "a77db2fc0eb17e679641bf3a51ed31b0bf67c558f30046d1954bc2f3be0f9be0"
+    }
+  ],
+  "targetEvidence": [
+    {
+      "path": "docs/e2e-evidence/targets/E2E-RUN-001/request-400a78a9-d182-4a58-ba5c-6610db3a723c/trace-E2E-RUN-001.json",
+      "sha256": "8de122f2a6c2a08fbda59f18077432bc8181e79087fde8c007fa5e8a2c52ee69"
+    },
+    {
+      "path": "docs/e2e-evidence/targets/E2E-RUN-001/request-400a78a9-d182-4a58-ba5c-6610db3a723c/E2E-RUN-001.json",
+      "sha256": "fe9a7c9ad34257ac11c8d85ae5129df0928bc164de1a9ae09b796da11949c0d5"
+    },
+    {
+      "path": "docs/e2e-evidence/targets/E2E-RUN-001/request-400a78a9-d182-4a58-ba5c-6610db3a723c/structured-log-E2E-RUN-001.json",
+      "sha256": "7e6f2d4421575221de53a80f3b59c22a951bd1dd75c4bb83821de7126134a100"
+    }
+  ],
+  "junit": {
+    "path": "docs/e2e-evidence/aggregate/junit-E2E-RUN-001.xml",
+    "sha256": "1946a1dd33dd471a4d311595778e628b464c666ed32ffa157e49aa8f2a41af33"
+  }
+}

@@ -11,6 +11,7 @@ use std::{
 };
 
 use arcwise_contracts::{DomainEvent, Sha256Digest};
+use arcwise_runtime::build_run_trace;
 use arcwise_runtime::{DiagnosticStore, SqliteLedger, build_projection};
 use junit_report::{Duration as JunitDuration, ReportBuilder, TestCase, TestSuiteBuilder};
 use portable_pty::{CommandBuilder, NativePtySystem, PtySize, PtySystem};
@@ -174,12 +175,38 @@ fn real_tui_process_submits_unicode_resizes_searches_and_restores_terminal() {
     assert_eq!(projection.artifacts.len(), 1);
     assert!(projection.artifacts[0].validated);
     assert!(projection.artifacts[0].published);
-    let diagnostics = DiagnosticStore::open(directory.path().join("diagnostics.sqlite3"))
-        .into_valid()
+    let diagnostic_store =
+        DiagnosticStore::open(directory.path().join("diagnostics.sqlite3")).into_valid();
+    let diagnostics = diagnostic_store
         .query(&arcwise_contracts::DiagnosticQuery::default())
         .into_valid();
     assert!(!diagnostics.is_empty());
+    let trace = build_run_trace(&events, &run_id).into_valid();
+    trace.validate_hash().into_valid();
+    let diagnostic_log = diagnostic_store
+        .export_log(&arcwise_contracts::DiagnosticQuery {
+            run_id: Some(run_id.clone()),
+            ..arcwise_contracts::DiagnosticQuery::default()
+        })
+        .into_valid();
+    diagnostic_log.validate_hash().into_valid();
+    assert_eq!(diagnostic_log.records.len(), diagnostics.len());
     assert_protected_data_is_not_plaintext(directory.path());
+
+    let trace_evidence = write_typed_evidence(
+        &format!("trace-{SCENARIO_ID}.json"),
+        "run-trace",
+        trace.events.len(),
+        trace.state_hash.as_str(),
+        &trace,
+    );
+    let structured_log_evidence = write_typed_evidence(
+        &format!("structured-log-{SCENARIO_ID}.json"),
+        "structured-log",
+        diagnostic_log.records.len(),
+        diagnostic_log.state_hash.as_str(),
+        &diagnostic_log,
+    );
 
     let evidence = EvidenceBundle {
         schema_version: 1,
@@ -194,6 +221,12 @@ fn real_tui_process_submits_unicode_resizes_searches_and_restores_terminal() {
         ledger_event_count: events.len(),
         termination_count,
         diagnostic_count: diagnostics.len(),
+        structured_log_record_count: diagnostic_log.records.len(),
+        structured_log_summary_hash: diagnostic_log.state_hash.to_string(),
+        structured_log_evidence,
+        trace_event_count: trace.events.len(),
+        trace_summary_hash: trace.state_hash.to_string(),
+        trace_evidence,
         artifact_count: projection.artifacts.len(),
         projection_state_hash: projection.state_hash.to_string(),
         terminal_transcript_hash: Sha256Digest::hash_bytes(&transcript).to_string(),
@@ -383,6 +416,8 @@ fn assert_evidence_has_no_protected_body() {
     for file in [
         directory.join(format!("{SCENARIO_ID}.json")),
         directory.join(format!("junit-{SCENARIO_ID}.xml")),
+        directory.join(format!("trace-{SCENARIO_ID}.json")),
+        directory.join(format!("structured-log-{SCENARIO_ID}.json")),
     ] {
         let bytes = fs::read(&file).into_valid();
         assert!(!contains_bytes(&bytes, USER_INPUT.as_bytes()));
@@ -432,6 +467,31 @@ fn write_evidence(evidence: &EvidenceBundle<'_>) {
     report.write_xml(&mut output).into_valid();
 }
 
+fn write_typed_evidence<T: Serialize>(
+    file_name: &str,
+    artifact_kind: &str,
+    record_count: usize,
+    state_hash: &str,
+    payload: &T,
+) -> EvidenceFile {
+    let directory = evidence_directory();
+    fs::create_dir_all(&directory).into_valid();
+    let envelope = TypedEvidence {
+        schema_version: 1,
+        scenario_id: SCENARIO_ID,
+        artifact_kind,
+        record_count,
+        state_hash,
+        payload,
+    };
+    let json = serde_json::to_vec_pretty(&envelope).into_valid();
+    fs::write(directory.join(file_name), &json).into_valid();
+    EvidenceFile {
+        path: file_name.to_owned(),
+        sha256: Sha256Digest::hash_bytes(&json).to_string(),
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct EvidenceBundle<'a> {
@@ -447,10 +507,34 @@ struct EvidenceBundle<'a> {
     ledger_event_count: usize,
     termination_count: usize,
     diagnostic_count: usize,
+    structured_log_record_count: usize,
+    structured_log_summary_hash: String,
+    structured_log_evidence: EvidenceFile,
+    trace_event_count: usize,
+    trace_summary_hash: String,
+    trace_evidence: EvidenceFile,
     artifact_count: usize,
     projection_state_hash: String,
     terminal_transcript_hash: String,
     assertions: Vec<&'a str>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TypedEvidence<'a, T> {
+    schema_version: u64,
+    scenario_id: &'a str,
+    artifact_kind: &'a str,
+    record_count: usize,
+    state_hash: &'a str,
+    payload: &'a T,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EvidenceFile {
+    path: String,
+    sha256: String,
 }
 
 trait IntoValid<T> {

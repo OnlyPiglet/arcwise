@@ -10,6 +10,7 @@ mod projection;
 mod reducer;
 mod store_owner;
 mod tools;
+mod trace;
 
 pub use diagnostics::*;
 pub use engine::*;
@@ -21,3 +22,4 @@ pub use projection::*;
 pub use reducer::*;
 pub use store_owner::*;
 pub use tools::*;
+pub use trace::*;

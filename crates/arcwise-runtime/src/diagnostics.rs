@@ -7,9 +7,9 @@ use std::{
 
 use arcwise_contracts::{
     DiagnosticContext, DiagnosticFailure, DiagnosticHealthComponent, DiagnosticHealthId,
-    DiagnosticHealthQuery, DiagnosticHealthRecord, DiagnosticId, DiagnosticOutcome,
-    DiagnosticPayload, DiagnosticQuery, DiagnosticStatus, ErrorCode, EventId, OperationDiagnostic,
-    OperationKind, OperationStage, Timestamp, TraceId,
+    DiagnosticHealthQuery, DiagnosticHealthRecord, DiagnosticId, DiagnosticLogExport,
+    DiagnosticLogRecord, DiagnosticOutcome, DiagnosticPayload, DiagnosticQuery, DiagnosticStatus,
+    ErrorCode, EventId, OperationDiagnostic, OperationKind, OperationStage, Timestamp, TraceId,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -317,6 +317,18 @@ impl DiagnosticStore {
             .collect::<Vec<_>>();
         sort_records(&mut records);
         Ok(records)
+    }
+
+    pub fn export_log(
+        &self,
+        query: &DiagnosticQuery,
+    ) -> Result<DiagnosticLogExport, DiagnosticStoreError> {
+        let records = self
+            .query(query)?
+            .iter()
+            .map(DiagnosticLogRecord::from)
+            .collect();
+        DiagnosticLogExport::new(records).map_err(DiagnosticStoreError::serialization)
     }
 
     pub fn get_tree(

@@ -66,7 +66,7 @@
       "id": "E2E-RUN-001",
       "phase": "phase-0",
       "activation": "required",
-      "implementationStatus": "incomplete",
+      "implementationStatus": "passing",
       "requirements": ["RUN-001", "RUN-003", "RUN-010", "RUN-015", "ART-013"],
       "executionProfile": "tui-hermetic",
       "testTargets": [
@@ -74,7 +74,7 @@
         {"package": "arcwise-tui", "testTarget": "in_process_runtime", "testFunction": "in_process_client_submits_to_engine_and_projects_real_tool_and_lineage_data"},
         {"package": "arcwise-tui", "testTarget": "pty_process", "testFunction": "real_tui_process_submits_unicode_resizes_searches_and_restores_terminal"}
       ],
-      "evidenceBundle": null
+      "evidenceBundle": "docs/e2e-evidence/aggregate/E2E-RUN-001.json"
     },
     {
       "id": "E2E-RUN-002",

@@ -3,8 +3,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     CallRef, CheckpointRef, CommandId, DiagnosticHealthId, DiagnosticId, EventId,
-    ExternalSideEffectStatus, PayloadRef, RunId, Sha256Digest, ThreadId, Timestamp, TraceEventId,
-    TraceId, TurnId,
+    ExternalEffectState, ExternalSideEffectStatus, PayloadRef, RunId, Sha256Digest, ThreadId,
+    Timestamp, TraceEventId, TraceId, TurnId,
 };
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
@@ -211,6 +211,115 @@ pub struct OperationDiagnostic {
     pub payload: Option<DiagnosticPayload>,
     pub outcome: DiagnosticOutcome,
     pub failure: Option<DiagnosticFailure>,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagnosticLogRecord {
+    pub diagnostic_id: DiagnosticId,
+    pub trace_id: TraceId,
+    pub parent_diagnostic_id: Option<DiagnosticId>,
+    pub operation_kind: OperationKind,
+    pub stage: OperationStage,
+    pub status: DiagnosticStatus,
+    pub scenario_id: Option<String>,
+    pub thread_id: Option<ThreadId>,
+    pub run_id: Option<RunId>,
+    pub turn_id: Option<TurnId>,
+    pub call_ref: Option<CallRef>,
+    pub causation_command_id: Option<CommandId>,
+    pub ledger_event_refs: Vec<EventId>,
+    pub started_at: Timestamp,
+    pub ended_at: Option<Timestamp>,
+    pub attempt: u32,
+    pub error_code: Option<ErrorCode>,
+    pub failure_class: Option<FailureClass>,
+    pub external_effect_state: Option<ExternalEffectState>,
+}
+
+impl From<&OperationDiagnostic> for DiagnosticLogRecord {
+    fn from(record: &OperationDiagnostic) -> Self {
+        Self {
+            diagnostic_id: record.diagnostic_id.clone(),
+            trace_id: record.trace_id.clone(),
+            parent_diagnostic_id: record.parent_diagnostic_id.clone(),
+            operation_kind: record.operation_kind,
+            stage: record.stage,
+            status: record.status,
+            scenario_id: record.scenario_id.clone(),
+            thread_id: record.thread_id.clone(),
+            run_id: record.run_id.clone(),
+            turn_id: record.turn_id.clone(),
+            call_ref: record.call_ref.clone(),
+            causation_command_id: record.causation_command_id.clone(),
+            ledger_event_refs: record.ledger_event_refs.clone(),
+            started_at: record.started_at,
+            ended_at: record.ended_at,
+            attempt: record.attempt,
+            error_code: record
+                .failure
+                .as_ref()
+                .map(|failure| failure.error_code.clone()),
+            failure_class: record.failure.as_ref().map(|failure| failure.failure_class),
+            external_effect_state: record
+                .failure
+                .as_ref()
+                .map(|failure| failure.external_side_effect_status.state),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagnosticLogExport {
+    pub schema_version: u64,
+    pub records: Vec<DiagnosticLogRecord>,
+    pub state_hash: Sha256Digest,
+}
+
+impl DiagnosticLogExport {
+    pub fn new(records: Vec<DiagnosticLogRecord>) -> Result<Self, serde_json::Error> {
+        let mut export = Self {
+            schema_version: 1,
+            records,
+            state_hash: Sha256Digest::hash_bytes(b"pending"),
+        };
+        export.state_hash = export.compute_hash()?;
+        Ok(export)
+    }
+
+    pub fn validate_hash(&self) -> Result<(), DiagnosticLogError> {
+        let expected = self
+            .compute_hash()
+            .map_err(|error| DiagnosticLogError::Serialization(error.to_string()))?;
+        if expected != self.state_hash {
+            return Err(DiagnosticLogError::StateHashMismatch);
+        }
+        Ok(())
+    }
+
+    fn compute_hash(&self) -> Result<Sha256Digest, serde_json::Error> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct HashInput<'a> {
+            schema_version: u64,
+            records: &'a [DiagnosticLogRecord],
+        }
+        serde_json::to_vec(&HashInput {
+            schema_version: self.schema_version,
+            records: &self.records,
+        })
+        .map(|bytes| Sha256Digest::hash_bytes(&bytes))
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, thiserror::Error, JsonSchema, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiagnosticLogError {
+    #[error("diagnostic log serialization failed: {0}")]
+    Serialization(String),
+    #[error("diagnostic log state hash does not match its records")]
+    StateHashMismatch,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]

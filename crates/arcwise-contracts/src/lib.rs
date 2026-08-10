@@ -10,6 +10,7 @@ mod provenance;
 mod run;
 mod time;
 mod tool;
+mod trace;
 
 pub use commands::*;
 pub use diagnostics::*;
@@ -21,3 +22,4 @@ pub use provenance::*;
 pub use run::*;
 pub use time::*;
 pub use tool::*;
+pub use trace::*;
