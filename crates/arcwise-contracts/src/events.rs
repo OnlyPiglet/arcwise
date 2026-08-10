@@ -174,6 +174,8 @@ pub enum DomainEvent {
     },
     ToolCallStarted {
         call_ref: CallRef,
+        #[serde(default)]
+        provider_call_id: String,
         tool_name: String,
         argument_hash: Sha256Digest,
         effect_class: ToolEffectClass,

@@ -6,8 +6,8 @@ use std::{
 };
 
 use arcwise_contracts::{
-    CallRef, ModelDirective, ModelInput, ModelInputRole, ModelRequest, ModelStreamEvent, RunId,
-    Sha256Digest, TurnId,
+    CallRef, ModelDirective, ModelInput, ModelInputRole, ModelRequest, ModelStreamEvent,
+    ModelToolCall, ModelToolResult, RunId, Sha256Digest, TurnId,
 };
 use arcwise_providers::{
     CancellationToken, ModelProvider, OpenAiCompatibleConfig, OpenAiCompatibleProvider,
@@ -69,6 +69,186 @@ fn openai_compatible_provider_maps_a_non_streaming_response() {
     assert!(normalized_headers.contains("authorization: bearer test-secret-token"));
     assert!(raw_request.contains("\"model\":\"test-model\""));
     assert!(raw_request.contains("\"content\":\"question\""));
+    server.join().into_valid();
+}
+
+#[test]
+fn openai_compatible_provider_preserves_multiple_tool_calls_in_provider_order() {
+    let listener = TcpListener::bind("127.0.0.1:0").into_valid();
+    let address = listener.local_addr().into_valid();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().into_valid();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .into_valid();
+        let mut request = vec![0_u8; 16 * 1024];
+        let _length = stream.read(&mut request).into_valid();
+        let body = br#"{"id":"provider-tools-1","choices":[{"message":{"content":null,"tool_calls":[{"id":"provider-call-a","type":"function","function":{"name":"lookup","arguments":"{\"query\":\"alpha\"}"}},{"id":"provider-call-b","type":"function","function":{"name":"lookup","arguments":"{\"query\":\"beta\"}"}}]}}],"usage":{"prompt_tokens":4,"completion_tokens":6}}"#;
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        stream.write_all(response.as_bytes()).into_valid();
+        stream.write_all(body).into_valid();
+        stream.flush().into_valid();
+    });
+    let provider = OpenAiCompatibleProvider::new(OpenAiCompatibleConfig {
+        endpoint: format!("http://{address}/v1/chat/completions"),
+        api_key: None,
+        model: "test-model".to_owned(),
+        request_timeout: Duration::from_secs(5),
+    })
+    .into_valid();
+
+    let response = provider
+        .complete(&request(), &CancellationToken::new())
+        .into_valid();
+
+    assert_eq!(
+        response.directive,
+        ModelDirective::ToolCalls {
+            calls: vec![
+                ModelToolCall {
+                    provider_call_id: "provider-call-a".to_owned(),
+                    tool_name: "lookup".to_owned(),
+                    arguments: serde_json::json!({"query": "alpha"}),
+                },
+                ModelToolCall {
+                    provider_call_id: "provider-call-b".to_owned(),
+                    tool_name: "lookup".to_owned(),
+                    arguments: serde_json::json!({"query": "beta"}),
+                },
+            ],
+        }
+    );
+    server.join().into_valid();
+}
+
+#[test]
+fn openai_compatible_provider_assembles_streamed_tool_call_arguments_by_index() {
+    let listener = TcpListener::bind("127.0.0.1:0").into_valid();
+    let address = listener.local_addr().into_valid();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().into_valid();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .into_valid();
+        let mut request = vec![0_u8; 16 * 1024];
+        let _length = stream.read(&mut request).into_valid();
+        let body = concat!(
+            "data: {\"id\":\"provider-stream-tools-1\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call-a\",\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"arguments\":\"{\\\"query\\\":\"}},{\"index\":1,\"id\":\"call-b\",\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"arguments\":\"{\\\"query\\\":\"}}]},\"finish_reason\":null}]}\n\n",
+            "data: {\"id\":\"provider-stream-tools-1\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"alpha\\\"}\"}},{\"index\":1,\"function\":{\"arguments\":\"\\\"beta\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":6}}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        stream.write_all(response.as_bytes()).into_valid();
+        stream.write_all(body.as_bytes()).into_valid();
+        stream.flush().into_valid();
+    });
+    let provider = OpenAiCompatibleProvider::new(OpenAiCompatibleConfig {
+        endpoint: format!("http://{address}/v1/chat/completions"),
+        api_key: None,
+        model: "test-model".to_owned(),
+        request_timeout: Duration::from_secs(5),
+    })
+    .into_valid();
+    let cancellation = CancellationToken::new();
+    let mut stream = provider.stream(&request(), &cancellation).into_valid();
+
+    assert!(matches!(
+        stream.next_event(&cancellation).into_valid(),
+        Some(ModelStreamEvent::Started { .. })
+    ));
+    let completed = stream.next_event(&cancellation).into_valid();
+    assert_eq!(
+        completed,
+        Some(ModelStreamEvent::Completed {
+            response: arcwise_contracts::ModelResponse {
+                provider_request_id: "provider-stream-tools-1".to_owned(),
+                directive: ModelDirective::ToolCalls {
+                    calls: vec![
+                        ModelToolCall {
+                            provider_call_id: "call-a".to_owned(),
+                            tool_name: "lookup".to_owned(),
+                            arguments: serde_json::json!({"query": "alpha"}),
+                        },
+                        ModelToolCall {
+                            provider_call_id: "call-b".to_owned(),
+                            tool_name: "lookup".to_owned(),
+                            arguments: serde_json::json!({"query": "beta"}),
+                        },
+                    ],
+                },
+                usage: arcwise_contracts::ModelUsage::tokens_known(4, 6),
+            },
+        })
+    );
+    assert_eq!(stream.next_event(&cancellation).into_valid(), None);
+    server.join().into_valid();
+}
+
+#[test]
+fn openai_compatible_provider_sends_assistant_calls_and_correlated_tool_results() {
+    let listener = TcpListener::bind("127.0.0.1:0").into_valid();
+    let address = listener.local_addr().into_valid();
+    let (request_tx, request_rx) = mpsc::channel();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().into_valid();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .into_valid();
+        let mut request = vec![0_u8; 32 * 1024];
+        let length = stream.read(&mut request).into_valid();
+        request.truncate(length);
+        request_tx.send(request).into_valid();
+        let body = br#"{"id":"provider-after-tools","choices":[{"message":{"content":"combined"}}],"usage":{"prompt_tokens":8,"completion_tokens":1}}"#;
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        stream.write_all(response.as_bytes()).into_valid();
+        stream.write_all(body).into_valid();
+        stream.flush().into_valid();
+    });
+    let provider = OpenAiCompatibleProvider::new(OpenAiCompatibleConfig {
+        endpoint: format!("http://{address}/v1/chat/completions"),
+        api_key: None,
+        model: "test-model".to_owned(),
+        request_timeout: Duration::from_secs(5),
+    })
+    .into_valid();
+    let mut model_request = request();
+    model_request.tool_results = vec![
+        tool_result("tool-call-a", "alpha", r#"{"result":"a"}"#),
+        tool_result("tool-call-b", "beta", r#"{"result":"b"}"#),
+    ];
+
+    let response = provider
+        .complete(&model_request, &CancellationToken::new())
+        .into_valid();
+
+    assert_eq!(
+        response.directive,
+        ModelDirective::FinalText {
+            content: "combined".to_owned(),
+        }
+    );
+    let raw_request = String::from_utf8(request_rx.recv().into_valid()).into_valid();
+    let body = raw_request
+        .split_once("\r\n\r\n")
+        .map_or("", |(_, body)| body);
+    let json: serde_json::Value = serde_json::from_str(body).into_valid();
+    let messages = json["messages"].as_array().into_present();
+    assert_eq!(messages.len(), 4);
+    assert_eq!(messages[1]["role"], "assistant");
+    assert_eq!(messages[1]["tool_calls"][0]["id"], "tool-call-a");
+    assert_eq!(messages[1]["tool_calls"][1]["id"], "tool-call-b");
+    assert_eq!(messages[2]["role"], "tool");
+    assert_eq!(messages[2]["tool_call_id"], "tool-call-a");
+    assert_eq!(messages[3]["tool_call_id"], "tool-call-b");
     server.join().into_valid();
 }
 
@@ -291,11 +471,39 @@ fn request() -> ModelRequest {
             content: "question".to_owned(),
             content_hash: Sha256Digest::hash_bytes(b"question"),
         }],
+        tool_results: Vec::new(),
+    }
+}
+
+fn tool_result(provider_call_id: &str, query: &str, content: &str) -> ModelToolResult {
+    ModelToolResult {
+        call_ref: CallRef::generate(),
+        provider_call_id: provider_call_id.to_owned(),
+        tool_name: "lookup".to_owned(),
+        arguments: serde_json::json!({"query": query}),
+        content: content.to_owned(),
+        content_hash: Sha256Digest::hash_bytes(content.as_bytes()),
     }
 }
 
 trait IntoValid<T> {
     fn into_valid(self) -> T;
+}
+
+trait IntoPresent<T> {
+    fn into_present(self) -> T;
+}
+
+impl<T> IntoPresent<T> for Option<T> {
+    fn into_present(self) -> T {
+        match self {
+            Some(value) => value,
+            None => {
+                eprintln!("expected a value");
+                std::process::abort();
+            }
+        }
+    }
 }
 
 impl<T, E: core::fmt::Debug> IntoValid<T> for Result<T, E> {

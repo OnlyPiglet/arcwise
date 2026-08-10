@@ -460,7 +460,13 @@ fn fold_interaction(
                 || interaction.turn_id != turn_id
                 || &interaction.thread_id != thread_id
                 || interaction.checkpoint_sequence != envelope.scope_sequence
-                || request_payload_hash != &interaction.permission_scope.argument_hash
+                || interaction.tool_call_refs.is_empty()
+                || interaction.tool_call_refs.len() != interaction.permission_scopes.len()
+                || interaction
+                    .permission_scopes
+                    .iter()
+                    .any(|scope| scope.tool_name.is_empty())
+                || request_payload_hash.as_str().is_empty()
                 || !envelope.payload_refs.contains(request_payload_ref)
                 || interactions
                     .insert(

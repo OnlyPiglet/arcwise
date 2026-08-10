@@ -435,6 +435,35 @@
       ],
       "evidenceBundle": "docs/e2e-evidence/aggregate/E2E-HITL-003.json"
     },
+    {
+      "id": "E2E-TOOL-001",
+      "phase": "phase-1",
+      "activation": "required",
+      "implementationStatus": "passing",
+      "requirements": ["TOOL-002", "TOOL-006", "TOOL-011", "MODEL-005", "PROV-009"],
+      "executionProfile": "runtime-hermetic",
+      "testTargets": [
+        {"package": "arcwise-runtime", "testTarget": "e2e_tool_run", "testFunction": "one_model_response_executes_multiple_tool_calls_and_returns_all_results_together"},
+        {"package": "arcwise-runtime", "testTarget": "e2e_tool_run", "testFunction": "invalid_call_in_a_multi_tool_response_prevents_every_tool_dispatch"},
+        {"package": "arcwise-runtime", "testTarget": "e2e_tool_run", "testFunction": "second_tool_failure_retains_the_first_tools_applied_effect"},
+        {"package": "arcwise-runtime", "testTarget": "e2e_cancellation", "testFunction": "stopping_a_later_read_only_tool_retains_an_earlier_applied_effect"},
+        {"package": "arcwise-runtime", "testTarget": "e2e_cancellation", "testFunction": "stopping_an_approved_batch_closes_every_not_dispatched_later_call"}
+      ],
+      "evidenceBundle": "docs/e2e-evidence/aggregate/E2E-TOOL-001.json"
+    },
+    {
+      "id": "E2E-HITL-004",
+      "phase": "phase-1",
+      "activation": "required",
+      "implementationStatus": "passing",
+      "requirements": ["HITL-003", "HITL-006", "HITL-008", "HITL-009", "HITL-015", "TOOL-011"],
+      "executionProfile": "runtime-hermetic",
+      "testTargets": [
+        {"package": "arcwise-runtime", "testTarget": "e2e_hitl", "testFunction": "multi_tool_permission_persists_every_call_and_resumes_the_batch_after_restart"},
+        {"package": "arcwise-runtime", "testTarget": "e2e_hitl", "testFunction": "changed_second_tool_in_approved_batch_prevents_every_dispatch"}
+      ],
+      "evidenceBundle": "docs/e2e-evidence/aggregate/E2E-HITL-004.json"
+    },
 
     {"id":"E2E-PROTO-001","phase":"phase-2","activation":"planned","implementationStatus":"planned","requirements":["MAC-006","PARITY-001","OBS-005"],"executionProfile":"desktop-macos","testTargets":[],"evidenceBundle":null},
     {"id":"E2E-PROTO-002","phase":"phase-2","activation":"planned","implementationStatus":"planned","requirements":["REC-001","REC-003","DIAG-001"],"executionProfile":"desktop-macos","testTargets":[],"evidenceBundle":null},

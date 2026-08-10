@@ -156,7 +156,6 @@ impl<P: ModelProvider, K: KeyStore> RuntimeClient for InProcessRuntimeClient<P, 
 
 fn permission_submission(view: InteractionView) -> SubmissionView {
     let interaction = view.interaction;
-    let permission_scope = interaction.permission_scope;
     SubmissionView {
         run_id: interaction.run_id.to_string(),
         status: RunDisplayStatus::WaitingForApproval,
@@ -168,9 +167,15 @@ fn permission_submission(view: InteractionView) -> SubmissionView {
         permission_request: Some(PermissionRequestSummary {
             interaction_id: interaction.interaction_id,
             request_hash: interaction.request_hash,
-            tool_name: permission_scope.tool_name,
-            effect_class: permission_scope.effect_class,
-            argument_hash: permission_scope.argument_hash,
+            items: interaction
+                .permission_scopes
+                .into_iter()
+                .map(|scope| PermissionRequestItemSummary {
+                    tool_name: scope.tool_name,
+                    effect_class: scope.effect_class,
+                    argument_hash: scope.argument_hash,
+                })
+                .collect(),
         }),
     }
 }
@@ -342,6 +347,11 @@ pub struct SourceBlockSummary {
 pub struct PermissionRequestSummary {
     pub interaction_id: InteractionId,
     pub request_hash: Sha256Digest,
+    pub items: Vec<PermissionRequestItemSummary>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PermissionRequestItemSummary {
     pub tool_name: String,
     pub effect_class: ToolEffectClass,
     pub argument_hash: Sha256Digest,
@@ -708,15 +718,21 @@ impl<C: RuntimeClient> TuiApp<C> {
                     "Approval required",
                     Style::default().fg(Color::Yellow),
                 )));
-                lines.push(Line::from(format!("Tool  {}", request.tool_name)));
-                lines.push(Line::from(format!(
-                    "Effect  {}",
-                    effect_class_label(request.effect_class)
-                )));
-                lines.push(Line::from(format!(
-                    "Arguments hash  {}",
-                    request.argument_hash
-                )));
+                for (index, item) in request.items.iter().enumerate() {
+                    lines.push(Line::from(format!(
+                        "{}. Tool  {}",
+                        index + 1,
+                        item.tool_name
+                    )));
+                    lines.push(Line::from(format!(
+                        "   Effect  {}",
+                        effect_class_label(item.effect_class)
+                    )));
+                    lines.push(Line::from(format!(
+                        "   Arguments hash  {}",
+                        item.argument_hash
+                    )));
+                }
                 lines.push(Line::default());
                 lines.push(Line::from("[A] Allow  [D] Deny  [C] Cancel"));
             }

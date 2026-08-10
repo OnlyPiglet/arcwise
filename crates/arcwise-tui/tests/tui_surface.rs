@@ -2,8 +2,9 @@ use std::{collections::VecDeque, sync::Mutex};
 
 use arcwise_contracts::{InteractionId, Sha256Digest, ToolEffectClass};
 use arcwise_tui::{
-    ArtifactSummary, PermissionAction, PermissionRequestSummary, RunDisplayStatus, RuntimeClient,
-    SourceBlockSummary, SubmissionView, ToolResultSummary, TuiApp, TuiClientError,
+    ArtifactSummary, PermissionAction, PermissionRequestItemSummary, PermissionRequestSummary,
+    RunDisplayStatus, RuntimeClient, SourceBlockSummary, SubmissionView, ToolResultSummary, TuiApp,
+    TuiClientError,
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{Terminal, backend::TestBackend};
@@ -132,6 +133,25 @@ fn tui_renders_permission_request_blocks_composer_and_allows_it() {
         app.client().interaction_responses(),
         vec![(request, PermissionAction::Allow)]
     );
+}
+
+#[test]
+fn tui_lists_every_item_in_a_batch_permission_request() {
+    let mut request = permission_request();
+    request.items.push(PermissionRequestItemSummary {
+        tool_name: "write_index".to_owned(),
+        effect_class: ToolEffectClass::LocalMutation,
+        argument_hash: Sha256Digest::parse("fedcba9876543210".repeat(4)).into_valid(),
+    });
+    let client = FakeClient::with_pending(Ok(Some(waiting_submission(request))));
+    let mut app = TuiApp::new(client, "Local Workspace", "Batch Permission").into_valid();
+
+    let rendered = render(&mut app, 100, 30);
+
+    assert!(rendered.contains("1. Tool  write_note"));
+    assert!(rendered.contains("2. Tool  write_index"));
+    assert!(rendered.contains("0123456789abcdef"));
+    assert!(rendered.contains("fedcba9876543210"));
 }
 
 #[test]
@@ -315,9 +335,11 @@ fn permission_request() -> PermissionRequestSummary {
     PermissionRequestSummary {
         interaction_id: InteractionId::parse("interaction-tui-permission").into_valid(),
         request_hash: Sha256Digest::parse("a".repeat(64)).into_valid(),
-        tool_name: "write_note".to_owned(),
-        effect_class: ToolEffectClass::LocalMutation,
-        argument_hash: Sha256Digest::parse("0123456789abcdef".repeat(4)).into_valid(),
+        items: vec![PermissionRequestItemSummary {
+            tool_name: "write_note".to_owned(),
+            effect_class: ToolEffectClass::LocalMutation,
+            argument_hash: Sha256Digest::parse("0123456789abcdef".repeat(4)).into_valid(),
+        }],
     }
 }
 

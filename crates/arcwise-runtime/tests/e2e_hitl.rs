@@ -3,9 +3,9 @@ use std::sync::Arc;
 use arcwise_contracts::{
     ActorRef, ClientInstanceId, CommandEnvelope, CommandId, DiagnosticQuery, DiagnosticStatus,
     DomainEvent, EventScope, IdempotencyKey, InteractionResponse, InteractionState, ModelDirective,
-    ModelResponse, ModelUsage, PermissionDecision, RequestId, RespondInteractionCommand, RunStatus,
-    RunTerminationKind, SessionId, Sha256Digest, StopRunCommand, SubmitTextCommand, ThreadId,
-    ToolEffectClass, ToolOutput,
+    ModelResponse, ModelToolCall, ModelUsage, PermissionDecision, RequestId,
+    RespondInteractionCommand, RunStatus, RunTerminationKind, SessionId, Sha256Digest,
+    StopRunCommand, SubmitTextCommand, ThreadId, ToolEffectClass, ToolOutput,
 };
 use arcwise_providers::ScriptedProvider;
 use arcwise_runtime::{
@@ -155,6 +155,271 @@ fn mutating_tool_waits_durably_and_resumes_the_same_run_once_after_restart() {
         &events,
         diagnostics.as_ref(),
         &[run_id],
+    )
+    .into_valid();
+}
+
+#[test]
+fn multi_tool_permission_persists_every_call_and_resumes_the_batch_after_restart() {
+    let directory = tempfile::tempdir().into_valid();
+    let ledger = Arc::new(SqliteLedger::open_in_memory().into_valid());
+    let payloads = Arc::new(
+        ProtectedPayloadStore::new(
+            directory.path(),
+            ledger.clone(),
+            Arc::new(InMemoryKeyStore::new()),
+        )
+        .into_valid(),
+    );
+    let provider = Arc::new(ScriptedProvider::new(vec![
+        Ok(ModelResponse {
+            provider_request_id: "permission-batch-intent".to_owned(),
+            directive: ModelDirective::ToolCalls {
+                calls: vec![
+                    ModelToolCall {
+                        provider_call_id: "permission-call-a".to_owned(),
+                        tool_name: "write_alpha".to_owned(),
+                        arguments: json!({"text": "alpha"}),
+                    },
+                    ModelToolCall {
+                        provider_call_id: "permission-call-b".to_owned(),
+                        tool_name: "write_beta".to_owned(),
+                        arguments: json!({"text": "beta"}),
+                    },
+                ],
+            },
+            usage: ModelUsage::known(3, 4, 0),
+        }),
+        Ok(ModelResponse {
+            provider_request_id: "permission-batch-final".to_owned(),
+            directive: ModelDirective::FinalText {
+                content: "both saved".to_owned(),
+            },
+            usage: ModelUsage::known(5, 2, 0),
+        }),
+    ]));
+    let alpha = Arc::new(ScriptedTool::new(
+        "write_alpha",
+        text_argument_schema(),
+        ToolEffectClass::LocalMutation,
+        vec![Ok(ToolOutput {
+            content: json!({"saved": "alpha"}),
+        })],
+    ));
+    let beta = Arc::new(ScriptedTool::new(
+        "write_beta",
+        text_argument_schema(),
+        ToolEffectClass::LocalMutation,
+        vec![Ok(ToolOutput {
+            content: json!({"saved": "beta"}),
+        })],
+    ));
+    let mut registry = ToolRegistry::new();
+    registry.register(alpha.clone()).into_valid();
+    registry.register(beta.clone()).into_valid();
+    let tools = Arc::new(registry);
+    let diagnostics = Arc::new(arcwise_runtime::DiagnosticStore::open_in_memory().into_valid());
+    let submit = submit_command("save both notes");
+    let first_engine = Engine::new(
+        ledger.clone(),
+        payloads.clone(),
+        provider.clone(),
+        b"policy".to_vec(),
+        diagnostics.clone(),
+    )
+    .with_tools(tools.clone());
+
+    let pending_error = first_engine.submit_text(&submit).into_error();
+    let (run_id, interaction_id) = match pending_error {
+        EngineError::InteractionPending {
+            run_id,
+            interaction_id,
+        } => (run_id, interaction_id),
+        other => abort_with(&format!("expected pending batch interaction, got {other}")),
+    };
+    let pending = first_engine.pending_interactions().into_valid();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].interaction.tool_call_refs.len(), 2);
+    assert_eq!(pending[0].interaction.permission_scopes.len(), 2);
+    assert_eq!(alpha.request_count(), 0);
+    assert_eq!(beta.request_count(), 0);
+    let request_hash = pending[0].interaction.request_hash.clone();
+
+    let reopened = Engine::new(
+        ledger.clone(),
+        payloads,
+        provider.clone(),
+        b"policy".to_vec(),
+        diagnostics.clone(),
+    )
+    .with_tools(tools);
+    assert!(reopened.recover_incomplete_runs().into_valid().is_empty());
+    let response = respond_command(&submit, interaction_id, request_hash);
+    let outcome = reopened.respond_interaction(&response).into_valid();
+
+    assert_eq!(outcome.run_id, run_id);
+    assert_eq!(outcome.published_text.as_deref(), Some("both saved"));
+    assert_eq!(alpha.request_count(), 1);
+    assert_eq!(beta.request_count(), 1);
+    assert_eq!(outcome.tool_results.len(), 2);
+    let requests = match provider.recorded_requests() {
+        Ok(requests) => requests,
+        Err(error) => abort_with(&format!("request history unavailable: {error:?}")),
+    };
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[1].tool_results.len(), 2);
+    let events = ledger.replay(None, 600).into_valid();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event.event, DomainEvent::ToolCallStarted { .. }))
+            .count(),
+        2
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event.event, DomainEvent::ToolAttemptStarted { .. }))
+            .count(),
+        2
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event.event, DomainEvent::InteractionResponded { .. }))
+            .count(),
+        1
+    );
+    evidence_support::write_runtime_domain_evidence(
+        &["E2E-HITL-004"],
+        &events,
+        diagnostics.as_ref(),
+        &[run_id],
+    )
+    .into_valid();
+}
+
+#[test]
+fn changed_second_tool_in_approved_batch_prevents_every_dispatch() {
+    let directory = tempfile::tempdir().into_valid();
+    let ledger = Arc::new(SqliteLedger::open_in_memory().into_valid());
+    let payloads = Arc::new(
+        ProtectedPayloadStore::new(
+            directory.path(),
+            ledger.clone(),
+            Arc::new(InMemoryKeyStore::new()),
+        )
+        .into_valid(),
+    );
+    let provider = Arc::new(ScriptedProvider::new(vec![Ok(ModelResponse {
+        provider_request_id: "permission-batch-change-intent".to_owned(),
+        directive: ModelDirective::ToolCalls {
+            calls: vec![
+                ModelToolCall {
+                    provider_call_id: "permission-change-call-a".to_owned(),
+                    tool_name: "write_alpha".to_owned(),
+                    arguments: json!({"text": "alpha"}),
+                },
+                ModelToolCall {
+                    provider_call_id: "permission-change-call-b".to_owned(),
+                    tool_name: "write_beta".to_owned(),
+                    arguments: json!({"text": "beta"}),
+                },
+            ],
+        },
+        usage: ModelUsage::known(3, 4, 0),
+    })]));
+    let alpha = Arc::new(ScriptedTool::new(
+        "write_alpha",
+        text_argument_schema(),
+        ToolEffectClass::LocalMutation,
+        vec![Ok(ToolOutput {
+            content: json!({"saved": "alpha"}),
+        })],
+    ));
+    let original_beta = Arc::new(ScriptedTool::new(
+        "write_beta",
+        text_argument_schema(),
+        ToolEffectClass::LocalMutation,
+        vec![Ok(ToolOutput {
+            content: json!({"saved": "beta"}),
+        })],
+    ));
+    let mut initial_registry = ToolRegistry::new();
+    initial_registry.register(alpha.clone()).into_valid();
+    initial_registry
+        .register(original_beta.clone())
+        .into_valid();
+    let diagnostics = Arc::new(arcwise_runtime::DiagnosticStore::open_in_memory().into_valid());
+    let submit = submit_command("save both after approval");
+    let first_engine = Engine::new(
+        ledger.clone(),
+        payloads.clone(),
+        provider,
+        b"policy".to_vec(),
+        diagnostics.clone(),
+    )
+    .with_tools(Arc::new(initial_registry));
+    let interaction_id = match first_engine.submit_text(&submit).into_error() {
+        EngineError::InteractionPending { interaction_id, .. } => interaction_id,
+        other => abort_with(&format!("expected pending batch interaction, got {other}")),
+    };
+    let pending = first_engine.pending_interactions().into_valid().remove(0);
+
+    let changed_beta = Arc::new(ScriptedTool::new(
+        "write_beta",
+        json!({
+            "type": "object",
+            "properties": {"different": {"type": "boolean"}},
+            "required": ["different"],
+            "additionalProperties": false
+        }),
+        ToolEffectClass::LocalMutation,
+        vec![Ok(ToolOutput {
+            content: json!({"saved": "changed-beta"}),
+        })],
+    ));
+    let mut changed_registry = ToolRegistry::new();
+    changed_registry.register(alpha.clone()).into_valid();
+    changed_registry.register(changed_beta.clone()).into_valid();
+    let reopened = Engine::new(
+        ledger.clone(),
+        payloads,
+        Arc::new(ScriptedProvider::new(Vec::new())),
+        b"policy".to_vec(),
+        diagnostics.clone(),
+    )
+    .with_tools(Arc::new(changed_registry));
+    let response = respond_command(&submit, interaction_id, pending.interaction.request_hash);
+
+    let outcome = reopened.respond_interaction(&response).into_valid();
+
+    assert_eq!(outcome.termination.kind, RunTerminationKind::ToolFailure);
+    assert_eq!(
+        outcome.error.as_ref().map(|error| &error.code),
+        Some(&arcwise_contracts::ErrorCode::ToolArgumentInvalid)
+    );
+    assert_eq!(alpha.request_count(), 0);
+    assert_eq!(original_beta.request_count(), 0);
+    assert_eq!(changed_beta.request_count(), 0);
+    let events = ledger.replay(None, 600).into_valid();
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event.event, DomainEvent::ToolAttemptStarted { .. }))
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event.event, DomainEvent::ToolCallAborted { .. }))
+            .count(),
+        1
+    );
+    evidence_support::write_runtime_domain_evidence(
+        &["E2E-HITL-004"],
+        &events,
+        diagnostics.as_ref(),
+        &[outcome.run_id],
     )
     .into_valid();
 }
@@ -701,6 +966,15 @@ fn submit_command(text: &str) -> CommandEnvelope<SubmitTextCommand> {
             text: text.to_owned(),
         },
     }
+}
+
+fn text_argument_schema() -> serde_json::Value {
+    json!({
+        "type": "object",
+        "properties": {"text": {"type": "string"}},
+        "required": ["text"],
+        "additionalProperties": false
+    })
 }
 
 fn respond_command(

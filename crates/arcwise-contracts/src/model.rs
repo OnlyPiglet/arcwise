@@ -28,6 +28,27 @@ pub struct ModelRequest {
     pub turn_id: TurnId,
     pub snapshot_hash: Sha256Digest,
     pub inputs: Vec<ModelInput>,
+    #[serde(default)]
+    pub tool_results: Vec<ModelToolResult>,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelToolCall {
+    pub provider_call_id: String,
+    pub tool_name: String,
+    pub arguments: serde_json::Value,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelToolResult {
+    pub call_ref: CallRef,
+    pub provider_call_id: String,
+    pub tool_name: String,
+    pub arguments: serde_json::Value,
+    pub content: String,
+    pub content_hash: Sha256Digest,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
@@ -39,6 +60,9 @@ pub enum ModelDirective {
     ToolCall {
         tool_name: String,
         arguments: serde_json::Value,
+    },
+    ToolCalls {
+        calls: Vec<ModelToolCall>,
     },
 }
 

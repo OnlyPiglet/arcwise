@@ -1,0 +1,65 @@
+{
+  "schemaVersion": 1,
+  "scenarioId": "E2E-HITL-004",
+  "status": "passing",
+  "executionProfile": "runtime-hermetic",
+  "coverageLedgerHash": "1da4f432903af88018b280b430b2bb2246327251e5a336a66f4c177fa7bfc630",
+  "workspaceSourceHash": "fda0459a986f1df36a371399bc38a17ae801dbcb2951fdc6f44dd1eef945f029",
+  "requiredEvidence": [
+    "junit",
+    "ledger-summary",
+    "structured-log",
+    "trace"
+  ],
+  "observedEvidence": [
+    "junit",
+    "ledger-summary",
+    "structured-log",
+    "trace"
+  ],
+  "missingEvidence": [],
+  "targets": [
+    {
+      "package": "arcwise-runtime",
+      "testTarget": "e2e_hitl",
+      "testFunction": "multi_tool_permission_persists_every_call_and_resumes_the_batch_after_restart",
+      "sourcePath": "crates/arcwise-runtime/tests/e2e_hitl.rs",
+      "sourceHash": "79b51df741727cde0fb078b00361ac8f24afd45a82cf84c3ebd178e5a2e635d3",
+      "status": "passing",
+      "exitCode": 0,
+      "durationMs": 10136,
+      "stdoutHash": "4bb925aede9aec776699829ec73d25a8ab34631506fc2f3afc6fe05c11c7ded7",
+      "stderrHash": "dd69996f96599e6234be872c44e0bd840aab0c0c8a3a06bfd7297a47a193f985"
+    },
+    {
+      "package": "arcwise-runtime",
+      "testTarget": "e2e_hitl",
+      "testFunction": "changed_second_tool_in_approved_batch_prevents_every_dispatch",
+      "sourcePath": "crates/arcwise-runtime/tests/e2e_hitl.rs",
+      "sourceHash": "79b51df741727cde0fb078b00361ac8f24afd45a82cf84c3ebd178e5a2e635d3",
+      "status": "passing",
+      "exitCode": 0,
+      "durationMs": 137,
+      "stdoutHash": "ad123d63b49ec4c2175be9257641145c547815e8158763e9cf99d17932ffd4d8",
+      "stderrHash": "9c6c5071dd61e61352e0fc134c923c63624ac4da21a516c8ea5d41b2e8578dee"
+    }
+  ],
+  "targetEvidence": [
+    {
+      "path": "docs/e2e-evidence/targets/E2E-HITL-004/request-4c6c1ff9-e277-4397-a4e4-7bf986fe4030/E2E-HITL-004.json",
+      "sha256": "d6fa80f7f549449e54dc9d451e5d1fa627e8264db0dc5af499e9aefb94cdd78e"
+    },
+    {
+      "path": "docs/e2e-evidence/targets/E2E-HITL-004/request-4c6c1ff9-e277-4397-a4e4-7bf986fe4030/trace-E2E-HITL-004.json",
+      "sha256": "99fc1a8ff785803911b0a4832d87ac67b8edfa6cf890cb5ae2bfe29f85075d7d"
+    },
+    {
+      "path": "docs/e2e-evidence/targets/E2E-HITL-004/request-4c6c1ff9-e277-4397-a4e4-7bf986fe4030/structured-log-E2E-HITL-004.json",
+      "sha256": "877bd978da2df2ee3f9ed876099e90bc725693735aa2f9fbd60c1f854dc54880"
+    }
+  ],
+  "junit": {
+    "path": "docs/e2e-evidence/aggregate/junit-E2E-HITL-004.xml",
+    "sha256": "4c09f7d6c9bcd7ecb8c618d813291c62a92ceb7b74202cdf0f7204945e164d99"
+  }
+}

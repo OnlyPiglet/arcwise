@@ -1,8 +1,9 @@
 use arcwise_contracts::{
-    ActorRef, CheckpointRef, ContinuationReason, ContinuationRef, EventId,
-    ExternalSideEffectStatus, MessageId, ModelUsage, ResolvedRunBudgets, RunId, RunSnapshot,
-    RunStatus, RunTermination, RunTerminationKind, Sha256Digest, TextRange, ThreadId, Timestamp,
-    TurnId,
+    ActorRef, CallRef, CheckpointRef, ContinuationReason, ContinuationRef, EventId,
+    ExternalSideEffectStatus, InteractionId, InteractionKind, MessageId, ModelUsage,
+    PendingInteraction, ResolvedRunBudgets, RunId, RunSnapshot, RunStatus, RunTermination,
+    RunTerminationKind, Sha256Digest, TextRange, ThreadId, Timestamp, ToolEffectClass,
+    ToolPermissionScope, TurnId,
 };
 
 #[test]
@@ -61,6 +62,46 @@ fn public_contracts_use_stable_camel_case_fields() {
 
     assert_eq!(value["startCodePoint"], 1);
     assert_eq!(value["endCodePoint"], 3);
+}
+
+#[test]
+fn pending_interaction_accepts_the_legacy_single_permission_scope_field() {
+    let scope = ToolPermissionScope {
+        tool_name: "write_note".to_owned(),
+        effect_class: ToolEffectClass::LocalMutation,
+        argument_hash: Sha256Digest::hash_bytes(br#"{"text":"legacy"}"#),
+    };
+    let current = PendingInteraction {
+        interaction_id: InteractionId::parse("interaction-legacy").into_valid(),
+        thread_id: ThreadId::parse("thread-legacy").into_valid(),
+        run_id: RunId::parse("run-legacy").into_valid(),
+        turn_id: TurnId::parse("turn-legacy").into_valid(),
+        checkpoint_ref: CheckpointRef::parse("checkpoint-legacy").into_valid(),
+        checkpoint_sequence: 7,
+        kind: InteractionKind::ToolPermission,
+        tool_call_refs: vec![CallRef::parse("call-legacy").into_valid()],
+        permission_scopes: vec![scope.clone()],
+        requested_from: ActorRef::User {
+            subject_id: "local-user".to_owned(),
+        },
+        expires_at: None,
+        request_hash: Sha256Digest::hash_bytes(b"legacy-request"),
+    };
+    let mut legacy = serde_json::to_value(current).into_valid();
+    let object = legacy
+        .as_object_mut()
+        .ok_or("PendingInteraction must serialize as an object")
+        .into_valid();
+    object.remove("permissionScopes");
+    object.insert(
+        "permissionScope".to_owned(),
+        serde_json::to_value(&scope).into_valid(),
+    );
+
+    let decoded: PendingInteraction = serde_json::from_value(legacy).into_valid();
+
+    assert_eq!(decoded.permission_scopes, vec![scope]);
+    assert_eq!(decoded.tool_call_refs[0].as_str(), "call-legacy");
 }
 
 #[test]

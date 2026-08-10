@@ -25,7 +25,7 @@ Arcwise 是一个 provenance-first 专家工作框架。它用 Expert 组合 LLM
 
 “开源版只有 TUI”不意味着核心 Runtime 闭源。为了让 TUI 可审计、可扩展并形成 Tool/Skill/LLM 生态，Runtime、SDK、扩展协议、Provenance、Session 和 wire protocol 必须公开。商业差异来自桌面体验、原生系统集成、商业服务和可选私有能力包，而不是私有分叉的 Agent Loop。
 
-当前实现已通过公共 Runtime 最小文本闭环，并启用 Phase 1 的可靠重试、外部结果处理和带可操作 TUI 的单 Tool 权限确认切片；多 ToolCall、完整权限范围、Desktop 确认界面、完整 Artifact sealing、Context、Sandbox、Voice、Team 和闭源 macOS UI 仍按后续纵向切片启用。后续切片已经确认的公共合同用于约束将来实现和 E2E，不授权提前创建空 crate、占位协议或未验证界面；Windows 的细节协议仍留到对应切片再确认。
+当前实现已通过公共 Runtime 最小文本闭环，并启用 Phase 1 的可靠重试、外部结果处理、单次 Model 响应的有序多 ToolCall，以及带可操作 TUI 和重启恢复的单项/同风险批量权限确认切片；下一轮 Model 再次请求 Tool、完整权限范围、Desktop 确认界面、完整 Artifact sealing、Context、Sandbox、Voice、Team 和闭源 macOS UI 仍按后续纵向切片启用。后续切片已经确认的公共合同用于约束将来实现和 E2E，不授权提前创建空 crate、占位协议或未验证界面；Windows 的细节协议仍留到对应切片再确认。
 
 实时语音是公共 Runtime 能力、不是 Desktop 私有 Agent Loop。公共核心定义 Voice Session、STT/TTS Provider、阶段播报、打断和语音 Provenance；闭源 macOS 客户端只实现原生麦克风、扬声器、权限与交互界面。开启语音后，Runtime 在每个已确认的执行阶段生成一段额外的可追溯短总结，校验后交给 TTS 播放；不会逐 token 朗读未验证内容。
 
@@ -1533,6 +1533,8 @@ provider token/chunk 先通过有界 transient channel 驱动低延迟 UI；它�
 
 Phase 1 当前实现对首次 Model call、恢复 continuation 和 Tool 完成后的 Model call 使用同一套有限重试路径。每次重试复用完全相同的 `ModelRequest`、call ref、snapshot hash、输入和 request hash，只更换 attempt ID；任一 durable stream delta 已被采用后禁止自动重试。失败、成功和 Runtime 恢复中止分别写入 `model.attempt.failed`、`completed` 或 `aborted`，逻辑 Model call 与 Run 必须在活动 attempt 闭合后才能终止。
 
+`ModelDirective::ToolCalls` 保存 provider 返回的稳定调用顺序，每项包含非空且批次内唯一的 `provider_call_id`、Tool 名称和结构化参数。Runtime 为每项生成独立逻辑 call ref，并在任何 dispatch 前解析整批 Tool 和参数 schema；任一项无效时整批保持未执行。当前实现按固定顺序执行已获准调用，避免并发修改共享状态；每项拥有独立 `tool.call.started -> attempt* -> call terminal`、结果 payload 和 Observation lineage。全部成功后，下一次 `ModelRequest.tool_results` 同时携带每项逻辑 call ref、provider call ID、Tool 名称、原参数、结果和内容 hash；OpenAI-compatible adapter 据此先还原 assistant tool calls，再发送带对应 `tool_call_id` 的 Tool result message，不能靠数组位置或 Tool 名称猜测关联。多个 Observation 先汇成有真实父边的输入节点，再作为最终生成的 lineage parent。若后项执行失败或停止，Run termination 必须汇总并引用此前已完成、当前和已持久化待执行的全部相关调用及副作用状态；已持久化但尚未 dispatch 的后续调用以明确 `not_dispatched` 终态闭合，不能让已终止 Run 留下悬空 ToolCall，也不能用后项状态覆盖前项已经发生的影响。当前只激活一次 Tool-call 响应轮；下一次 Model 响应再次请求 Tool 会明确以 `PHASE1_TOOL_ROUND_LIMIT` 失败，不伪装成完成。
+
 `ModelUsage` 将 token 计数和 cost 分别表示为已知值或未知。OpenAI-compatible provider 返回 token usage 时记录准确 token，但没有价格结算信息时 cost 保持未知；在 usage 返回前中断则两者都未知，禁止写成零。有限 token/cost 预算只有在已用量与下一 attempt 预留都可证明不超限时才允许重试；任一受约束维度未知、溢出或超限都在 dispatch 前按 typed budget termination 失败关闭。
 
 ```rust
@@ -1668,13 +1670,13 @@ pub struct PendingInteraction {
 }
 ```
 
-当前 Phase 1 已通过 `E2E-HITL-001/002/003` 激活单 Tool 权限确认链。默认 Runtime policy 允许 `ReadOnly` Tool，`LocalMutation`、幂等外部修改和非幂等外部修改返回 `ask`；policy 直接返回 `deny` 时立即终止，既不创建 interaction，也不开始 Tool attempt。`ask` 把原始参数以 `PayloadPurpose::ToolIntent` 加密封存，并在一个 Ledger transaction 中提交 ModelCall 完成、意图 lineage、Run 等待状态、ToolCall 与 `interaction.requested`；其中 request event 的真实 scope sequence 就是 checkpoint sequence。公共 projection v4 从 Ledger 确定性给出 interaction 的 pending/responded/cancelled/expired 状态。
+当前 Phase 1 已通过 `E2E-HITL-001/002/003/004` 激活单项和同风险多 ToolCall 权限确认链。默认 Runtime policy 允许 `ReadOnly` Tool，`LocalMutation`、幂等外部修改和非幂等外部修改返回 `ask`；policy 直接返回 `deny` 时立即终止，既不创建 interaction，也不开始 Tool attempt。`ask` 把包含每项 provider call ID、逻辑 call ref、Tool 名称和原始参数的批次以 `PayloadPurpose::ToolIntent` 加密封存，并在一个 Ledger transaction 中提交 ModelCall 完成、每项意图 lineage、Run 等待状态、每个 ToolCall 与一个 `interaction.requested`；其中 request event 的真实 scope sequence 就是 checkpoint sequence。公共 projection 从 Ledger 确定性给出 interaction 的 pending/responded/cancelled/expired 状态。批准时先核对整批 payload hash、逐项参数 hash、注册 schema、effect class 和 provider/call 关联，任一项失效都会在首次 dispatch 前结束整批；批准只产生一次 `interaction.responded`，随后每项仍有独立 attempt 和终态。
 
 批准时 Runtime 重新读取并校验参数 purpose/hash、request hash、responder、Session/Thread、checkpoint、Run 等待状态、当前 Tool schema 和原 permission scope；`interaction.responded(allow)` 与首次 `tool.attempt.started` 原子提交，然后恢复同一个 Run。相同响应命令按 command idempotency 返回同一结果，另一条响应不能再次消费 interaction 或重复 dispatch。Tool schema 或 effect/outcome-query scope 变化会消费这次 allow 并以明确失败终止，不能把旧批准留成可重复尝试的 pending 请求。拒绝、取消、Runtime 过期和等待期间停止分别写准确的 interaction、Tool 与 Run 终态；Runtime policy 求值失败也会 fail closed 并闭合 Run/诊断。恢复扫描保留仍有合法 pending interaction 的 waiting Run，不把它误终止为重启中断。
 
 TUI 把 `InteractionPending` 作为可操作结果而不是普通 Runtime 错误。它显示 Tool 名称、影响类型和参数内容 hash，锁定 Composer，并提供 allow、deny、cancel 键盘动作；响应失败时保留同一待处理请求和可见错误。启动时 TUI 从公共 Runtime 查询当前 Thread 的已提交请求并恢复界面，不伪造一条历史用户消息；读取失败或同一 Thread 出现多个待处理请求时直接失败，不能打开一个无法继续的空界面。客户端只提交带原 interaction ID、request hash 和本地用户身份的响应命令，是否可继续仍由 Runtime 校验和提交。
 
-这一切片仍只支持单个 ToolCall 的逐次确认。参数编辑产生新 revision、Session/Workspace 授权时长和范围、同风险批量确认、external execution 结果录入、真实 wall-clock TTL scheduler 尚未实现；当前 `expire_interaction` 是 Runtime 的显式确定性过期动作。Desktop 确认 sheet 仍属于 Phase 2。因此不能把当前切片表述为完整 HITL 产品体验已完成。
+这一切片支持单项确认，以及同一 Model 响应内、effect class 相同且全部需要询问的批量确认；TUI 会逐项显示 Tool、影响类型和参数 hash。它还不支持在批次中取消选择单项、混合不同风险或不同权限决定、编辑参数并创建新 revision、Session/Workspace 授权时长和范围、external execution 结果录入、真实 wall-clock TTL scheduler；当前 `expire_interaction` 是 Runtime 的显式确定性过期动作。Desktop 确认 sheet 仍属于 Phase 2。因此不能把当前切片表述为完整 HITL 产品体验已完成。
 
 - `interaction.respond` 必须携带 interaction ID、request hash、逐个 call 的决策/结果和 responder identity；未知、过期、重复或越权响应失败；
 - 批准只对原始参数 hash 有效。用户编辑参数时创建新的 ToolCall revision，并重新执行 schema、policy、Sandbox 和 provenance 检查；
@@ -3847,7 +3849,7 @@ Arcwise 将端到端自动化作为纵向切片和发布的强制门禁。规范
 - 完成 Runtime Base Agent Policy 装配和 hash；
 - 保持公共 Rust command/event interface 可由 TUI 进程内调用；helper transport 延后到 Desktop 切片，不为路线图预建空进程边界。
 
-当前已激活并通过 `E2E-RETRY-001/002` 与 `E2E-HITL-001/002/003` 的纵向切片包括：Model/Tool 有限重试、逐 attempt 终态和诊断、用量未知的诚实表达、token/cost/deadline fail-closed 门禁、外部副作用 `outcome_unknown` 的查询/人工补录/放弃/恢复，以及单 Tool 的持久逐次权限确认、checkpoint resume 和 TUI 确认界面。多 ToolCall、完整授权范围与 Desktop 确认界面、参数 revision、Artifact sealing、真实隔离 Tool 等其余项目仍未激活，不能因 Phase 1 已进入实施就声称完成。
+当前已激活并通过 `E2E-RETRY-001/002`、`E2E-TOOL-001` 与 `E2E-HITL-001/002/003/004` 的纵向切片包括：Model/Tool 有限重试、逐 attempt 终态和诊断、用量未知的诚实表达、token/cost/deadline fail-closed 门禁、外部副作用 `outcome_unknown` 的查询/人工补录/放弃/恢复、单次 Model 响应内多 ToolCall 的整批预检查与逐项 call/result/lineage 关联，以及单项/同风险批次的持久权限确认、checkpoint resume 和 TUI 逐项确认界面。下一轮 Model 再次请求 Tool、完整授权范围与 Desktop 确认界面、批次逐项取消选择、参数 revision、Artifact sealing、真实隔离 Tool 等其余项目仍未激活，不能因 Phase 1 已进入实施就声称完成。
 
 验收：带多个 ToolCall 和一次 `ask -> pause -> restart -> resume` 的 Run 可重放；重复 command 幂等；外部副作用结果未知时显式停在 `outcome_unknown`；published deliverable 的 origin coverage 完整。
 

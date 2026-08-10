@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fmt,
     io::{BufRead, BufReader},
     sync::{
@@ -14,7 +14,7 @@ use std::{
 
 use arcwise_contracts::{
     ModelDirective, ModelFailure, ModelInputRole, ModelRequest, ModelResponse, ModelStreamEvent,
-    ModelUsage,
+    ModelToolCall, ModelUsage,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -216,19 +216,7 @@ impl ModelProvider for OpenAiCompatibleProvider {
             model: self.model.clone(),
             stream: false,
             stream_options: None,
-            messages: request
-                .inputs
-                .iter()
-                .map(|input| OpenAiMessage {
-                    role: match input.role {
-                        ModelInputRole::System => "system",
-                        ModelInputRole::User => "user",
-                        ModelInputRole::Assistant => "assistant",
-                        ModelInputRole::Tool => "tool",
-                    },
-                    content: input.content.clone(),
-                })
-                .collect(),
+            messages: openai_messages(request)?,
         };
         let client = self.client.clone();
         let endpoint = self.endpoint.clone();
@@ -288,19 +276,7 @@ impl ModelProvider for OpenAiCompatibleProvider {
             stream_options: Some(OpenAiStreamOptions {
                 include_usage: true,
             }),
-            messages: request
-                .inputs
-                .iter()
-                .map(|input| OpenAiMessage {
-                    role: match input.role {
-                        ModelInputRole::System => "system",
-                        ModelInputRole::User => "user",
-                        ModelInputRole::Assistant => "assistant",
-                        ModelInputRole::Tool => "tool",
-                    },
-                    content: input.content.clone(),
-                })
-                .collect(),
+            messages: openai_messages(request)?,
         };
         let client = self.client.clone();
         let endpoint = self.endpoint.clone();
@@ -516,8 +492,16 @@ struct OpenAiStreamState {
     provider_request_id: Option<String>,
     started: bool,
     content: String,
+    tool_calls: BTreeMap<u64, OpenAiStreamToolCallState>,
     usage: ModelUsage,
     finish_seen: bool,
+}
+
+#[derive(Default)]
+struct OpenAiStreamToolCallState {
+    id: Option<String>,
+    name: Option<String>,
+    arguments: String,
 }
 
 fn process_openai_sse_data(
@@ -540,15 +524,14 @@ fn process_openai_sse_data(
                 "model stream has no request identifier",
             )
         })?;
+        let directive = finish_stream_directive(state)?;
         send_stream_event(
             sender,
             state.provider_request_id.clone(),
             ModelStreamEvent::Completed {
                 response: ModelResponse {
                     provider_request_id,
-                    directive: ModelDirective::FinalText {
-                        content: state.content.clone(),
-                    },
+                    directive,
                     usage: state.usage,
                 },
             },
@@ -607,12 +590,20 @@ fn process_openai_sse_data(
     let Some(choice) = chunk.choices.into_iter().next() else {
         return Ok(false);
     };
+    if state.finish_seen && (choice.delta.content.is_some() || !choice.delta.tool_calls.is_empty())
+    {
+        return Err(stream_protocol_failure(
+            state,
+            "MODEL_STREAM_DELTA_AFTER_FINISH",
+            "model stream returned a delta after its finish reason",
+        ));
+    }
     if let Some(content) = choice.delta.content {
-        if state.finish_seen {
+        if !state.tool_calls.is_empty() {
             return Err(stream_protocol_failure(
                 state,
-                "MODEL_STREAM_CONTENT_AFTER_FINISH",
-                "model stream returned content after its finish reason",
+                "MODEL_STREAM_DIRECTIVE_MIXED",
+                "model stream mixed final text with Tool calls",
             ));
         }
         if !content.is_empty() {
@@ -624,8 +615,58 @@ fn process_openai_sse_data(
             )?;
         }
     }
+    if !choice.delta.tool_calls.is_empty() {
+        if !state.content.is_empty() {
+            return Err(stream_protocol_failure(
+                state,
+                "MODEL_STREAM_DIRECTIVE_MIXED",
+                "model stream mixed final text with Tool calls",
+            ));
+        }
+        for delta in choice.delta.tool_calls {
+            if delta.kind.as_deref().is_some_and(|kind| kind != "function") {
+                return Err(stream_protocol_failure(
+                    state,
+                    "MODEL_STREAM_TOOL_CALL_INVALID",
+                    "model stream returned an invalid Tool call type",
+                ));
+            }
+            let call = state.tool_calls.entry(delta.index).or_default();
+            if let Some(id) = delta.id {
+                if id.is_empty() || call.id.as_ref().is_some_and(|current| current != &id) {
+                    return Err(stream_protocol_failure(
+                        state,
+                        "MODEL_STREAM_TOOL_CALL_CHANGED",
+                        "model stream changed a Tool call identifier",
+                    ));
+                }
+                call.id = Some(id);
+            }
+            if let Some(function) = delta.function {
+                if let Some(name) = function.name {
+                    if name.is_empty() || call.name.as_ref().is_some_and(|current| current != &name)
+                    {
+                        return Err(stream_protocol_failure(
+                            state,
+                            "MODEL_STREAM_TOOL_CALL_CHANGED",
+                            "model stream changed a Tool call name",
+                        ));
+                    }
+                    call.name = Some(name);
+                }
+                if let Some(arguments) = function.arguments {
+                    call.arguments.push_str(&arguments);
+                }
+            }
+        }
+    }
     if let Some(finish_reason) = choice.finish_reason {
-        if state.finish_seen || finish_reason != "stop" {
+        let valid_reason = if state.tool_calls.is_empty() {
+            finish_reason == "stop" && !state.content.is_empty()
+        } else {
+            finish_reason == "tool_calls" && state.content.is_empty()
+        };
+        if state.finish_seen || !valid_reason {
             return Err(stream_protocol_failure(
                 state,
                 "MODEL_STREAM_FINISH_REASON_INVALID",
@@ -635,6 +676,71 @@ fn process_openai_sse_data(
         state.finish_seen = true;
     }
     Ok(false)
+}
+
+fn finish_stream_directive(state: &OpenAiStreamState) -> Result<ModelDirective, ModelFailure> {
+    if state.tool_calls.is_empty() {
+        if state.content.is_empty() {
+            return Err(stream_protocol_failure(
+                state,
+                "MODEL_STREAM_DIRECTIVE_MISSING",
+                "model stream completed without final text or Tool calls",
+            ));
+        }
+        return Ok(ModelDirective::FinalText {
+            content: state.content.clone(),
+        });
+    }
+
+    let mut provider_call_ids = BTreeSet::new();
+    let mut calls = Vec::with_capacity(state.tool_calls.len());
+    for (expected_index, (index, call)) in state.tool_calls.iter().enumerate() {
+        if *index != expected_index as u64 {
+            return Err(stream_protocol_failure(
+                state,
+                "MODEL_STREAM_TOOL_CALL_SEQUENCE_INVALID",
+                "model stream Tool call indexes are not contiguous",
+            ));
+        }
+        let id = call.id.clone().filter(|id| !id.is_empty()).ok_or_else(|| {
+            stream_protocol_failure(
+                state,
+                "MODEL_STREAM_TOOL_CALL_INVALID",
+                "model stream Tool call has no identifier",
+            )
+        })?;
+        let name = call
+            .name
+            .clone()
+            .filter(|name| !name.is_empty())
+            .ok_or_else(|| {
+                stream_protocol_failure(
+                    state,
+                    "MODEL_STREAM_TOOL_CALL_INVALID",
+                    "model stream Tool call has no name",
+                )
+            })?;
+        if !provider_call_ids.insert(id.clone()) {
+            return Err(stream_protocol_failure(
+                state,
+                "MODEL_STREAM_TOOL_CALL_DUPLICATED",
+                "model stream repeated a Tool call identifier",
+            ));
+        }
+        let arguments = serde_json::from_str(&call.arguments).map_err(|_| {
+            stream_protocol_failure(
+                state,
+                "MODEL_STREAM_TOOL_ARGUMENTS_INVALID",
+                "model stream returned invalid Tool arguments",
+            )
+        })?;
+        calls.push(ModelToolCall {
+            provider_call_id: id,
+            tool_name: name,
+            arguments,
+        });
+    }
+    Ok(ModelDirective::ToolCalls { calls })
 }
 
 fn send_stream_event(
@@ -690,6 +796,75 @@ fn map_stream_read_error(
     }
 }
 
+fn openai_messages(request: &ModelRequest) -> Result<Vec<OpenAiMessage>, ModelFailure> {
+    let mut messages: Vec<_> = request
+        .inputs
+        .iter()
+        .map(|input| OpenAiMessage {
+            role: match input.role {
+                ModelInputRole::System => "system",
+                ModelInputRole::User => "user",
+                ModelInputRole::Assistant => "assistant",
+                ModelInputRole::Tool => "tool",
+            },
+            content: Some(input.content.clone()),
+            tool_calls: None,
+            tool_call_id: None,
+        })
+        .collect();
+    if request.tool_results.is_empty() {
+        return Ok(messages);
+    }
+
+    let mut provider_call_ids = BTreeSet::new();
+    let mut calls = Vec::with_capacity(request.tool_results.len());
+    for result in &request.tool_results {
+        if result.provider_call_id.is_empty()
+            || result.tool_name.is_empty()
+            || !provider_call_ids.insert(result.provider_call_id.clone())
+            || arcwise_contracts::Sha256Digest::hash_bytes(result.content.as_bytes())
+                != result.content_hash
+        {
+            return Err(ModelFailure {
+                provider_request_id: None,
+                stable_code: "MODEL_TOOL_RESULT_INVALID".to_owned(),
+                safe_summary: "model request contains an invalid Tool result association"
+                    .to_owned(),
+                retryable: false,
+                usage: ModelUsage::default(),
+            });
+        }
+        let arguments = serde_json::to_string(&result.arguments).map_err(|_| ModelFailure {
+            provider_request_id: None,
+            stable_code: "MODEL_TOOL_ARGUMENTS_INVALID".to_owned(),
+            safe_summary: "model request contains Tool arguments that cannot be encoded".to_owned(),
+            retryable: false,
+            usage: ModelUsage::default(),
+        })?;
+        calls.push(OpenAiRequestToolCall {
+            id: result.provider_call_id.clone(),
+            kind: "function",
+            function: OpenAiRequestFunctionCall {
+                name: result.tool_name.clone(),
+                arguments,
+            },
+        });
+    }
+    messages.push(OpenAiMessage {
+        role: "assistant",
+        content: None,
+        tool_calls: Some(calls),
+        tool_call_id: None,
+    });
+    messages.extend(request.tool_results.iter().map(|result| OpenAiMessage {
+        role: "tool",
+        content: Some(result.content.clone()),
+        tool_calls: None,
+        tool_call_id: Some(result.provider_call_id.clone()),
+    }));
+    Ok(messages)
+}
+
 fn send_openai_request(
     client: &reqwest::blocking::Client,
     endpoint: reqwest::Url,
@@ -743,13 +918,6 @@ fn send_openai_request(
             retryable: false,
             usage: ModelUsage::default(),
         })?;
-    let content = choice.message.content.ok_or_else(|| ModelFailure {
-        provider_request_id: nonempty(response.id.clone()).or(header_request_id.clone()),
-        stable_code: "MODEL_RESPONSE_CONTENT_MISSING".to_owned(),
-        safe_summary: "model provider response has no text content".to_owned(),
-        retryable: false,
-        usage: ModelUsage::default(),
-    })?;
     let provider_request_id =
         nonempty(response.id)
             .or(header_request_id)
@@ -760,13 +928,80 @@ fn send_openai_request(
                 retryable: false,
                 usage: ModelUsage::default(),
             })?;
+    let directive = map_openai_response_message(choice.message, &provider_request_id)?;
     Ok(ModelResponse {
         provider_request_id,
-        directive: ModelDirective::FinalText { content },
+        directive,
         usage: response.usage.map_or_else(ModelUsage::default, |usage| {
             ModelUsage::tokens_known(usage.prompt_tokens, usage.completion_tokens)
         }),
     })
+}
+
+fn map_openai_response_message(
+    message: OpenAiResponseMessage,
+    provider_request_id: &str,
+) -> Result<ModelDirective, ModelFailure> {
+    let content = message.content.filter(|content| !content.is_empty());
+    if content.is_some() && !message.tool_calls.is_empty() {
+        return Err(model_response_protocol_failure(
+            provider_request_id,
+            "MODEL_RESPONSE_DIRECTIVE_MIXED",
+            "model provider mixed final text with Tool calls",
+        ));
+    }
+    if let Some(content) = content {
+        return Ok(ModelDirective::FinalText { content });
+    }
+    if message.tool_calls.is_empty() {
+        return Err(model_response_protocol_failure(
+            provider_request_id,
+            "MODEL_RESPONSE_DIRECTIVE_MISSING",
+            "model provider response has neither final text nor Tool calls",
+        ));
+    }
+    let mut provider_call_ids = BTreeSet::new();
+    let mut calls = Vec::with_capacity(message.tool_calls.len());
+    for call in message.tool_calls {
+        if call.kind != "function"
+            || call.id.is_empty()
+            || call.function.name.is_empty()
+            || !provider_call_ids.insert(call.id.clone())
+        {
+            return Err(model_response_protocol_failure(
+                provider_request_id,
+                "MODEL_RESPONSE_TOOL_CALL_INVALID",
+                "model provider returned an invalid Tool call",
+            ));
+        }
+        let arguments = serde_json::from_str(&call.function.arguments).map_err(|_| {
+            model_response_protocol_failure(
+                provider_request_id,
+                "MODEL_RESPONSE_TOOL_ARGUMENTS_INVALID",
+                "model provider returned invalid Tool arguments",
+            )
+        })?;
+        calls.push(ModelToolCall {
+            provider_call_id: call.id,
+            tool_name: call.function.name,
+            arguments,
+        });
+    }
+    Ok(ModelDirective::ToolCalls { calls })
+}
+
+fn model_response_protocol_failure(
+    provider_request_id: &str,
+    stable_code: &str,
+    safe_summary: &str,
+) -> ModelFailure {
+    ModelFailure {
+        provider_request_id: Some(provider_request_id.to_owned()),
+        stable_code: stable_code.to_owned(),
+        safe_summary: safe_summary.to_owned(),
+        retryable: false,
+        usage: ModelUsage::default(),
+    }
 }
 
 fn map_request_error(error: reqwest::Error) -> ModelFailure {
@@ -821,7 +1056,26 @@ struct OpenAiStreamOptions {
 #[derive(Clone, Debug, Serialize)]
 struct OpenAiMessage {
     role: &'static str,
-    content: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    content: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_calls: Option<Vec<OpenAiRequestToolCall>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_call_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct OpenAiRequestToolCall {
+    id: String,
+    #[serde(rename = "type")]
+    kind: &'static str,
+    function: OpenAiRequestFunctionCall,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct OpenAiRequestFunctionCall {
+    name: String,
+    arguments: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -839,6 +1093,22 @@ struct OpenAiChoice {
 #[derive(Debug, Deserialize)]
 struct OpenAiResponseMessage {
     content: Option<String>,
+    #[serde(default)]
+    tool_calls: Vec<OpenAiResponseToolCall>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OpenAiResponseToolCall {
+    id: String,
+    #[serde(rename = "type")]
+    kind: String,
+    function: OpenAiResponseFunctionCall,
+}
+
+#[derive(Debug, Deserialize)]
+struct OpenAiResponseFunctionCall {
+    name: String,
+    arguments: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -858,6 +1128,23 @@ struct OpenAiStreamChoice {
 #[derive(Debug, Deserialize)]
 struct OpenAiStreamDelta {
     content: Option<String>,
+    #[serde(default)]
+    tool_calls: Vec<OpenAiStreamToolCallDelta>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OpenAiStreamToolCallDelta {
+    index: u64,
+    id: Option<String>,
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    function: Option<OpenAiStreamFunctionDelta>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OpenAiStreamFunctionDelta {
+    name: Option<String>,
+    arguments: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -883,6 +1170,7 @@ pub enum OpenAiCompatibleConfigError {
 #[derive(Debug)]
 pub struct ScriptedProvider {
     invocations: Mutex<VecDeque<ScriptedInvocation>>,
+    requests: Mutex<Vec<ModelRequest>>,
     request_count: AtomicUsize,
 }
 
@@ -919,6 +1207,7 @@ impl ScriptedProvider {
                     .map(ScriptedInvocation::Complete)
                     .collect(),
             ),
+            requests: Mutex::new(Vec::new()),
             request_count: AtomicUsize::new(0),
         }
     }
@@ -932,6 +1221,7 @@ impl ScriptedProvider {
                     .map(ScriptedInvocation::Stream)
                     .collect(),
             ),
+            requests: Mutex::new(Vec::new()),
             request_count: AtomicUsize::new(0),
         }
     }
@@ -940,12 +1230,25 @@ impl ScriptedProvider {
     pub fn request_count(&self) -> usize {
         self.request_count.load(Ordering::Relaxed)
     }
+
+    pub fn recorded_requests(&self) -> Result<Vec<ModelRequest>, ModelFailure> {
+        self.requests
+            .lock()
+            .map(|requests| requests.clone())
+            .map_err(|_| ModelFailure {
+                provider_request_id: None,
+                stable_code: "PROVIDER_STATE_CORRUPT".to_owned(),
+                safe_summary: "scripted provider request history is unavailable".to_owned(),
+                retryable: false,
+                usage: ModelUsage::default(),
+            })
+    }
 }
 
 impl ModelProvider for ScriptedProvider {
     fn complete(
         &self,
-        _request: &ModelRequest,
+        request: &ModelRequest,
         cancellation: &CancellationToken,
     ) -> Result<ModelResponse, ModelFailure> {
         if cancellation.is_cancelled() {
@@ -957,6 +1260,7 @@ impl ModelProvider for ScriptedProvider {
                 usage: ModelUsage::default(),
             });
         }
+        self.record_request(request)?;
         self.request_count.fetch_add(1, Ordering::Relaxed);
         let invocation = self.next_invocation()?;
         match invocation {
@@ -973,12 +1277,13 @@ impl ModelProvider for ScriptedProvider {
 
     fn stream(
         &self,
-        _request: &ModelRequest,
+        request: &ModelRequest,
         cancellation: &CancellationToken,
     ) -> Result<Box<dyn ModelEventStream>, ModelFailure> {
         if cancellation.is_cancelled() {
             return Err(cancelled_before_dispatch());
         }
+        self.record_request(request)?;
         self.request_count.fetch_add(1, Ordering::Relaxed);
         match self.next_invocation()? {
             ScriptedInvocation::Complete(response) => {
@@ -992,6 +1297,20 @@ impl ModelProvider for ScriptedProvider {
 }
 
 impl ScriptedProvider {
+    fn record_request(&self, request: &ModelRequest) -> Result<(), ModelFailure> {
+        self.requests
+            .lock()
+            .map_err(|_| ModelFailure {
+                provider_request_id: None,
+                stable_code: "PROVIDER_STATE_CORRUPT".to_owned(),
+                safe_summary: "scripted provider request history is unavailable".to_owned(),
+                retryable: false,
+                usage: ModelUsage::default(),
+            })?
+            .push(request.clone());
+        Ok(())
+    }
+
     fn next_invocation(&self) -> Result<ScriptedInvocation, ModelFailure> {
         let mut invocations = self.invocations.lock().map_err(|_| ModelFailure {
             provider_request_id: None,

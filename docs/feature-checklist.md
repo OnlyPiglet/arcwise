@@ -189,6 +189,7 @@ ExpertTeam 是多个 Expert 的受控协作编排，拥有 Coordinator、成员�
 - [ ] `TOOL-008` 首批内置文件读取/搜索、受控原子文件修改、隔离命令和网页/API 工具
 - [ ] `TOOL-009` 第三方可执行 Tool 仅通过 Sandbox worker 中的 versioned WIT/WASI 或独立进程协议运行；禁止动态库进入 Runtime 权威进程
 - [ ] `TOOL-010` Tool effect class、稳定 idempotency key、逐 attempt 外部影响状态和 outcome_unknown 安全重试门禁
+- [x] `TOOL-011` 单次 Model 响应的有序多 ToolCall、整批预检查、逐调用 provider/call/result 关联和共同回送
 - [ ] `SKILL-001` Skill 列表、搜索、详情和版本
 - [ ] `SKILL-002` manifest、instructions 和 content hash；Skill 是声明式资源，本身没有代码执行权
 - [ ] `SKILL-003` allowed Tools 和 required capabilities
@@ -211,6 +212,7 @@ ExpertTeam 是多个 Expert 的受控协作编排，拥有 Coordinator、成员�
 - [ ] `HITL-012` 授权工作区读取默认允许；写入、联网和隔离执行默认询问
 - [ ] `HITL-013` 普通授权限本次/当前会话/当前工作区，高风险外部动作只允许逐次确认
 - [ ] `HITL-014` 同风险明确范围批量确认、逐项取消选择和范围变化后重新确认
+- [x] `HITL-015` 同风险多 ToolCall 整批确认保存全部逐项范围，并在进程重启后恢复原批次一次性消费
 
 ## 9. Sandbox
 

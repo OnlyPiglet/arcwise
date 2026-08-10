@@ -1,0 +1,79 @@
+{
+  "scenarioId": "E2E-OBS-001",
+  "structuredLogRecordCount": 3,
+  "log": {
+    "schemaVersion": 1,
+    "records": [
+      {
+        "diagnosticId": "diagnostic-da0b8905-dc8d-4185-984d-dbbcc786a0b8",
+        "traceId": "trace-e2e-obs-002",
+        "parentDiagnosticId": null,
+        "operationKind": "model_attempt",
+        "stage": "external_call",
+        "status": "succeeded",
+        "scenarioId": "E2E-OBS-001",
+        "threadId": "thread-c728af69-2d6b-4876-98a2-6ed8588329ac",
+        "runId": "run-88e7ad87-6e41-4e85-9656-e2c2a190d4a0",
+        "turnId": "turn-76f8644e-7230-4c9d-b8e7-33842926453b",
+        "callRef": "call-f1e84ac9-e272-4271-bfbb-af27215659a7",
+        "causationCommandId": "command-b15b12d9-a0b7-43ef-afeb-35fbe0e0bea3",
+        "ledgerEventRefs": [
+          "event-6f5b1dee-3fd6-420c-a692-b0305add21ad"
+        ],
+        "startedAt": 1,
+        "endedAt": 9,
+        "attempt": 1,
+        "errorCode": null,
+        "failureClass": null,
+        "externalEffectState": null
+      },
+      {
+        "diagnosticId": "diagnostic-599cc8f9-ff5e-472a-9017-2697e7e7c4f5",
+        "traceId": "trace-e2e-obs-002",
+        "parentDiagnosticId": "diagnostic-da0b8905-dc8d-4185-984d-dbbcc786a0b8",
+        "operationKind": "tool_validation",
+        "stage": "preflight",
+        "status": "succeeded",
+        "scenarioId": "E2E-OBS-001",
+        "threadId": "thread-c728af69-2d6b-4876-98a2-6ed8588329ac",
+        "runId": "run-88e7ad87-6e41-4e85-9656-e2c2a190d4a0",
+        "turnId": "turn-76f8644e-7230-4c9d-b8e7-33842926453b",
+        "callRef": "call-338f45f6-acff-4f33-afa7-f5beb9402b48",
+        "causationCommandId": "command-b15b12d9-a0b7-43ef-afeb-35fbe0e0bea3",
+        "ledgerEventRefs": [
+          "event-4b65f91d-5d7b-4707-b0ee-bc97dbf48a03"
+        ],
+        "startedAt": 10,
+        "endedAt": 17,
+        "attempt": 1,
+        "errorCode": null,
+        "failureClass": null,
+        "externalEffectState": null
+      },
+      {
+        "diagnosticId": "diagnostic-a6aca473-dea5-4519-99b4-0dac43233ba2",
+        "traceId": "trace-e2e-obs-002",
+        "parentDiagnosticId": "diagnostic-da0b8905-dc8d-4185-984d-dbbcc786a0b8",
+        "operationKind": "tool_execution",
+        "stage": "external_call",
+        "status": "failed",
+        "scenarioId": "E2E-OBS-001",
+        "threadId": "thread-c728af69-2d6b-4876-98a2-6ed8588329ac",
+        "runId": "run-88e7ad87-6e41-4e85-9656-e2c2a190d4a0",
+        "turnId": "turn-76f8644e-7230-4c9d-b8e7-33842926453b",
+        "callRef": "call-338f45f6-acff-4f33-afa7-f5beb9402b48",
+        "causationCommandId": "command-b15b12d9-a0b7-43ef-afeb-35fbe0e0bea3",
+        "ledgerEventRefs": [
+          "event-cb8d4997-7b8b-441b-bd33-5eb4a2b5c776"
+        ],
+        "startedAt": 19,
+        "endedAt": 23,
+        "attempt": 1,
+        "errorCode": "tool_execution_failed",
+        "failureClass": "tool",
+        "externalEffectState": "outcome_unknown"
+      }
+    ],
+    "stateHash": "2dc5d69b82b12511b1ce0e39875acaad4793b1d4c51970c2eca3869fd63ca84a"
+  }
+}

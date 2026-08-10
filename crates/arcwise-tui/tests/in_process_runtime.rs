@@ -155,9 +155,13 @@ fn in_process_client_restores_and_allows_committed_tool_permission() {
     assert_eq!(waiting.status, RunDisplayStatus::WaitingForApproval);
     assert!(waiting.answer.is_none());
     let request = waiting.permission_request.into_present();
-    assert_eq!(request.tool_name, "write_note");
-    assert_eq!(request.effect_class, ToolEffectClass::LocalMutation);
-    assert_eq!(request.argument_hash.as_str().len(), 64);
+    assert_eq!(request.items.len(), 1);
+    assert_eq!(request.items[0].tool_name, "write_note");
+    assert_eq!(
+        request.items[0].effect_class,
+        ToolEffectClass::LocalMutation
+    );
+    assert_eq!(request.items[0].argument_hash.as_str().len(), 64);
     assert_eq!(tool.request_count(), 0);
     assert_eq!(provider.request_count(), 1);
 

@@ -41,6 +41,7 @@ fn request() -> ModelRequest {
             content: "question".to_owned(),
             content_hash: Sha256Digest::hash_bytes(b"question"),
         }],
+        tool_results: Vec::new(),
     }
 }
 

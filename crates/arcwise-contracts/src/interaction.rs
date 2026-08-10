@@ -47,10 +47,33 @@ pub struct PendingInteraction {
     pub checkpoint_sequence: u64,
     pub kind: InteractionKind,
     pub tool_call_refs: Vec<CallRef>,
-    pub permission_scope: ToolPermissionScope,
+    #[serde(
+        alias = "permissionScope",
+        deserialize_with = "deserialize_permission_scopes"
+    )]
+    pub permission_scopes: Vec<ToolPermissionScope>,
     pub requested_from: ActorRef,
     pub expires_at: Option<Timestamp>,
     pub request_hash: Sha256Digest,
+}
+
+fn deserialize_permission_scopes<'de, D>(
+    deserializer: D,
+) -> Result<Vec<ToolPermissionScope>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        One(ToolPermissionScope),
+        Many(Vec<ToolPermissionScope>),
+    }
+
+    Ok(match OneOrMany::deserialize(deserializer)? {
+        OneOrMany::One(scope) => vec![scope],
+        OneOrMany::Many(scopes) => scopes,
+    })
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]

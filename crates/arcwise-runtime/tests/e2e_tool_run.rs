@@ -2,13 +2,15 @@ use std::sync::Arc;
 
 use arcwise_contracts::{
     ClientInstanceId, CommandEnvelope, CommandId, DerivationRelation, DomainEvent, ErrorCode,
-    EventEnvelope, EventScope, IdempotencyKey, LineageNode, LineageNodeKind, LineageSelector,
-    ModelDirective, ModelResponse, ModelUsage, RequestId, RunTerminationKind, SessionId,
-    Sha256Digest, SubmitTextCommand, ThreadId, ToolEffectClass, ToolOutput,
+    EventEnvelope, EventScope, ExternalEffectState, IdempotencyKey, LineageNode, LineageNodeKind,
+    LineageSelector, ModelDirective, ModelResponse, ModelToolCall, ModelUsage, PermissionDecision,
+    RequestId, RunTerminationKind, SessionId, Sha256Digest, SubmitTextCommand, ThreadId,
+    ToolEffectClass, ToolFailure, ToolOutput,
 };
 use arcwise_providers::ScriptedProvider;
 use arcwise_runtime::{
-    Engine, InMemoryKeyStore, ProtectedPayloadStore, ScriptedTool, SqliteLedger, ToolRegistry,
+    Engine, InMemoryKeyStore, ProtectedPayloadStore, ScriptedTool, SqliteLedger,
+    StaticToolPermissionPolicy, ToolRegistry,
 };
 use serde_json::json;
 
@@ -129,6 +131,304 @@ fn one_tool_run_tracks_tool_result_and_calls_the_model_again() {
 }
 
 #[test]
+fn one_model_response_executes_multiple_tool_calls_and_returns_all_results_together() {
+    let directory = tempfile::tempdir().into_valid();
+    let ledger = Arc::new(SqliteLedger::open_in_memory().into_valid());
+    let keys = Arc::new(InMemoryKeyStore::new());
+    let payloads =
+        Arc::new(ProtectedPayloadStore::new(directory.path(), ledger.clone(), keys).into_valid());
+    let provider = Arc::new(ScriptedProvider::new(vec![
+        Ok(ModelResponse {
+            provider_request_id: "provider-tool-batch".to_owned(),
+            directive: ModelDirective::ToolCalls {
+                calls: vec![
+                    ModelToolCall {
+                        provider_call_id: "provider-call-a".to_owned(),
+                        tool_name: "lookup_alpha".to_owned(),
+                        arguments: json!({"query": "alpha"}),
+                    },
+                    ModelToolCall {
+                        provider_call_id: "provider-call-b".to_owned(),
+                        tool_name: "lookup_beta".to_owned(),
+                        arguments: json!({"query": "beta"}),
+                    },
+                ],
+            },
+            usage: ModelUsage::known(3, 4, 0),
+        }),
+        Ok(ModelResponse {
+            provider_request_id: "provider-batch-final".to_owned(),
+            directive: ModelDirective::FinalText {
+                content: "combined answer".to_owned(),
+            },
+            usage: ModelUsage::known(7, 2, 0),
+        }),
+    ]));
+    let alpha = Arc::new(ScriptedTool::new(
+        "lookup_alpha",
+        object_query_schema(),
+        ToolEffectClass::ReadOnly,
+        vec![Ok(ToolOutput {
+            content: json!({"result": "alpha source"}),
+        })],
+    ));
+    let beta = Arc::new(ScriptedTool::new(
+        "lookup_beta",
+        object_query_schema(),
+        ToolEffectClass::ReadOnly,
+        vec![Ok(ToolOutput {
+            content: json!({"result": "beta source"}),
+        })],
+    ));
+    let mut registry = ToolRegistry::new();
+    registry.register(alpha.clone()).into_valid();
+    registry.register(beta.clone()).into_valid();
+    let diagnostics = Arc::new(arcwise_runtime::DiagnosticStore::open_in_memory().into_valid());
+    let engine = Engine::new(
+        ledger.clone(),
+        payloads,
+        provider.clone(),
+        b"policy".to_vec(),
+        diagnostics.clone(),
+    )
+    .with_tools(Arc::new(registry));
+
+    let outcome = engine
+        .submit_text(&submit_command("compare alpha and beta"))
+        .into_valid();
+
+    assert_eq!(outcome.published_text.as_deref(), Some("combined answer"));
+    assert_eq!(provider.request_count(), 2);
+    assert_eq!(alpha.request_count(), 1);
+    assert_eq!(beta.request_count(), 1);
+    assert_eq!(outcome.tool_results.len(), 2);
+    assert_eq!(outcome.tool_results[0].tool_name, "lookup_alpha");
+    assert_eq!(outcome.tool_results[1].tool_name, "lookup_beta");
+    assert_ne!(
+        outcome.tool_results[0].call_ref,
+        outcome.tool_results[1].call_ref
+    );
+    let requests = provider.recorded_requests().into_valid();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[0].tool_results.is_empty());
+    assert_eq!(requests[1].tool_results.len(), 2);
+    assert_eq!(
+        requests[1].tool_results[0].provider_call_id,
+        "provider-call-a"
+    );
+    assert_eq!(
+        requests[1].tool_results[1].provider_call_id,
+        "provider-call-b"
+    );
+    assert_eq!(
+        requests[1].tool_results[0].content,
+        r#"{"result":"alpha source"}"#
+    );
+    assert_eq!(
+        requests[1].tool_results[1].content,
+        r#"{"result":"beta source"}"#
+    );
+    let events = ledger.replay(None, 300).into_valid();
+    let provider_ids: Vec<_> = events
+        .iter()
+        .filter_map(|event| match &event.event {
+            DomainEvent::ToolCallStarted {
+                provider_call_id, ..
+            } => Some(provider_call_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(provider_ids, ["provider-call-a", "provider-call-b"]);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event.event, DomainEvent::ToolCallCompleted { .. }))
+            .count(),
+        2
+    );
+    evidence_support::write_runtime_domain_evidence(
+        &["E2E-TOOL-001"],
+        &events,
+        diagnostics.as_ref(),
+        std::slice::from_ref(&outcome.run_id),
+    )
+    .into_valid();
+}
+
+#[test]
+fn invalid_call_in_a_multi_tool_response_prevents_every_tool_dispatch() {
+    let directory = tempfile::tempdir().into_valid();
+    let ledger = Arc::new(SqliteLedger::open_in_memory().into_valid());
+    let keys = Arc::new(InMemoryKeyStore::new());
+    let payloads =
+        Arc::new(ProtectedPayloadStore::new(directory.path(), ledger.clone(), keys).into_valid());
+    let provider = Arc::new(ScriptedProvider::new(vec![Ok(ModelResponse {
+        provider_request_id: "provider-invalid-batch".to_owned(),
+        directive: ModelDirective::ToolCalls {
+            calls: vec![
+                ModelToolCall {
+                    provider_call_id: "provider-valid".to_owned(),
+                    tool_name: "lookup_alpha".to_owned(),
+                    arguments: json!({"query": "alpha"}),
+                },
+                ModelToolCall {
+                    provider_call_id: "provider-invalid".to_owned(),
+                    tool_name: "lookup_beta".to_owned(),
+                    arguments: json!({"wrong": true}),
+                },
+            ],
+        },
+        usage: ModelUsage::default(),
+    })]));
+    let alpha = Arc::new(ScriptedTool::new(
+        "lookup_alpha",
+        object_query_schema(),
+        ToolEffectClass::ReadOnly,
+        vec![Ok(ToolOutput {
+            content: json!({"result": "must not run"}),
+        })],
+    ));
+    let beta = Arc::new(ScriptedTool::new(
+        "lookup_beta",
+        object_query_schema(),
+        ToolEffectClass::ReadOnly,
+        vec![Ok(ToolOutput {
+            content: json!({"result": "must not run"}),
+        })],
+    ));
+    let mut registry = ToolRegistry::new();
+    registry.register(alpha.clone()).into_valid();
+    registry.register(beta.clone()).into_valid();
+    let engine = Engine::new(
+        ledger,
+        payloads,
+        provider,
+        b"policy".to_vec(),
+        Arc::new(arcwise_runtime::DiagnosticStore::open_in_memory().into_valid()),
+    )
+    .with_tools(Arc::new(registry));
+
+    let outcome = engine
+        .submit_text(&submit_command("invalid batch"))
+        .into_valid();
+
+    assert_eq!(
+        outcome.error.as_ref().map(|error| &error.code),
+        Some(&ErrorCode::ToolArgumentInvalid)
+    );
+    assert_eq!(alpha.request_count(), 0);
+    assert_eq!(beta.request_count(), 0);
+    assert!(outcome.published_text.is_none());
+}
+
+#[test]
+fn second_tool_failure_retains_the_first_tools_applied_effect() {
+    let directory = tempfile::tempdir().into_valid();
+    let ledger = Arc::new(SqliteLedger::open_in_memory().into_valid());
+    let payloads = Arc::new(
+        ProtectedPayloadStore::new(
+            directory.path(),
+            ledger.clone(),
+            Arc::new(InMemoryKeyStore::new()),
+        )
+        .into_valid(),
+    );
+    let provider = Arc::new(ScriptedProvider::new(vec![Ok(ModelResponse {
+        provider_request_id: "provider-partial-batch-failure".to_owned(),
+        directive: ModelDirective::ToolCalls {
+            calls: vec![
+                ModelToolCall {
+                    provider_call_id: "provider-applied".to_owned(),
+                    tool_name: "write_alpha".to_owned(),
+                    arguments: json!({"query": "alpha"}),
+                },
+                ModelToolCall {
+                    provider_call_id: "provider-failed".to_owned(),
+                    tool_name: "write_beta".to_owned(),
+                    arguments: json!({"query": "beta"}),
+                },
+            ],
+        },
+        usage: ModelUsage::default(),
+    })]));
+    let alpha = Arc::new(ScriptedTool::new(
+        "write_alpha",
+        object_query_schema(),
+        ToolEffectClass::LocalMutation,
+        vec![Ok(ToolOutput {
+            content: json!({"saved": "alpha"}),
+        })],
+    ));
+    let beta = Arc::new(ScriptedTool::new(
+        "write_beta",
+        object_query_schema(),
+        ToolEffectClass::LocalMutation,
+        vec![Err(ToolFailure {
+            stable_code: "WRITE_BETA_REJECTED".to_owned(),
+            safe_summary: "the second write was rejected".to_owned(),
+            external_effect_state: ExternalEffectState::KnownNotApplied,
+            retryable: false,
+        })],
+    ));
+    let mut registry = ToolRegistry::new();
+    registry.register(alpha.clone()).into_valid();
+    registry.register(beta.clone()).into_valid();
+    let diagnostics = Arc::new(arcwise_runtime::DiagnosticStore::open_in_memory().into_valid());
+    let engine = Engine::new(
+        ledger.clone(),
+        payloads,
+        provider,
+        b"policy".to_vec(),
+        diagnostics.clone(),
+    )
+    .with_tools(Arc::new(registry))
+    .with_tool_permission_policy(Arc::new(StaticToolPermissionPolicy::new(
+        PermissionDecision::Allow,
+    )));
+
+    let outcome = engine
+        .submit_text(&submit_command("partially failing batch"))
+        .into_valid();
+
+    assert_eq!(outcome.termination.kind, RunTerminationKind::ToolFailure);
+    assert_eq!(alpha.request_count(), 1);
+    assert_eq!(beta.request_count(), 1);
+    assert_eq!(
+        outcome.termination.external_side_effect_status.state,
+        ExternalEffectState::Applied
+    );
+    assert_eq!(
+        outcome
+            .termination
+            .external_side_effect_status
+            .reason_code
+            .as_deref(),
+        Some("MULTIPLE_TOOL_CALLS")
+    );
+    let events = ledger.replay(None, 400).into_valid();
+    let tool_call_refs: Vec<_> = events
+        .iter()
+        .filter_map(|event| match &event.event {
+            DomainEvent::ToolCallStarted { call_ref, .. } => Some(call_ref),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tool_call_refs.len(), 2);
+    assert!(
+        tool_call_refs
+            .iter()
+            .all(|call_ref| outcome.termination.affected_call_refs.contains(call_ref))
+    );
+    evidence_support::write_runtime_domain_evidence(
+        &["E2E-TOOL-001"],
+        &events,
+        diagnostics.as_ref(),
+        std::slice::from_ref(&outcome.run_id),
+    )
+    .into_valid();
+}
+
+#[test]
 fn invalid_tool_arguments_fail_before_execution_and_never_publish() {
     let directory = tempfile::tempdir().into_valid();
     let ledger = Arc::new(SqliteLedger::open_in_memory().into_valid());
@@ -218,6 +518,15 @@ fn submit_command(text: &str) -> CommandEnvelope<SubmitTextCommand> {
             text: text.to_owned(),
         },
     }
+}
+
+fn object_query_schema() -> serde_json::Value {
+    json!({
+        "type": "object",
+        "properties": {"query": {"type": "string"}},
+        "required": ["query"],
+        "additionalProperties": false
+    })
 }
 
 fn node_for<'a>(

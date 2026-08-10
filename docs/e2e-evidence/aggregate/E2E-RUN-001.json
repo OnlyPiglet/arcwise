@@ -3,8 +3,8 @@
   "scenarioId": "E2E-RUN-001",
   "status": "passing",
   "executionProfile": "tui-hermetic",
-  "coverageLedgerHash": "80b798cae670653c1828f3e58b3a2766237232904ef8122622af1523485d79f7",
-  "workspaceSourceHash": "4d8a54f5471768a6e4077f7558237c4bc1b7b1b91d7103138e074c7af4409536",
+  "coverageLedgerHash": "1da4f432903af88018b280b430b2bb2246327251e5a336a66f4c177fa7bfc630",
+  "workspaceSourceHash": "fda0459a986f1df36a371399bc38a17ae801dbcb2951fdc6f44dd1eef945f029",
   "requiredEvidence": [
     "client-capture",
     "junit",
@@ -29,21 +29,21 @@
       "sourceHash": "9ef214f6127f46b1ac5a15efd3e8584abd3929a0c51153f01ccf4487b7cb52b4",
       "status": "passing",
       "exitCode": 0,
-      "durationMs": 9740,
-      "stdoutHash": "53313d0916b0a7f27cf9a68da3d431b5b8db7d83e138cf79060cd6f991e10c7a",
-      "stderrHash": "0c2a7155f544ac2eff45668a1b88f6bae113374f20fbc7a8e34ef5bd0a7fea81"
+      "durationMs": 9923,
+      "stdoutHash": "2ff4d23871da34687026e8417587483e3eb9a63bc867ae57970bca1c749a9707",
+      "stderrHash": "82f84766f0d9fdc6b94886966b8c87ba7dcf4ce45a50299bc939268b9aa813b9"
     },
     {
       "package": "arcwise-tui",
       "testTarget": "in_process_runtime",
       "testFunction": "in_process_client_submits_to_engine_and_projects_real_tool_and_lineage_data",
       "sourcePath": "crates/arcwise-tui/tests/in_process_runtime.rs",
-      "sourceHash": "3145c83ea4c9f02daa3aaf1de91ed10391dfc42aa76e2a85347a1b5cc3400a9c",
+      "sourceHash": "a6cbd7c5568d659302e5c7466506f115eedd9ec535d34d28b72823af6a3ecfa1",
       "status": "passing",
       "exitCode": 0,
-      "durationMs": 8333,
+      "durationMs": 9981,
       "stdoutHash": "1c83a5ebeaa40083352c041a711a8e74a8f61655ccf57db842abc30cb292b607",
-      "stderrHash": "70698372d48224d5180cb303682816ec9093cb5fcbef40ea89aa8a0cc8c6287f"
+      "stderrHash": "0fac2b45b1c0c5c9dca880c6b9e349aa1ea3a1122b7a50e05f5243523d04036e"
     },
     {
       "package": "arcwise-tui",
@@ -53,27 +53,27 @@
       "sourceHash": "c9d071f7678e92f832f1fa19a2d6f404d59246b3852902b3dba35de12df699cf",
       "status": "passing",
       "exitCode": 0,
-      "durationMs": 3689,
-      "stdoutHash": "195b47472f8308b793db9ba2fcfdded7f19fe105d572f5b8892b9c9fbff80755",
-      "stderrHash": "5bec63c01f2df93f3a4c603579f9eba02dcaaf6aee5ef9139b4783117ea2a426"
+      "durationMs": 4301,
+      "stdoutHash": "aa762b5a8530aecba8909066e18c10ccca2c395442512cdc1716f9d03f514e6c",
+      "stderrHash": "415c639e07735c4cb2806ef17105b4365cde716b3cd96b415a4a471a168abcd9"
     }
   ],
   "targetEvidence": [
     {
-      "path": "docs/e2e-evidence/targets/E2E-RUN-001/request-61487720-dab2-4ba4-a439-23d247625233/trace-E2E-RUN-001.json",
-      "sha256": "1fff7ca54dd72a21f3776fcd4c25ddf50fa02f9f685fe3d36ce9d555d48fa4d7"
+      "path": "docs/e2e-evidence/targets/E2E-RUN-001/request-5af61493-1cb8-48e1-a6fb-ce5288ce2db1/trace-E2E-RUN-001.json",
+      "sha256": "f825fe6510f92da91b61ca4e525929f532aa44d107fdb50c435e9a59209a20f5"
     },
     {
-      "path": "docs/e2e-evidence/targets/E2E-RUN-001/request-61487720-dab2-4ba4-a439-23d247625233/E2E-RUN-001.json",
-      "sha256": "0f003ac8cc4d67a03c5087dd91330ecd292e0910862fa59af79b7713b0e02668"
+      "path": "docs/e2e-evidence/targets/E2E-RUN-001/request-5af61493-1cb8-48e1-a6fb-ce5288ce2db1/E2E-RUN-001.json",
+      "sha256": "6285d4be60b7a1e096ce3e9f8159b8117ad268db7f3eb039d546d9e7a0d949a4"
     },
     {
-      "path": "docs/e2e-evidence/targets/E2E-RUN-001/request-61487720-dab2-4ba4-a439-23d247625233/structured-log-E2E-RUN-001.json",
-      "sha256": "b15aabb9e7d902bf45285f4d0399671b2594ce6ea3dea7f975c09bd7701270cc"
+      "path": "docs/e2e-evidence/targets/E2E-RUN-001/request-5af61493-1cb8-48e1-a6fb-ce5288ce2db1/structured-log-E2E-RUN-001.json",
+      "sha256": "c041499065046d3e32580b298bb243def543cb255751a793b279caddc4882e45"
     }
   ],
   "junit": {
     "path": "docs/e2e-evidence/aggregate/junit-E2E-RUN-001.xml",
-    "sha256": "aff66eebc2ec14f00db4eaaa821b1bc6ae03062659004d38d7729c155d956552"
+    "sha256": "a6e95c9098ebff8d45838d5fd20b8d2d08d3e4a6500fb8669148366bcc705d3e"
   }
 }

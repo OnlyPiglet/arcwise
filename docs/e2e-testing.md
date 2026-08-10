@@ -1,6 +1,6 @@
 # Arcwise 端到端自动化测试策略
 
-状态：Normative v1.22
+状态：Normative v1.23
 日期：2026-08-10
 架构定义：[architecture.md](architecture.md)
 功能范围：[feature-checklist.md](feature-checklist.md)
@@ -141,6 +141,8 @@ Phase 1 激活自动重试或 Runtime 人工确认前，下列场景成为 requi
 | `E2E-HITL-001` | `HITL-001`, `HITL-003`, `HITL-008`, `HITL-009` | 默认策略对状态改变型 Tool 返回 ask；Runtime 在 Tool dispatch 前原子提交等待状态、ToolCall、受保护参数和 PendingInteraction，projection 显示等待且不存在 Tool attempt。进程重启保留同一 Run 和 checkpoint；allow 重新校验 hash/schema 后原子消费 interaction 并开始首次 attempt，重复同一响应命令返回同一结果，不同命令不能再次消费或执行 Tool |
 | `E2E-HITL-002` | `HITL-005`, `HITL-006` | request hash 错误或 responder identity 不匹配在消费前失败；deny、cancel、Runtime expire 和等待期间 stop 各自产生准确且唯一的 interaction/Tool/Run 终态，均不 dispatch Tool；Runtime policy deny 或自身求值失败都不创建 interaction/attempt，并闭合 Run 与诊断；批准时 Tool 注册 schema 或 permission scope 已变化则消费本次响应并在 dispatch 前明确失败 |
 | `E2E-HITL-003` | `HITL-004` | TUI 把待确认请求显示为可操作状态，明确列出 Tool、影响类型和参数 hash，并在等待期间锁定 Composer；重启后从当前 Thread 恢复同一请求，不伪造用户消息。allow 恢复同一 Run 且只执行一次 Tool；deny/cancel 使用各自命令；提交失败保留待处理状态与错误，不能显示成空成功或丢失请求 |
+| `E2E-TOOL-001` | `TOOL-002`, `TOOL-006`, `TOOL-011`, `MODEL-005`, `PROV-009` | 一个 Model 响应按固定顺序返回两个 ToolCall；Runtime 在 dispatch 前校验整批名称和参数，任一无效时全部保持未执行。合法批次为每项保留独立 provider call ID、逻辑 call ref、attempt、result 和 Observation，完成后把两份一一对应的结果共同交给下一次 Model 请求，并让最终 lineage 覆盖两份 Observation；后项执行失败或被停止时，Run 终止仍汇总并引用前项已经发生的影响，不能把部分成功写成整批未生效；批量批准后停止当前项时，所有已写入但尚未 dispatch 的后续 ToolCall 都以 `not_dispatched` 闭合 |
+| `E2E-HITL-004` | `HITL-003`, `HITL-006`, `HITL-008`, `HITL-009`, `HITL-015`, `TOOL-011` | 同一 Model 响应的两个同风险状态改变型 ToolCall 在 dispatch 前形成一个持久确认，逐项保存 Tool、参数 hash、provider/call ref 和影响类型；进程重启仍恢复同一批次。allow 只消费一次确认，重新校验整批后每项恰好执行一次，并把全部结果共同交给下一次 Model；未批准、任一项失效或 request hash 不符时不得部分 dispatch |
 
 ## 7. Phase 2 Helper 与强隔离启用场景
 
