@@ -1,0 +1,6 @@
+{
+  "scenarioId": "E2E-FAIL-004",
+  "traceEventCount": 0,
+  "absenceReason": "no_committed_run_exists",
+  "runs": []
+}

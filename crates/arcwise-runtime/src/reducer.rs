@@ -272,6 +272,17 @@ impl RunProjection {
             | DomainEvent::ToolCallAborted { .. }
             | DomainEvent::RunStopRequested { .. }
             | DomainEvent::RunRecoveryAborted { .. }
+            | DomainEvent::ThreadContextWritten { .. }
+            | DomainEvent::ThreadContextDeleted { .. }
+            | DomainEvent::ThreadContextForked { .. }
+            | DomainEvent::ThreadContextProposalCreated { .. }
+            | DomainEvent::ThreadContextProposalAccepted { .. }
+            | DomainEvent::ThreadContextProposalRejected { .. }
+            | DomainEvent::ThreadContextNamespaceAuthorized { .. }
+            | DomainEvent::ThreadContextRecallCompleted { .. }
+            | DomainEvent::ThreadContextRecallFailed { .. }
+            | DomainEvent::ModelContextAssembled { .. }
+            | DomainEvent::ModelContextAssemblyFailed { .. }
             | DomainEvent::SourceCaptured { .. }
             | DomainEvent::ExternalOutcomeResolved { .. }
             | DomainEvent::ExternalOutcomeAbandoned { .. }

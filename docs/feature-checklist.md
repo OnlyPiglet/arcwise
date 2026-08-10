@@ -1,7 +1,7 @@
 # Arcwise 功能清单
 
-状态：Draft v1.14
-日期：2026-08-10
+状态：Draft v1.15
+日期：2026-08-11
 能力详情：[product-capabilities.md](product-capabilities.md)
 
 功能规格：[specs/README.md](specs/README.md)
@@ -11,7 +11,7 @@
 
 本文用于产品评审、版本规划和实现验收。当前仓库已经完成 Phase 0 的最小文本闭环，并按纵向切片实施 Phase 1 的可靠重试、外部结果处理和单 Tool 权限确认；已经存在的局部代码和测试不等于整个功能完成，因此在 required E2E 与机器可读证据闭合前仍保持 `[ ] 待实现`。功能完成后必须有代码、测试和可验证产品行为作为依据，才能改为 `[x] 已验证`。
 
-功能编号是产品范围目录，不表示并行开发顺序，也不授权预建对应 crate。实施必须一次完成一个可运行纵向切片；当前激活范围包括：TUI 文本输入 -> 单 Agent Run -> Model/Tool loop -> 事件持久化 -> 带 origin coverage 的文本 deliverable，以及已列入 required E2E 的 Phase 1 可靠性和权限切片。Team、Voice、Thread Context、商业能力和通用插件系统保持未激活。
+功能编号是产品范围目录，不表示并行开发顺序，也不授权预建对应 crate。实施必须一次完成一个可运行纵向切片；当前激活范围包括：TUI 文本输入 -> 单 Agent Run -> Model/Tool loop -> 事件持久化 -> 带 origin coverage 的文本 deliverable，以及已列入 required E2E 的 Phase 1 可靠性和权限切片。Thread Context/Model Context 的 Runtime 基础链正在实现，但尚未达到产品激活门槛；Team、Voice、商业能力和通用插件系统保持未激活。
 
 ## 1. 工作区与导航
 
@@ -296,6 +296,8 @@ ExpertTeam 是多个 Expert 的受控协作编排，拥有 Coordinator、成员�
 - [ ] `PROV-038` 记忆从原始 revision/range、抽取候选、Context revision、召回采用、Model Context segment 到受影响输出的完整 lineage
 
 ## 12. Thread Context 与 Model Context
+
+当前已有 Runtime 基础链和 9 个定向自动化测试，覆盖追加写版本、冲突、分支、权限/秘密拒绝、Source range 候选、确认、可重建索引、召回采用/省略、模型输入快照、反思建议和伪造事件拒绝。分支索引按当前可见 Thread 查询但保留原始 revision，模型输入快照按 recall 水位重放，不能用后来状态伪造旧快照。Agent Loop/provider 绑定、客户端交互、撤权、持久索引、压缩/移存、永久删除等尚未完成，因此本节在 required E2E 与机器证据闭合前仍全部保持 `[ ]`。
 
 - [ ] `CTX-001` Thread Context namespace/key/schema/value
 - [ ] `CTX-002` append-only put/delete/tombstone

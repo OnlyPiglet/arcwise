@@ -111,6 +111,10 @@ string_id!(ResourceRef, "resource");
 string_id!(ExternalOperationRef, "external-operation");
 string_id!(SourceRevisionRef, "source-revision");
 string_id!(KeyRef, "key");
+string_id!(ThreadContextProposalId, "context-proposal");
+string_id!(ThreadContextRecallId, "context-recall");
+string_id!(ModelContextSnapshotId, "model-context-snapshot");
+string_id!(ContextSegmentId, "context-segment");
 
 #[derive(
     Clone, Debug, Deserialize, Hash, JsonSchema, Ord, PartialEq, Eq, PartialOrd, Serialize,

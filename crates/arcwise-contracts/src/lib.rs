@@ -1,10 +1,12 @@
 #![forbid(unsafe_code)]
 
 mod commands;
+mod context;
 mod diagnostics;
 mod events;
 mod ids;
 mod interaction;
+mod memory;
 mod model;
 mod payload;
 mod provenance;
@@ -14,10 +16,12 @@ mod tool;
 mod trace;
 
 pub use commands::*;
+pub use context::*;
 pub use diagnostics::*;
 pub use events::*;
 pub use ids::*;
 pub use interaction::*;
+pub use memory::*;
 pub use model::*;
 pub use payload::*;
 pub use provenance::*;

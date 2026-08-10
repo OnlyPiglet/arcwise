@@ -36,6 +36,17 @@ pub enum DomainEventKind {
     InteractionExpired,
     RunStopRequested,
     RunRecoveryAborted,
+    ThreadContextWritten,
+    ThreadContextDeleted,
+    ThreadContextForked,
+    ThreadContextProposalCreated,
+    ThreadContextProposalAccepted,
+    ThreadContextProposalRejected,
+    ThreadContextNamespaceAuthorized,
+    ThreadContextRecallCompleted,
+    ThreadContextRecallFailed,
+    ModelContextAssembled,
+    ModelContextAssemblyFailed,
     SourceCaptured,
     ExternalOutcomeResolved,
     ExternalOutcomeAbandoned,
@@ -91,6 +102,27 @@ impl DomainEvent {
             Self::InteractionExpired { .. } => DomainEventKind::InteractionExpired,
             Self::RunStopRequested { .. } => DomainEventKind::RunStopRequested,
             Self::RunRecoveryAborted { .. } => DomainEventKind::RunRecoveryAborted,
+            Self::ThreadContextWritten { .. } => DomainEventKind::ThreadContextWritten,
+            Self::ThreadContextDeleted { .. } => DomainEventKind::ThreadContextDeleted,
+            Self::ThreadContextForked { .. } => DomainEventKind::ThreadContextForked,
+            Self::ThreadContextProposalCreated { .. } => {
+                DomainEventKind::ThreadContextProposalCreated
+            }
+            Self::ThreadContextProposalAccepted { .. } => {
+                DomainEventKind::ThreadContextProposalAccepted
+            }
+            Self::ThreadContextProposalRejected { .. } => {
+                DomainEventKind::ThreadContextProposalRejected
+            }
+            Self::ThreadContextNamespaceAuthorized { .. } => {
+                DomainEventKind::ThreadContextNamespaceAuthorized
+            }
+            Self::ThreadContextRecallCompleted { .. } => {
+                DomainEventKind::ThreadContextRecallCompleted
+            }
+            Self::ThreadContextRecallFailed { .. } => DomainEventKind::ThreadContextRecallFailed,
+            Self::ModelContextAssembled { .. } => DomainEventKind::ModelContextAssembled,
+            Self::ModelContextAssemblyFailed { .. } => DomainEventKind::ModelContextAssemblyFailed,
             Self::SourceCaptured { .. } => DomainEventKind::SourceCaptured,
             Self::ExternalOutcomeResolved { .. } => DomainEventKind::ExternalOutcomeResolved,
             Self::ExternalOutcomeAbandoned { .. } => DomainEventKind::ExternalOutcomeAbandoned,

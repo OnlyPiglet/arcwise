@@ -13,8 +13,9 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::{
-    ArtifactError, ArtifactState, LineageError, LineageGraph, PROJECTION_VERSION,
-    ProjectionSnapshot, build_projection,
+    ArtifactError, ArtifactState, CONTEXT_MEDIA_TYPE, LineageError, LineageGraph,
+    MemoryValidationError, PROJECTION_VERSION, ProjectionSnapshot, ThreadContextStateError,
+    build_projection, validate_canonical_context, validate_canonical_memory,
 };
 
 pub(crate) const SCHEMA_VERSION: u64 = 2;
@@ -272,7 +273,11 @@ impl SqliteLedger {
         let existing_events = load_transaction_events(&transaction)?;
         validate_canonical_lineage(&existing_events, &staged_events)?;
         validate_canonical_artifacts(&existing_events, &staged_events)?;
+        validate_canonical_context(&existing_events, &staged_events)?;
+        validate_canonical_memory(&existing_events, &staged_events)?;
         validate_artifact_payload_descriptors(&transaction, &staged_events)?;
+        validate_context_payload_descriptors(&transaction, &staged_events)?;
+        validate_memory_payload_descriptors(&transaction, &existing_events, &staged_events)?;
         validate_tool_intent_payload_descriptors(&transaction, &existing_events, &staged_events)?;
         for event in &staged_events {
             insert_event(&transaction, &scope_key, event)?;
@@ -545,7 +550,7 @@ impl SqliteLedger {
         Ok(())
     }
 
-    fn replay_all(&self) -> Result<Vec<EventEnvelope>, LedgerError> {
+    pub fn replay_all(&self) -> Result<Vec<EventEnvelope>, LedgerError> {
         let mut events = Vec::new();
         let mut after = None;
         loop {
@@ -617,6 +622,27 @@ impl SqliteLedger {
         value
             .map(|json| serde_json::from_str(&json).map_err(LedgerError::serialization))
             .transpose()
+    }
+
+    pub fn payload_count_for_purpose(&self, purpose: PayloadPurpose) -> Result<u64, LedgerError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| LedgerError::LockPoisoned)?;
+        let mut statement = connection
+            .prepare("SELECT descriptor_json FROM payloads")
+            .map_err(LedgerError::sqlite)?;
+        let mut rows = statement.query([]).map_err(LedgerError::sqlite)?;
+        let mut count = 0_u64;
+        while let Some(row) = rows.next().map_err(LedgerError::sqlite)? {
+            let descriptor_json: String = row.get(0).map_err(LedgerError::sqlite)?;
+            let descriptor: PayloadDescriptor =
+                serde_json::from_str(&descriptor_json).map_err(LedgerError::serialization)?;
+            if descriptor.purpose == purpose {
+                count = count.checked_add(1).ok_or(LedgerError::PositionOverflow)?;
+            }
+        }
+        Ok(count)
     }
 
     fn ensure_writable(&self) -> Result<(), LedgerError> {
@@ -858,6 +884,168 @@ fn validate_artifact_payload_descriptors(
         }
     }
     Ok(())
+}
+
+fn validate_context_payload_descriptors(
+    transaction: &rusqlite::Transaction<'_>,
+    staged_events: &[EventEnvelope],
+) -> Result<(), LedgerError> {
+    for envelope in staged_events {
+        match &envelope.event {
+            DomainEvent::ThreadContextWritten { entry } => {
+                let payload_ref = entry.value_payload_ref.as_ref().ok_or_else(|| {
+                    LedgerError::ContextPayloadMissing(entry.revision_ref.clone())
+                })?;
+                if !envelope.payload_refs.contains(payload_ref) {
+                    return Err(LedgerError::ContextPayloadReferenceMissing {
+                        revision_ref: entry.revision_ref.clone(),
+                        payload_ref: payload_ref.clone(),
+                    });
+                }
+                let descriptor_json: Option<String> = transaction
+                    .query_row(
+                        "SELECT descriptor_json FROM payloads WHERE payload_ref = ?1",
+                        [payload_ref.as_str()],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(LedgerError::sqlite)?;
+                let descriptor_json =
+                    descriptor_json.ok_or_else(|| LedgerError::ContextPayloadUnknown {
+                        revision_ref: entry.revision_ref.clone(),
+                        payload_ref: payload_ref.clone(),
+                    })?;
+                let descriptor: PayloadDescriptor =
+                    serde_json::from_str(&descriptor_json).map_err(LedgerError::serialization)?;
+                if descriptor.purpose != PayloadPurpose::Context {
+                    return Err(LedgerError::ContextPayloadPurposeMismatch {
+                        revision_ref: entry.revision_ref.clone(),
+                        payload_ref: payload_ref.clone(),
+                    });
+                }
+                if descriptor.payload_ref != *payload_ref
+                    || descriptor.owner_session_id != entry.session_id
+                    || descriptor.media_type != CONTEXT_MEDIA_TYPE
+                    || descriptor.content_hash != entry.value_hash
+                {
+                    return Err(LedgerError::ContextPayloadDescriptorMismatch {
+                        revision_ref: entry.revision_ref.clone(),
+                        payload_ref: payload_ref.clone(),
+                    });
+                }
+            }
+            DomainEvent::ThreadContextDeleted { entry }
+                if entry.value_payload_ref.is_some() || !envelope.payload_refs.is_empty() =>
+            {
+                return Err(LedgerError::ContextDeleteContainsPayload(
+                    entry.revision_ref.clone(),
+                ));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn validate_memory_payload_descriptors(
+    transaction: &rusqlite::Transaction<'_>,
+    existing_events: &[EventEnvelope],
+    staged_events: &[EventEnvelope],
+) -> Result<(), LedgerError> {
+    let mut recall_sessions = existing_events
+        .iter()
+        .chain(staged_events.iter())
+        .filter_map(|event| match &event.event {
+            DomainEvent::ThreadContextRecallCompleted { record } => {
+                Some((record.recall_id.clone(), record.session_id.clone()))
+            }
+            _ => None,
+        })
+        .collect::<BTreeMap<_, _>>();
+    for envelope in staged_events {
+        match &envelope.event {
+            DomainEvent::ThreadContextProposalCreated { proposal } => {
+                let payload_ref = proposal.value_payload_ref.as_ref().ok_or_else(|| {
+                    LedgerError::MemoryPayloadInvalid(proposal.proposal_id.to_string())
+                })?;
+                if envelope.payload_refs.len() != 1
+                    || envelope.payload_refs.first() != Some(payload_ref)
+                {
+                    return Err(LedgerError::MemoryPayloadInvalid(
+                        proposal.proposal_id.to_string(),
+                    ));
+                }
+                let descriptor = transaction_payload_descriptor(transaction, payload_ref)?
+                    .ok_or_else(|| {
+                        LedgerError::MemoryPayloadInvalid(proposal.proposal_id.to_string())
+                    })?;
+                if descriptor.owner_session_id != proposal.session_id
+                    || descriptor.purpose != PayloadPurpose::Context
+                    || descriptor.media_type != CONTEXT_MEDIA_TYPE
+                    || descriptor.content_hash != proposal.value_hash
+                {
+                    return Err(LedgerError::MemoryPayloadInvalid(
+                        proposal.proposal_id.to_string(),
+                    ));
+                }
+            }
+            DomainEvent::ThreadContextRecallCompleted { record } => {
+                recall_sessions.insert(record.recall_id.clone(), record.session_id.clone());
+            }
+            DomainEvent::ModelContextAssembled { snapshot } => {
+                let session_id = recall_sessions.get(&snapshot.recall_id).ok_or_else(|| {
+                    LedgerError::MemoryPayloadInvalid(snapshot.snapshot_id.to_string())
+                })?;
+                let expected_refs = snapshot
+                    .ordered_segments
+                    .iter()
+                    .filter_map(|segment| segment.rendered_part_ref.clone())
+                    .collect::<Vec<_>>();
+                if expected_refs != envelope.payload_refs {
+                    return Err(LedgerError::MemoryPayloadInvalid(
+                        snapshot.snapshot_id.to_string(),
+                    ));
+                }
+                for segment in &snapshot.ordered_segments {
+                    let payload_ref = segment.rendered_part_ref.as_ref().ok_or_else(|| {
+                        LedgerError::MemoryPayloadInvalid(snapshot.snapshot_id.to_string())
+                    })?;
+                    let descriptor = transaction_payload_descriptor(transaction, payload_ref)?
+                        .ok_or_else(|| {
+                            LedgerError::MemoryPayloadInvalid(snapshot.snapshot_id.to_string())
+                        })?;
+                    if &descriptor.owner_session_id != session_id
+                        || descriptor.purpose != PayloadPurpose::Context
+                        || descriptor.media_type != CONTEXT_MEDIA_TYPE
+                        || Some(&descriptor.content_hash) != segment.rendered_part_hash.as_ref()
+                    {
+                        return Err(LedgerError::MemoryPayloadInvalid(
+                            snapshot.snapshot_id.to_string(),
+                        ));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn transaction_payload_descriptor(
+    transaction: &rusqlite::Transaction<'_>,
+    payload_ref: &PayloadRef,
+) -> Result<Option<PayloadDescriptor>, LedgerError> {
+    let descriptor_json: Option<String> = transaction
+        .query_row(
+            "SELECT descriptor_json FROM payloads WHERE payload_ref = ?1",
+            [payload_ref.as_str()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(LedgerError::sqlite)?;
+    descriptor_json
+        .map(|json| serde_json::from_str(&json).map_err(LedgerError::serialization))
+        .transpose()
 }
 
 fn validate_tool_intent_payload_descriptors(
@@ -1222,12 +1410,44 @@ pub enum LedgerError {
     Lineage(#[from] LineageError),
     #[error("canonical artifact validation failed: {0}")]
     Artifact(#[from] ArtifactError),
+    #[error("canonical Thread Context validation failed: {0}")]
+    Context(#[from] ThreadContextStateError),
+    #[error("canonical memory workflow validation failed: {0}")]
+    Memory(#[from] MemoryValidationError),
     #[error("persisted data is invalid: {0}")]
     InvalidPersistedData(String),
     #[error("schema version {0} is not supported")]
     UnsupportedSchemaVersion(i64),
     #[error("payload {0} conflicts with an existing immutable descriptor")]
     PayloadConflict(PayloadRef),
+    #[error("Thread Context revision {0:?} does not reference a protected payload")]
+    ContextPayloadMissing(arcwise_contracts::ThreadContextRevisionRef),
+    #[error("Thread Context revision {revision_ref:?} does not declare payload {payload_ref}")]
+    ContextPayloadReferenceMissing {
+        revision_ref: arcwise_contracts::ThreadContextRevisionRef,
+        payload_ref: PayloadRef,
+    },
+    #[error("Thread Context revision {revision_ref:?} references unknown payload {payload_ref}")]
+    ContextPayloadUnknown {
+        revision_ref: arcwise_contracts::ThreadContextRevisionRef,
+        payload_ref: PayloadRef,
+    },
+    #[error("Thread Context revision {revision_ref:?} payload {payload_ref} is not Context data")]
+    ContextPayloadPurposeMismatch {
+        revision_ref: arcwise_contracts::ThreadContextRevisionRef,
+        payload_ref: PayloadRef,
+    },
+    #[error(
+        "Thread Context revision {revision_ref:?} payload {payload_ref} does not match its descriptor"
+    )]
+    ContextPayloadDescriptorMismatch {
+        revision_ref: arcwise_contracts::ThreadContextRevisionRef,
+        payload_ref: PayloadRef,
+    },
+    #[error("deleted Thread Context revision {0:?} must not carry a payload")]
+    ContextDeleteContainsPayload(arcwise_contracts::ThreadContextRevisionRef),
+    #[error("memory resource {0} has an invalid protected payload descriptor")]
+    MemoryPayloadInvalid(String),
     #[error("Tool call {0} does not identify its originating Model call")]
     ToolOriginModelCallMissing(arcwise_contracts::CallRef),
     #[error("Tool call {call_ref} references incomplete or unknown Model call {model_call_ref}")]

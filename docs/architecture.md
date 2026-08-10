@@ -1,7 +1,7 @@
 # Arcwise 双版本模块架构
 
-状态：Draft v3.34（架构层、组件分工与交付门禁已确认）
-日期：2026-08-10
+状态：Draft v3.35（架构层、组件分工与交付门禁已确认）
+日期：2026-08-11
 架构单一事实源：本文档
 已确认组件分工：`CO1-CO48`
 已确认交付门禁：`QA1-QA6`
@@ -2236,8 +2236,7 @@ Model Context compaction 不修改 Session/Event Ledger。其派生结果必须�
 #[serde(untagged, rename_all_fields = "camelCase")]
 pub enum ThreadContextValue {
     Inline(JsonValue),
-    Blob { blob_ref: BlobRef },
-    SecureReference { secure_ref: SecureValueRef },
+    SecureReference { secure_ref: String },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -2250,20 +2249,21 @@ pub enum ThreadContextModelUse {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadContextEntry {
-    pub thread_id: ThreadId,
-    pub namespace: String,
-    pub key: String,
-    pub revision: u64,
+    pub session_id: SessionId,
+    pub revision_ref: ThreadContextRevisionRef,
     pub previous_revision_ref: Option<ThreadContextRevisionRef>,
     pub schema_ref: SchemaRef,
-    pub value: ThreadContextValue,
+    pub value_kind: ThreadContextValueKind,
+    pub value_payload_ref: Option<PayloadRef>,
     pub value_hash: Sha256Digest,
-    pub evidence_refs: Vec<EvidenceId>,
+    pub evidence_refs: Vec<SourceRevisionRef>,
     pub written_by: ActorRef,
-    pub write_event_id: ThreadContextEventId,
+    pub write_event_id: EventId,
     pub created_at: Timestamp,
     pub tombstone: bool,
     pub model_use: ThreadContextModelUse,
+    pub proposal_id: Option<ThreadContextProposalId>,
+    pub lineage_node_id: Option<LineageNodeId>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -2272,6 +2272,7 @@ pub struct ThreadContextSnapshot {
     pub thread_id: ThreadId,
     pub snapshot_revision: u64,
     pub entries: Vec<ThreadContextEntry>,
+    pub as_of_commit_position: Option<CommitPosition>,
     pub snapshot_hash: Sha256Digest,
 }
 ```
@@ -2307,7 +2308,9 @@ ExpertTeam 的 shared memory 归属于一次 `team_run_id`，用于成员协作�
 
 EverOS 展示的“保存原始内容 -> 抽取记忆 -> 建立索引 -> 按任务召回 -> 展示来源 -> 后台反思”链路可作为产品流程参考，但 Arcwise 不采用 Markdown、SQLite 表或向量库作为可直接修改的正式记忆。Canonical Event Ledger 仍是唯一事实源，Search 只是可删除并重建的读取投影。
 
-截至当前 Phase 1，这一节仍是已确认但未激活的合同：仓库尚没有可运行的 Thread Context 保存、抽取 worker、Search 索引和 recall adoption 完整链路，也不声称已经兼容或集成 EverOS。
+当前仓库已经实现这一合同的 Runtime 纵向基础链，但尚未把整个产品切片激活。公共合同和 Canonical Ledger 事件覆盖 Context revision、proposal、首次 namespace 授权、recall 和 Model Context snapshot；`arcwise-runtime` 已能追加写 put/delete、检查 expected revision、重放 snapshot、分支 copy-on-write、从已提交 Source 的 Unicode code-point range 创建候选、接受或拒绝候选、重建带密钥指纹索引、报告水位/完整状态、在召回返回前复核 revision/hash/权限/model-use、先提交 adopted/omitted 再装配模型输入，并由 Ledger validator 拒绝伪造或顺序非法的记忆事件。
+
+当前索引是可从 Ledger 重建的进程内投影，还没有持久 projection checkpoint；Model Context snapshot 也尚未接入 Agent Loop 的 `ModelCallStarted` 和 provider dispatch。namespace 授权撤销、完整 schema registry、TUI/Desktop 管理面、自动摘要/移存、Session 永久删除、credential broker 与跨 Runtime 实例的原子写入恢复仍未完成。因此 `E2E-CTX-*`、`E2E-MCTX-*` 继续保持 planned，不能把当前基础链称为完整产品支持。Arcwise 只参考 EverOS 的流程，不兼容或集成其存储格式与 Runtime。
 
 完整链路由现有 owner 分工完成，不增加第二套 Memory Runtime：
 
@@ -2324,7 +2327,7 @@ EverOS 展示的“保存原始内容 -> 抽取记忆 -> 建立索引 -> 按任�
 
 ### 11.3 Model Context
 
-`arcwise-context` 为每一次 model call 构建不可变 `ModelContextSnapshot`。它与 Thread Context 不同：前者是按 token 预算选择和渲染的临时输入，后者是持久领域数据。
+`arcwise-runtime` 的 Context Builder 为每一次 model call 构建不可变 `ModelContextSnapshot`。它与 Thread Context 不同：前者是按 token 预算选择和渲染的临时输入，后者是持久领域数据。
 
 ```rust
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -2339,10 +2342,7 @@ pub enum ContextRequirement {
 #[serde(tag = "type", rename_all = "snake_case", rename_all_fields = "camelCase")]
 pub enum ContextDisposition {
     IncludedExact,
-    IncludedSummary {
-        summary_ref: DerivedContextSegmentRef,
-        original_payload_refs: Vec<PayloadRef>,
-    },
+    IncludedSummary { summary_payload_ref: PayloadRef },
     OmittedOptional { reason_code: String },
 }
 
@@ -2352,8 +2352,8 @@ pub struct ModelContextSegment {
     pub segment_id: ContextSegmentId,
     pub kind: ContextSegmentKind,
     pub requirement: ContextRequirement,
-    pub input_refs: Vec<TraceRef>,
-    pub input_hashes: Vec<Sha256Digest>,
+    pub context_revision_ref: ThreadContextRevisionRef,
+    pub input_hash: Sha256Digest,
     pub rendered_part_ref: Option<PayloadRef>,
     pub rendered_part_hash: Option<Sha256Digest>,
     pub estimated_tokens: u64,
@@ -2365,12 +2365,16 @@ pub struct ModelContextSegment {
 #[serde(rename_all = "camelCase")]
 pub struct ModelContextSnapshot {
     pub snapshot_id: ModelContextSnapshotId,
-    pub model_call_id: ModelCallId,
+    pub model_call_ref: CallRef,
     pub run_id: RunId,
+    pub turn_id: TurnId,
     pub run_snapshot_hash: Sha256Digest,
     pub thread_context_snapshot_ref: ThreadContextSnapshotRef,
-    pub assembly_policy_ref: ResolvedPolicyResource,
-    pub token_estimator_ref: VersionedResourceRef,
+    pub recall_id: ThreadContextRecallId,
+    pub assembly_policy_ref: ResourceRef,
+    pub assembly_policy_hash: Sha256Digest,
+    pub token_estimator_ref: ResourceRef,
+    pub token_estimator_hash: Sha256Digest,
     pub token_budget: u64,
     pub ordered_segments: Vec<ModelContextSegment>,
     pub included_token_total: u64,

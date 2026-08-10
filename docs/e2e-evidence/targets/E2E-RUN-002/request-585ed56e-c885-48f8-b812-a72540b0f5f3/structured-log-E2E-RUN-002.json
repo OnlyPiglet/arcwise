@@ -1,0 +1,240 @@
+{
+  "scenarioId": "E2E-RUN-002",
+  "structuredLogRecordCount": 10,
+  "log": {
+    "schemaVersion": 1,
+    "records": [
+      {
+        "diagnosticId": "diagnostic-5f7d5b9f-555e-40cd-ba9c-1ab1a7b91d9f",
+        "traceId": "trace-2587d28f-b1a3-4736-b001-c7211208df7c",
+        "parentDiagnosticId": null,
+        "operationKind": "policy_decision",
+        "stage": "admission",
+        "status": "succeeded",
+        "scenarioId": null,
+        "threadId": "thread-926811e9-f35a-4625-9e0b-b290f8a8d319",
+        "runId": "run-538d20ea-cdf9-48e6-8870-f6feaabee6a3",
+        "turnId": "turn-4e17323d-2c51-4bf9-912a-101c72b180d7",
+        "callRef": "call-b6299404-a3f0-4e09-abf4-4dffbb16a39c",
+        "causationCommandId": "command-310e9e7f-d6b4-4102-9972-09e931c82591",
+        "ledgerEventRefs": [
+          "event-82091dc7-dbb0-4254-87f1-2491757c7222"
+        ],
+        "startedAt": 1,
+        "endedAt": 39,
+        "attempt": 1,
+        "errorCode": null,
+        "failureClass": null,
+        "externalEffectState": null
+      },
+      {
+        "diagnosticId": "diagnostic-be9ac3d6-b862-4486-b539-e9c754fd4ffb",
+        "traceId": "trace-211996cb-cbc8-49be-8afb-b41f090b0c2b",
+        "parentDiagnosticId": null,
+        "operationKind": "model_attempt",
+        "stage": "external_call",
+        "status": "succeeded",
+        "scenarioId": null,
+        "threadId": "thread-926811e9-f35a-4625-9e0b-b290f8a8d319",
+        "runId": "run-538d20ea-cdf9-48e6-8870-f6feaabee6a3",
+        "turnId": "turn-4e17323d-2c51-4bf9-912a-101c72b180d7",
+        "callRef": "call-f684b80a-97e5-46bf-87e3-b0290c221609",
+        "causationCommandId": "command-79f869d8-1214-4cee-99c7-d487f3c54542",
+        "ledgerEventRefs": [
+          "event-5558dde9-e975-41c6-bb87-bda551c9c9c9"
+        ],
+        "startedAt": 1,
+        "endedAt": 9,
+        "attempt": 1,
+        "errorCode": null,
+        "failureClass": null,
+        "externalEffectState": null
+      },
+      {
+        "diagnosticId": "diagnostic-155618da-b9ae-4fe1-958a-b6af4aa7f861",
+        "traceId": "trace-2587d28f-b1a3-4736-b001-c7211208df7c",
+        "parentDiagnosticId": "diagnostic-5f7d5b9f-555e-40cd-ba9c-1ab1a7b91d9f",
+        "operationKind": "tool_validation",
+        "stage": "preflight",
+        "status": "succeeded",
+        "scenarioId": null,
+        "threadId": "thread-926811e9-f35a-4625-9e0b-b290f8a8d319",
+        "runId": "run-538d20ea-cdf9-48e6-8870-f6feaabee6a3",
+        "turnId": "turn-4e17323d-2c51-4bf9-912a-101c72b180d7",
+        "callRef": "call-b6299404-a3f0-4e09-abf4-4dffbb16a39c",
+        "causationCommandId": "command-310e9e7f-d6b4-4102-9972-09e931c82591",
+        "ledgerEventRefs": [
+          "event-c1bcfd60-6fc3-47d8-98da-92e23c732224"
+        ],
+        "startedAt": 2,
+        "endedAt": 34,
+        "attempt": 1,
+        "errorCode": null,
+        "failureClass": null,
+        "externalEffectState": null
+      },
+      {
+        "diagnosticId": "diagnostic-f4ce9a87-9df5-4e9b-ac28-e79dca78922d",
+        "traceId": "trace-2587d28f-b1a3-4736-b001-c7211208df7c",
+        "parentDiagnosticId": "diagnostic-5f7d5b9f-555e-40cd-ba9c-1ab1a7b91d9f",
+        "operationKind": "tool_execution",
+        "stage": "external_call",
+        "status": "succeeded",
+        "scenarioId": null,
+        "threadId": "thread-926811e9-f35a-4625-9e0b-b290f8a8d319",
+        "runId": "run-538d20ea-cdf9-48e6-8870-f6feaabee6a3",
+        "turnId": "turn-4e17323d-2c51-4bf9-912a-101c72b180d7",
+        "callRef": "call-b6299404-a3f0-4e09-abf4-4dffbb16a39c",
+        "causationCommandId": "command-310e9e7f-d6b4-4102-9972-09e931c82591",
+        "ledgerEventRefs": [
+          "event-9be63eee-2010-4f49-b8bc-f4f54e52d4b4"
+        ],
+        "startedAt": 8,
+        "endedAt": 12,
+        "attempt": 1,
+        "errorCode": null,
+        "failureClass": null,
+        "externalEffectState": null
+      },
+      {
+        "diagnosticId": "diagnostic-07656530-24c7-4d53-b8e6-8663e04b6bcb",
+        "traceId": "trace-211996cb-cbc8-49be-8afb-b41f090b0c2b",
+        "parentDiagnosticId": "diagnostic-be9ac3d6-b862-4486-b539-e9c754fd4ffb",
+        "operationKind": "tool_validation",
+        "stage": "preflight",
+        "status": "succeeded",
+        "scenarioId": null,
+        "threadId": "thread-926811e9-f35a-4625-9e0b-b290f8a8d319",
+        "runId": "run-538d20ea-cdf9-48e6-8870-f6feaabee6a3",
+        "turnId": "turn-4e17323d-2c51-4bf9-912a-101c72b180d7",
+        "callRef": "call-748eff8d-7d4f-4228-87d2-036be6e7e9c9",
+        "causationCommandId": "command-79f869d8-1214-4cee-99c7-d487f3c54542",
+        "ledgerEventRefs": [
+          "event-e0213a5f-7a22-4274-84d6-c88ea99bd87f"
+        ],
+        "startedAt": 10,
+        "endedAt": 17,
+        "attempt": 1,
+        "errorCode": null,
+        "failureClass": null,
+        "externalEffectState": null
+      },
+      {
+        "diagnosticId": "diagnostic-361ad8f0-4851-47a5-92b0-c001283118fb",
+        "traceId": "trace-2587d28f-b1a3-4736-b001-c7211208df7c",
+        "parentDiagnosticId": "diagnostic-5f7d5b9f-555e-40cd-ba9c-1ab1a7b91d9f",
+        "operationKind": "model_attempt",
+        "stage": "external_call",
+        "status": "succeeded",
+        "scenarioId": null,
+        "threadId": "thread-926811e9-f35a-4625-9e0b-b290f8a8d319",
+        "runId": "run-538d20ea-cdf9-48e6-8870-f6feaabee6a3",
+        "turnId": "turn-4e17323d-2c51-4bf9-912a-101c72b180d7",
+        "callRef": "call-c2b37836-7b8c-4a30-88fa-76d10a1e1676",
+        "causationCommandId": "command-310e9e7f-d6b4-4102-9972-09e931c82591",
+        "ledgerEventRefs": [
+          "event-14df52d3-778b-4e80-b38c-2339079cb0a2"
+        ],
+        "startedAt": 19,
+        "endedAt": 20,
+        "attempt": 1,
+        "errorCode": null,
+        "failureClass": null,
+        "externalEffectState": null
+      },
+      {
+        "diagnosticId": "diagnostic-efad26d3-68b8-47ea-a09e-8327de45f833",
+        "traceId": "trace-211996cb-cbc8-49be-8afb-b41f090b0c2b",
+        "parentDiagnosticId": "diagnostic-be9ac3d6-b862-4486-b539-e9c754fd4ffb",
+        "operationKind": "tool_execution",
+        "stage": "external_call",
+        "status": "succeeded",
+        "scenarioId": null,
+        "threadId": "thread-926811e9-f35a-4625-9e0b-b290f8a8d319",
+        "runId": "run-538d20ea-cdf9-48e6-8870-f6feaabee6a3",
+        "turnId": "turn-4e17323d-2c51-4bf9-912a-101c72b180d7",
+        "callRef": "call-748eff8d-7d4f-4228-87d2-036be6e7e9c9",
+        "causationCommandId": "command-79f869d8-1214-4cee-99c7-d487f3c54542",
+        "ledgerEventRefs": [
+          "event-b0a1863c-3e14-4cc5-9442-9749974c0746"
+        ],
+        "startedAt": 19,
+        "endedAt": 23,
+        "attempt": 1,
+        "errorCode": null,
+        "failureClass": null,
+        "externalEffectState": null
+      },
+      {
+        "diagnosticId": "diagnostic-3bfa63cb-b935-4cf4-a443-3bc1ea51f4cf",
+        "traceId": "trace-2587d28f-b1a3-4736-b001-c7211208df7c",
+        "parentDiagnosticId": "diagnostic-361ad8f0-4851-47a5-92b0-c001283118fb",
+        "operationKind": "provenance_validation",
+        "stage": "result_validation",
+        "status": "succeeded",
+        "scenarioId": null,
+        "threadId": "thread-926811e9-f35a-4625-9e0b-b290f8a8d319",
+        "runId": "run-538d20ea-cdf9-48e6-8870-f6feaabee6a3",
+        "turnId": "turn-4e17323d-2c51-4bf9-912a-101c72b180d7",
+        "callRef": "call-c2b37836-7b8c-4a30-88fa-76d10a1e1676",
+        "causationCommandId": "command-310e9e7f-d6b4-4102-9972-09e931c82591",
+        "ledgerEventRefs": [
+          "event-978f8b94-da41-46ab-b9d8-75d9a697067b"
+        ],
+        "startedAt": 21,
+        "endedAt": 37,
+        "attempt": 1,
+        "errorCode": null,
+        "failureClass": null,
+        "externalEffectState": null
+      },
+      {
+        "diagnosticId": "diagnostic-a7d6bc33-089a-4d8c-8b31-f2e808dcba74",
+        "traceId": "trace-211996cb-cbc8-49be-8afb-b41f090b0c2b",
+        "parentDiagnosticId": "diagnostic-be9ac3d6-b862-4486-b539-e9c754fd4ffb",
+        "operationKind": "model_attempt",
+        "stage": "external_call",
+        "status": "succeeded",
+        "scenarioId": null,
+        "threadId": "thread-926811e9-f35a-4625-9e0b-b290f8a8d319",
+        "runId": "run-538d20ea-cdf9-48e6-8870-f6feaabee6a3",
+        "turnId": "turn-4e17323d-2c51-4bf9-912a-101c72b180d7",
+        "callRef": "call-57b2f67c-68b6-46ac-a4da-35147b43ee90",
+        "causationCommandId": "command-79f869d8-1214-4cee-99c7-d487f3c54542",
+        "ledgerEventRefs": [
+          "event-7235413c-fab5-4c86-83c0-36c4d54a0765"
+        ],
+        "startedAt": 29,
+        "endedAt": 30,
+        "attempt": 1,
+        "errorCode": null,
+        "failureClass": null,
+        "externalEffectState": null
+      },
+      {
+        "diagnosticId": "diagnostic-e9461e71-00e8-4dd1-8440-4c65982704d6",
+        "traceId": "trace-211996cb-cbc8-49be-8afb-b41f090b0c2b",
+        "parentDiagnosticId": "diagnostic-a7d6bc33-089a-4d8c-8b31-f2e808dcba74",
+        "operationKind": "tool_validation",
+        "stage": "preflight",
+        "status": "succeeded",
+        "scenarioId": null,
+        "threadId": "thread-926811e9-f35a-4625-9e0b-b290f8a8d319",
+        "runId": "run-538d20ea-cdf9-48e6-8870-f6feaabee6a3",
+        "turnId": "turn-4e17323d-2c51-4bf9-912a-101c72b180d7",
+        "callRef": "call-b6299404-a3f0-4e09-abf4-4dffbb16a39c",
+        "causationCommandId": "command-79f869d8-1214-4cee-99c7-d487f3c54542",
+        "ledgerEventRefs": [
+          "event-c1bcfd60-6fc3-47d8-98da-92e23c732224"
+        ],
+        "startedAt": 35,
+        "endedAt": 35,
+        "attempt": 1,
+        "errorCode": null,
+        "failureClass": null,
+        "externalEffectState": null
+      }
+    ],
+    "stateHash": "e9651813406e1f52660094235fe03ede1169e476900218bcefcc2e28b226ed40"
+  }
+}

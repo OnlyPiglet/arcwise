@@ -1,0 +1,12 @@
+{
+  "scenarioId": "E2E-CMD-001",
+  "structuredLogRecordCount": 1,
+  "records": [
+    {
+      "checkId": "command_id_payload_conflict",
+      "stableCode": "COMMAND_IDEMPOTENCY_CONFLICT",
+      "beforeEventCount": 1,
+      "afterEventCount": 1
+    }
+  ]
+}

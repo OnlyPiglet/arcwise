@@ -1,7 +1,7 @@
 # Arcwise 功能规格索引
 
 状态：架构层、组件分工与交付门禁已确认（`CO1-CO48`、`QA1-QA6` 已确认），全局一致性与 E2E 覆盖审查完成
-日期：2026-08-09
+日期：2026-08-11
 产品能力总目录：[product-capabilities.md](../product-capabilities.md)
 功能验收清单：[feature-checklist.md](../feature-checklist.md)
 架构单一事实源：[architecture.md](../architecture.md)
@@ -37,7 +37,7 @@ Arcwise 是一个 provenance-first 专家工作框架。Provenance、Expert、Ar
 | 工作区、会话与输入 | [workspaces-sessions.md](workspaces-sessions.md) | 架构已确认（`AR7-AR12`） | `WS-*`, `SES-*`, `CHAT-*` |
 | 任务执行 | [agent-execution.md](agent-execution.md) | 架构已确认（`AR1-AR6`） | `RUN-*`, `MODEL-*` |
 | 工具、技能、权限与隔离运行 | [tools-skills-sandbox.md](tools-skills-sandbox.md) | 架构已确认（`AR31-AR36`） | `TOOL-*`, `SKILL-*`, `HITL-*`, `SBX-*` |
-| 长期记忆与模型输入 | [context.md](context.md) | 架构已确认（`AR25-AR30`） | `CTX-*`, `MCTX-*` |
+| 长期记忆与模型输入 | [context.md](context.md) | 架构已确认；Runtime 基础链已实现，产品未启用 | `CTX-*`, `MCTX-*` |
 | TUI | [tui.md](tui.md) | 架构已确认（`AR61-AR66`） | `TUI-*`, `A11Y-*`, `PARITY-*` |
 | 能力安装与商业服务 | [capability-packages.md](capability-packages.md) | 架构已确认（`AR49-AR54`） | `PKG-*`, `BIZ-*` |
 | 搜索、通知、设置与诊断 | [product-operations.md](product-operations.md) | 架构已确认（`AR55-AR60`） | `SEARCH-*`, `NOTIFY-*`, `SET-*`, `OBS-*`, `DIAG-*` |

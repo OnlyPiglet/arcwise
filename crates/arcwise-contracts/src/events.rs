@@ -5,10 +5,13 @@ use crate::{
     ActorRef, CallRef, CheckpointRef, ClientInstanceId, CommandId, DerivationEdge, EventId,
     ExternalOperationRef, ExternalOutcomeResolution, ExternalSideEffectStatus, IdempotencyKey,
     InteractionId, InteractionResponse, LineageNode, LineageNodeId, MessageId, ModelAttemptId,
-    ModelUsage, PayloadRef, PendingInteraction, ProfileId, ProviderCheckpointRef, RequestId, RunId,
-    RunSnapshot, RunStatus, RunTermination, SerializedError, SessionId, Sha256Digest,
-    SourceRevisionRef, ThreadId, Timestamp, ToolAttemptId, ToolEffectClass, ToolOutcomeQueryStatus,
-    ToolOutcomeQuerySupport, TurnId, UserActionId, WorkspaceId,
+    ModelContextSnapshot, ModelUsage, PayloadRef, PendingInteraction, ProfileId,
+    ProviderCheckpointRef, RequestId, RunId, RunSnapshot, RunStatus, RunTermination,
+    SerializedError, SessionId, Sha256Digest, SourceRevisionRef, ThreadContextEntry,
+    ThreadContextProposal, ThreadContextProposalId, ThreadContextRecallId,
+    ThreadContextRecallRecord, ThreadContextRevisionRef, ThreadContextSnapshotRef, ThreadId,
+    Timestamp, ToolAttemptId, ToolEffectClass, ToolOutcomeQueryStatus, ToolOutcomeQuerySupport,
+    TurnId, UserActionId, WorkspaceId,
 };
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
@@ -279,6 +282,52 @@ pub enum DomainEvent {
     RunRecoveryAborted {
         reason_code: String,
         interrupted_call_refs: Vec<CallRef>,
+    },
+    ThreadContextWritten {
+        entry: ThreadContextEntry,
+    },
+    ThreadContextDeleted {
+        entry: ThreadContextEntry,
+    },
+    ThreadContextForked {
+        session_id: SessionId,
+        parent_snapshot_ref: ThreadContextSnapshotRef,
+        forked_by: ActorRef,
+    },
+    ThreadContextProposalCreated {
+        proposal: ThreadContextProposal,
+    },
+    ThreadContextProposalAccepted {
+        proposal_id: ThreadContextProposalId,
+        revision_ref: ThreadContextRevisionRef,
+        accepted_by: ActorRef,
+    },
+    ThreadContextProposalRejected {
+        proposal_id: ThreadContextProposalId,
+        reason_code: String,
+        rejected_by: ActorRef,
+    },
+    ThreadContextNamespaceAuthorized {
+        session_id: SessionId,
+        actor: ActorRef,
+        namespace: String,
+        proposal_id: ThreadContextProposalId,
+        authorized_by: ActorRef,
+    },
+    ThreadContextRecallCompleted {
+        record: ThreadContextRecallRecord,
+    },
+    ThreadContextRecallFailed {
+        recall_id: ThreadContextRecallId,
+        reason_code: String,
+    },
+    ModelContextAssembled {
+        snapshot: ModelContextSnapshot,
+    },
+    ModelContextAssemblyFailed {
+        model_call_ref: CallRef,
+        recall_id: ThreadContextRecallId,
+        reason_code: String,
     },
     SourceCaptured {
         source_revision_ref: SourceRevisionRef,

@@ -1,0 +1,56 @@
+{
+  "scenarioId": "E2E-PROV-001",
+  "structuredLogRecordCount": 2,
+  "log": {
+    "schemaVersion": 1,
+    "records": [
+      {
+        "diagnosticId": "diagnostic-d1379629-d4d9-4734-bc32-4e066fd8e66a",
+        "traceId": "trace-38069c22-6c51-4a3d-89bb-19266b20b8cb",
+        "parentDiagnosticId": null,
+        "operationKind": "model_attempt",
+        "stage": "external_call",
+        "status": "succeeded",
+        "scenarioId": null,
+        "threadId": "thread-a60f15fc-9615-4ca9-9a5b-739f802d25ce",
+        "runId": "run-38af0fe7-3e30-44b4-b146-a7c5302067f3",
+        "turnId": "turn-eef8b050-f72f-4b6b-930c-318752ce3600",
+        "callRef": "call-6331c6a8-f250-4b47-a8cd-1aeffc84f115",
+        "causationCommandId": "command-08b52117-4550-496c-a782-315f448584b2",
+        "ledgerEventRefs": [
+          "event-96dbc054-8946-4129-abd3-f2ce82838bf6"
+        ],
+        "startedAt": 1,
+        "endedAt": 9,
+        "attempt": 1,
+        "errorCode": null,
+        "failureClass": null,
+        "externalEffectState": null
+      },
+      {
+        "diagnosticId": "diagnostic-39def8a7-3684-4f8c-af6c-cf28999fb746",
+        "traceId": "trace-38069c22-6c51-4a3d-89bb-19266b20b8cb",
+        "parentDiagnosticId": "diagnostic-d1379629-d4d9-4734-bc32-4e066fd8e66a",
+        "operationKind": "provenance_validation",
+        "stage": "result_validation",
+        "status": "failed",
+        "scenarioId": null,
+        "threadId": "thread-a60f15fc-9615-4ca9-9a5b-739f802d25ce",
+        "runId": "run-38af0fe7-3e30-44b4-b146-a7c5302067f3",
+        "turnId": "turn-eef8b050-f72f-4b6b-930c-318752ce3600",
+        "callRef": "call-6331c6a8-f250-4b47-a8cd-1aeffc84f115",
+        "causationCommandId": "command-08b52117-4550-496c-a782-315f448584b2",
+        "ledgerEventRefs": [
+          "event-cd25d971-338e-43f4-b581-d0f04da59e51"
+        ],
+        "startedAt": 11,
+        "endedAt": 17,
+        "attempt": 1,
+        "errorCode": "lineage_unknown_parent",
+        "failureClass": "provenance",
+        "externalEffectState": "not_applicable"
+      }
+    ],
+    "stateHash": "415439c11089087f6a856703ba612ded9ea0a65d9584966e724bb3e05c97ae9f"
+  }
+}

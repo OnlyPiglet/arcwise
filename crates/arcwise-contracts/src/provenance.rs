@@ -77,7 +77,10 @@ impl LineageNodeKind {
     pub const fn may_be_root(&self) -> bool {
         matches!(
             self,
-            Self::CapturedSource | Self::ResolvedResource | Self::RuntimeFact
+            Self::CapturedSource
+                | Self::ContextRevision
+                | Self::ResolvedResource
+                | Self::RuntimeFact
         )
     }
 }

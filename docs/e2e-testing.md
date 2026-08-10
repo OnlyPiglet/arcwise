@@ -1,7 +1,7 @@
 # Arcwise 端到端自动化测试策略
 
-状态：Normative v1.24
-日期：2026-08-10
+状态：Normative v1.25
+日期：2026-08-11
 架构定义：[architecture.md](architecture.md)
 功能范围：[feature-checklist.md](feature-checklist.md)
 机器可读覆盖账本：[e2e-coverage.json](e2e-coverage.json)
@@ -184,7 +184,7 @@ Phase 3 激活完整 Provenance、Artifact revision、export 和 lineage query c
 
 ## 9. 长期记忆与模型输入启用场景
 
-Thread Context 和 Model Context 切片启用时，下列场景成为 required。在该切片启用前只保留需求和场景定义，不创建空的 Context 服务、假摘要器或永远通过的测试。
+Thread Context 和 Model Context 切片启用时，下列场景成为 required。当前已有可运行的 Runtime 纵向基础测试，但尚未覆盖 Agent Loop/provider、客户端交互、撤权、持久索引、压缩/移存和永久删除，所以这些场景仍为 planned；局部测试不能充当完整场景证据，也不能把清单标为已验证。不得创建假摘要器或永远通过的占位测试。
 
 | 场景 | 功能 ID | 行为与关键断言 |
 | --- | --- | --- |
