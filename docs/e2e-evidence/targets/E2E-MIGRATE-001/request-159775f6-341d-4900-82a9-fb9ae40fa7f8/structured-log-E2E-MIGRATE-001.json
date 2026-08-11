@@ -1,0 +1,66 @@
+{
+  "scenarioId": "E2E-MIGRATE-001",
+  "structuredLogRecordCount": 10,
+  "records": [
+    {
+      "checkId": "migration_checkpoint_BeforeBackup",
+      "stableCode": "TEST_MIGRATION_FAULT",
+      "beforeEventCount": 1,
+      "afterEventCount": 1
+    },
+    {
+      "checkId": "migration_checkpoint_AfterBackup",
+      "stableCode": "TEST_MIGRATION_FAULT",
+      "beforeEventCount": 1,
+      "afterEventCount": 1
+    },
+    {
+      "checkId": "migration_checkpoint_BeforeSchema",
+      "stableCode": "TEST_MIGRATION_FAULT",
+      "beforeEventCount": 1,
+      "afterEventCount": 1
+    },
+    {
+      "checkId": "migration_checkpoint_AfterSchema",
+      "stableCode": "TEST_MIGRATION_FAULT",
+      "beforeEventCount": 1,
+      "afterEventCount": 1
+    },
+    {
+      "checkId": "migration_checkpoint_BeforeRebuild",
+      "stableCode": "TEST_MIGRATION_FAULT",
+      "beforeEventCount": 1,
+      "afterEventCount": 1
+    },
+    {
+      "checkId": "migration_checkpoint_AfterRebuild",
+      "stableCode": "TEST_MIGRATION_FAULT",
+      "beforeEventCount": 1,
+      "afterEventCount": 1
+    },
+    {
+      "checkId": "migration_checkpoint_BeforeIntegrity",
+      "stableCode": "TEST_MIGRATION_FAULT",
+      "beforeEventCount": 1,
+      "afterEventCount": 1
+    },
+    {
+      "checkId": "migration_checkpoint_AfterIntegrity",
+      "stableCode": "TEST_MIGRATION_FAULT",
+      "beforeEventCount": 1,
+      "afterEventCount": 1
+    },
+    {
+      "checkId": "migration_checkpoint_BeforeVersionSwitch",
+      "stableCode": "TEST_MIGRATION_FAULT",
+      "beforeEventCount": 1,
+      "afterEventCount": 1
+    },
+    {
+      "checkId": "migration_checkpoint_AfterVersionSwitch",
+      "stableCode": "TEST_MIGRATION_FAULT",
+      "beforeEventCount": 1,
+      "afterEventCount": 1
+    }
+  ]
+}

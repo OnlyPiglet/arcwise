@@ -75,12 +75,28 @@ fn one_tool_run_tracks_tool_result_and_calls_the_model_again() {
         Some("tool-backed answer")
     );
     assert_eq!(provider.request_count(), 2);
+    let requests = provider.recorded_requests().into_valid();
+    assert_eq!(requests.len(), 2);
+    assert_ne!(
+        requests[0].model_context_snapshot_id,
+        requests[1].model_context_snapshot_id
+    );
     assert_eq!(tool.request_count(), 1);
     assert_eq!(
         outcome.termination.external_side_effect_status.state,
         arcwise_contracts::ExternalEffectState::NotApplicable
     );
     let events = ledger.replay(None, 200).into_valid();
+    let snapshots = events
+        .iter()
+        .filter_map(|event| match &event.event {
+            DomainEvent::ModelContextAssembled { snapshot } => Some(snapshot),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(snapshots.len(), 2);
+    requests[0].validate_for_snapshot(snapshots[0]).into_valid();
+    requests[1].validate_for_snapshot(snapshots[1]).into_valid();
     assert_eq!(
         events
             .iter()

@@ -1,0 +1,56 @@
+{
+  "scenarioId": "E2E-REC-001",
+  "structuredLogRecordCount": 2,
+  "log": {
+    "schemaVersion": 1,
+    "records": [
+      {
+        "diagnosticId": "diagnostic-1480f646-7649-48b4-a39b-731a7e14f4de",
+        "traceId": "trace-96386a19-7e3c-4b65-9e1e-83cc85411841",
+        "parentDiagnosticId": null,
+        "operationKind": "model_attempt",
+        "stage": "external_call",
+        "status": "succeeded",
+        "scenarioId": null,
+        "threadId": "thread-recovery-1",
+        "runId": "run-3f3cf5e9-1c0c-48ae-9571-11f8fd2e313a",
+        "turnId": "turn-dce20f85-051c-423b-85ee-d9886be1cbe3",
+        "callRef": "call-9dc1a065-456e-45dc-875a-d42bb2732378",
+        "causationCommandId": "command-recovery-1",
+        "ledgerEventRefs": [
+          "event-3a47f697-5320-4946-b066-92a1ed218e3d"
+        ],
+        "startedAt": 1,
+        "endedAt": 10,
+        "attempt": 1,
+        "errorCode": null,
+        "failureClass": null,
+        "externalEffectState": null
+      },
+      {
+        "diagnosticId": "diagnostic-79766ec2-6d06-43e6-b783-001748f0669a",
+        "traceId": "trace-96386a19-7e3c-4b65-9e1e-83cc85411841",
+        "parentDiagnosticId": "diagnostic-1480f646-7649-48b4-a39b-731a7e14f4de",
+        "operationKind": "provenance_validation",
+        "stage": "result_validation",
+        "status": "succeeded",
+        "scenarioId": null,
+        "threadId": "thread-recovery-1",
+        "runId": "run-3f3cf5e9-1c0c-48ae-9571-11f8fd2e313a",
+        "turnId": "turn-dce20f85-051c-423b-85ee-d9886be1cbe3",
+        "callRef": "call-9dc1a065-456e-45dc-875a-d42bb2732378",
+        "causationCommandId": "command-recovery-1",
+        "ledgerEventRefs": [
+          "event-bdfdb58b-5d93-44cc-b3b6-a89758812124"
+        ],
+        "startedAt": 12,
+        "endedAt": 28,
+        "attempt": 1,
+        "errorCode": null,
+        "failureClass": null,
+        "externalEffectState": null
+      }
+    ],
+    "stateHash": "416f37116ad8a879128df33d3a051a9cfec3e253cd49e3f993fa7bcded2e755c"
+  }
+}

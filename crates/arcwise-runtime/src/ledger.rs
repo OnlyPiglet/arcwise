@@ -993,9 +993,6 @@ fn validate_memory_payload_descriptors(
                 recall_sessions.insert(record.recall_id.clone(), record.session_id.clone());
             }
             DomainEvent::ModelContextAssembled { snapshot } => {
-                let session_id = recall_sessions.get(&snapshot.recall_id).ok_or_else(|| {
-                    LedgerError::MemoryPayloadInvalid(snapshot.snapshot_id.to_string())
-                })?;
                 let expected_refs = snapshot
                     .ordered_segments
                     .iter()
@@ -1006,6 +1003,17 @@ fn validate_memory_payload_descriptors(
                         snapshot.snapshot_id.to_string(),
                     ));
                 }
+                let session_id = match snapshot.recall_id.as_ref() {
+                    Some(recall_id) => Some(recall_sessions.get(recall_id).ok_or_else(|| {
+                        LedgerError::MemoryPayloadInvalid(snapshot.snapshot_id.to_string())
+                    })?),
+                    None if expected_refs.is_empty() => None,
+                    None => {
+                        return Err(LedgerError::MemoryPayloadInvalid(
+                            snapshot.snapshot_id.to_string(),
+                        ));
+                    }
+                };
                 for segment in &snapshot.ordered_segments {
                     let payload_ref = segment.rendered_part_ref.as_ref().ok_or_else(|| {
                         LedgerError::MemoryPayloadInvalid(snapshot.snapshot_id.to_string())
@@ -1014,7 +1022,8 @@ fn validate_memory_payload_descriptors(
                         .ok_or_else(|| {
                             LedgerError::MemoryPayloadInvalid(snapshot.snapshot_id.to_string())
                         })?;
-                    if &descriptor.owner_session_id != session_id
+                    if session_id
+                        .is_none_or(|session_id| &descriptor.owner_session_id != session_id)
                         || descriptor.purpose != PayloadPurpose::Context
                         || descriptor.media_type != CONTEXT_MEDIA_TYPE
                         || Some(&descriptor.content_hash) != segment.rendered_part_hash.as_ref()

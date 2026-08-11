@@ -1,0 +1,31 @@
+{
+  "scenarioId": "E2E-FAIL-004",
+  "structuredLogRecordCount": 1,
+  "log": {
+    "schemaVersion": 1,
+    "records": [
+      {
+        "diagnosticId": "diagnostic-dcba1fdf-2960-49db-997a-cfe42516d223",
+        "traceId": "trace-8c0e9e25-9873-4884-bf7f-d464614eaef2",
+        "parentDiagnosticId": null,
+        "operationKind": "model_attempt",
+        "stage": "external_call",
+        "status": "failed",
+        "scenarioId": null,
+        "threadId": "thread-1be7fc1f-2263-4047-b775-8e03607b3df7",
+        "runId": "run-bf556582-d325-4c47-8e8b-80323811d91a",
+        "turnId": "turn-7bf0aac2-cc80-456d-88c0-89c4f751a1e6",
+        "callRef": "call-ccf1a4d1-c992-469a-97d7-1aa402d6b38a",
+        "causationCommandId": "command-caa1e433-2560-4370-b833-3d4680a23a1b",
+        "ledgerEventRefs": [],
+        "startedAt": 1,
+        "endedAt": 10,
+        "attempt": 1,
+        "errorCode": "storage_commit_failed",
+        "failureClass": "storage",
+        "externalEffectState": "not_applicable"
+      }
+    ],
+    "stateHash": "b8d266cd8badc07f417d3c38221da140b5c87157b0715d8c0523ac8ecc8a153a"
+  }
+}

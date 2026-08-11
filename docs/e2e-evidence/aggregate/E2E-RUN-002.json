@@ -4,7 +4,7 @@
   "status": "passing",
   "executionProfile": "runtime-hermetic",
   "coverageLedgerHash": "06f3d02d5927a5ac4221acb15b28afdb652ecbb53538294af848f0f4b04a7eb6",
-  "workspaceSourceHash": "995f50307b01b3b07cf410369ee9b772504bbd6188dc520c7b1e46df1b89d916",
+  "workspaceSourceHash": "a19892dcb75b8fca2d5ab8547af92e68aa2a08532b5f7c06b4e46e972afa7d77",
   "requiredEvidence": [
     "junit",
     "ledger-summary",
@@ -24,23 +24,23 @@
       "testTarget": "e2e_tool_run",
       "testFunction": "one_tool_run_tracks_tool_result_and_calls_the_model_again",
       "sourcePath": "crates/arcwise-runtime/tests/e2e_tool_run.rs",
-      "sourceHash": "31a344253fdc2822a3dc31b78a026379e861f86c16cc4d00f072fe0bc665d5c0",
+      "sourceHash": "f8ee6d1c7328fb43ceb303717f7bea47e863d2287b49fd590708a7d5d3f390c4",
       "status": "passing",
       "exitCode": 0,
-      "durationMs": 7027,
-      "stdoutHash": "5a14997631e687c409c97fdb42304e1657fda6a8a502a3f622aa9f3bc16e7d21",
-      "stderrHash": "bb44d0b555677f7d726970ad8dbed546c3999a44633c08c8dae33281d9ceb6c7"
+      "durationMs": 17688,
+      "stdoutHash": "d7044a3a2a1e63b5a9558c5a180fc64179c60d8c696d4b3a75bef875b1bb7cc1",
+      "stderrHash": "e6b2c8d6757c37e9cc90d4899bb11f5d5e12c1728376807c299022587c39334e"
     },
     {
       "package": "arcwise-runtime",
       "testTarget": "e2e_tool_run",
       "testFunction": "model_can_request_tools_across_multiple_rounds_with_complete_history_and_lineage",
       "sourcePath": "crates/arcwise-runtime/tests/e2e_tool_run.rs",
-      "sourceHash": "31a344253fdc2822a3dc31b78a026379e861f86c16cc4d00f072fe0bc665d5c0",
+      "sourceHash": "f8ee6d1c7328fb43ceb303717f7bea47e863d2287b49fd590708a7d5d3f390c4",
       "status": "passing",
       "exitCode": 0,
-      "durationMs": 216,
-      "stdoutHash": "7cb28c491ead84c579c5c0e11e0883b8d2717a293606056b3d43747718bfa074",
+      "durationMs": 219,
+      "stdoutHash": "32309e8a5331a50edf00d265ee1f43ba1ba8e4412b2f563ba495c6c0b04b2031",
       "stderrHash": "a5616f241f548d0cfafb71ee3772d96fab60a229150ce982f24e21bd16075c61"
     },
     {
@@ -51,27 +51,27 @@
       "sourceHash": "47d1ca249e44a71eb23c67f852b18fb96b3a273a92e0637cdeee473011f86d8b",
       "status": "passing",
       "exitCode": 0,
-      "durationMs": 6408,
-      "stdoutHash": "4159419a1d651df4dd17da46bed081f9d34c34dd7539d23bf0e217a9bed58820",
-      "stderrHash": "06d701d718a2ba90285ac354c7c1f05875b25de273d34414f5cd6c6fec7bf1e3"
+      "durationMs": 6547,
+      "stdoutHash": "e718fe9ac48619df91b8cf2f331ff457f9b9fe49b9ceee40738093ba7f92098b",
+      "stderrHash": "5021516b0a35e33ce86fab80fdbe94df1a52cf8d8165132a17f4ef80a0527c9d"
     }
   ],
   "targetEvidence": [
     {
-      "path": "docs/e2e-evidence/targets/E2E-RUN-002/request-4f7aae84-3e00-426e-8b2d-25036420be3d/E2E-RUN-002.json",
-      "sha256": "8e0aa8fb3297903c5664da9a4b2e4ef8f847acc8b5113f43e0de3350099a77fb"
+      "path": "docs/e2e-evidence/targets/E2E-RUN-002/request-1ac28ddb-9876-4a9a-929c-8355e4d27199/E2E-RUN-002.json",
+      "sha256": "8b3313fd741499120cab2f8f5f0a3ac5e82dbdee5bb585b62fa5a9ac7291c8cf"
     },
     {
-      "path": "docs/e2e-evidence/targets/E2E-RUN-002/request-4f7aae84-3e00-426e-8b2d-25036420be3d/structured-log-E2E-RUN-002.json",
-      "sha256": "59c3bc20f011c353068bf76be3186662fa1ec55d692e27d80f14771f2ad85360"
+      "path": "docs/e2e-evidence/targets/E2E-RUN-002/request-1ac28ddb-9876-4a9a-929c-8355e4d27199/structured-log-E2E-RUN-002.json",
+      "sha256": "ec40078a9340bbb9cef564c78c41b62671e35f355d163a227eb4ca489d85abbc"
     },
     {
-      "path": "docs/e2e-evidence/targets/E2E-RUN-002/request-4f7aae84-3e00-426e-8b2d-25036420be3d/trace-E2E-RUN-002.json",
-      "sha256": "2bd4a501efb17b01ec3f2aeb01ad69d782cfd2b2a970813bab4f5a7ed4bd1a7e"
+      "path": "docs/e2e-evidence/targets/E2E-RUN-002/request-1ac28ddb-9876-4a9a-929c-8355e4d27199/trace-E2E-RUN-002.json",
+      "sha256": "0df324b8a9a301c32d3d0cd730bf0b544e901d785d5a75da1b86dc072bce36cd"
     }
   ],
   "junit": {
     "path": "docs/e2e-evidence/aggregate/junit-E2E-RUN-002.xml",
-    "sha256": "c28c40d875c5694d5ab6c8ad9e17f5531d5e59f906d359d3c3a92f149b354fc0"
+    "sha256": "2865d20b8de593b5961c81316dde980edf5b482a78be89ac1d6e2bd1a200eb3c"
   }
 }

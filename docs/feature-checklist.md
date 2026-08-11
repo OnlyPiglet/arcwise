@@ -297,7 +297,7 @@ ExpertTeam 是多个 Expert 的受控协作编排，拥有 Coordinator、成员�
 
 ## 12. Thread Context 与 Model Context
 
-当前已有 Runtime 基础链和 9 个定向自动化测试，覆盖追加写版本、冲突、分支、权限/秘密拒绝、Source range 候选、确认、可重建索引、召回采用/省略、模型输入快照、反思建议和伪造事件拒绝。分支索引按当前可见 Thread 查询但保留原始 revision，模型输入快照按 recall 水位重放，不能用后来状态伪造旧快照。Agent Loop/provider 绑定、客户端交互、撤权、持久索引、压缩/移存、永久删除等尚未完成，因此本节在 required E2E 与机器证据闭合前仍全部保持 `[ ]`。
+当前已有 10 个 Context/Memory 定向自动化测试，并在既有 Agent Loop 测试中覆盖首轮、重试、Tool 后续轮和恢复续跑的 snapshot 绑定。保存、冲突、分支、权限/秘密拒绝、Source Unicode range 候选、确认、可重建索引、召回采用/省略、模型输入快照、反思建议和伪造事件拒绝已有 Runtime 基础实现；已采用 Context、基础输入和 Tool 历史使用同一完整 request hash，provider dispatch 前回读 Ledger 验证，重试不能换 snapshot。Expert 合同驱动的自动 recall -> Agent Loop 接线、客户端交互、撤权、持久索引、完整 segment/budget 装配、压缩/移存和永久删除仍未完成，因此本节在 required E2E 与机器证据闭合前仍全部保持 `[ ]`。
 
 - [ ] `CTX-001` Thread Context namespace/key/schema/value
 - [ ] `CTX-002` append-only put/delete/tombstone

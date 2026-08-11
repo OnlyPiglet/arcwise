@@ -35,7 +35,12 @@ fn request() -> ModelRequest {
         call_ref: CallRef::parse("model-call-1").into_valid(),
         run_id: RunId::parse("run-1").into_valid(),
         turn_id: TurnId::parse("turn-1").into_valid(),
-        snapshot_hash: Sha256Digest::hash_bytes(b"snapshot"),
+        run_snapshot_hash: Sha256Digest::hash_bytes(b"snapshot"),
+        model_context_snapshot_id: arcwise_contracts::ModelContextSnapshotId::parse(
+            "model-context-snapshot-scripted-test",
+        )
+        .into_valid(),
+        model_context_snapshot_hash: Sha256Digest::hash_bytes(b"model-context-snapshot"),
         inputs: vec![ModelInput {
             role: ModelInputRole::User,
             content: "question".to_owned(),

@@ -1,0 +1,56 @@
+{
+  "scenarioId": "E2E-PROV-002",
+  "structuredLogRecordCount": 2,
+  "log": {
+    "schemaVersion": 1,
+    "records": [
+      {
+        "diagnosticId": "diagnostic-25cfd16e-b0a6-4c23-8174-08e3a86ae58a",
+        "traceId": "trace-235309a7-4c6d-486d-90d8-acd92b873302",
+        "parentDiagnosticId": null,
+        "operationKind": "model_attempt",
+        "stage": "external_call",
+        "status": "succeeded",
+        "scenarioId": null,
+        "threadId": "thread-37b4a836-23a0-4c11-b523-df58bdbbd546",
+        "runId": "run-6a7be3e2-f25e-452f-a856-c9363c1f503d",
+        "turnId": "turn-25fb5143-2624-4760-8b8f-f964ed6bb900",
+        "callRef": "call-8071fe57-cc47-457f-aa38-bb6d73cd1555",
+        "causationCommandId": "command-c36b753e-0cf6-4bab-bdaa-8389ee339ec8",
+        "ledgerEventRefs": [
+          "event-622c084b-7356-4caf-b71d-468302abc425"
+        ],
+        "startedAt": 1,
+        "endedAt": 10,
+        "attempt": 1,
+        "errorCode": null,
+        "failureClass": null,
+        "externalEffectState": null
+      },
+      {
+        "diagnosticId": "diagnostic-3b8c3457-c0d2-4fc9-9f44-6e013b26810e",
+        "traceId": "trace-235309a7-4c6d-486d-90d8-acd92b873302",
+        "parentDiagnosticId": "diagnostic-25cfd16e-b0a6-4c23-8174-08e3a86ae58a",
+        "operationKind": "provenance_validation",
+        "stage": "result_validation",
+        "status": "failed",
+        "scenarioId": null,
+        "threadId": "thread-37b4a836-23a0-4c11-b523-df58bdbbd546",
+        "runId": "run-6a7be3e2-f25e-452f-a856-c9363c1f503d",
+        "turnId": "turn-25fb5143-2624-4760-8b8f-f964ed6bb900",
+        "callRef": "call-8071fe57-cc47-457f-aa38-bb6d73cd1555",
+        "causationCommandId": "command-c36b753e-0cf6-4bab-bdaa-8389ee339ec8",
+        "ledgerEventRefs": [
+          "event-631f9356-7366-43e2-8285-1424a9542755"
+        ],
+        "startedAt": 12,
+        "endedAt": 18,
+        "attempt": 1,
+        "errorCode": "provenance_coverage_gap",
+        "failureClass": "provenance",
+        "externalEffectState": "not_applicable"
+      }
+    ],
+    "stateHash": "70496c1a53ddd97e6a663ef4ee81958e976e0640706585c4b3c3fab4b6d77b2f"
+  }
+}

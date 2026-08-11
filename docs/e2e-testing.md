@@ -184,7 +184,7 @@ Phase 3 激活完整 Provenance、Artifact revision、export 和 lineage query c
 
 ## 9. 长期记忆与模型输入启用场景
 
-Thread Context 和 Model Context 切片启用时，下列场景成为 required。当前已有可运行的 Runtime 纵向基础测试，但尚未覆盖 Agent Loop/provider、客户端交互、撤权、持久索引、压缩/移存和永久删除，所以这些场景仍为 planned；局部测试不能充当完整场景证据，也不能把清单标为已验证。不得创建假摘要器或永远通过的占位测试。
+Thread Context 和 Model Context 切片启用时，下列场景成为 required。当前已有可运行的 Runtime 纵向基础测试，并已覆盖每次 Model Call 在 dispatch 前绑定已提交 snapshot、重试复用、Tool 后续轮换新 snapshot、Ledger 防伪，以及已采用 Context 与基础输入共同形成完整 request hash；但 Expert 合同驱动的自动 recall 尚未接入 Agent Loop，也未覆盖客户端交互、撤权、持久索引、压缩/移存和永久删除，所以这些场景仍为 planned。局部测试不能充当完整场景证据，也不能把清单标为已验证。不得创建假摘要器或永远通过的占位测试。
 
 | 场景 | 功能 ID | 行为与关键断言 |
 | --- | --- | --- |

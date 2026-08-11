@@ -4,10 +4,11 @@ use thiserror::Error;
 
 use crate::{
     ActorRef, CallRef, CommitPosition, ContextSegmentId, EventId, LineageNodeId,
-    ModelContextSnapshotId, PayloadRef, ResourceRef, RunId, SchemaRef, SessionId, Sha256Digest,
-    SourceRevisionRef, TextRange, ThreadContextKey, ThreadContextModelUse, ThreadContextProposalId,
-    ThreadContextRecallId, ThreadContextRevisionRef, ThreadContextSnapshotRef, ThreadContextValue,
-    ThreadContextValueKind, ThreadId, Timestamp, TurnId,
+    ModelContextSnapshotId, ModelInput, ModelToolRound, PayloadRef, ResourceRef, RunId, SchemaRef,
+    SessionId, Sha256Digest, SourceRevisionRef, TextRange, ThreadContextKey, ThreadContextModelUse,
+    ThreadContextProposalId, ThreadContextRecallId, ThreadContextRevisionRef,
+    ThreadContextSnapshotRef, ThreadContextValue, ThreadContextValueKind, ThreadId, Timestamp,
+    TurnId,
 };
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
@@ -254,8 +255,8 @@ pub struct ModelContextSnapshot {
     pub run_id: RunId,
     pub turn_id: TurnId,
     pub run_snapshot_hash: Sha256Digest,
-    pub thread_context_snapshot_ref: ThreadContextSnapshotRef,
-    pub recall_id: ThreadContextRecallId,
+    pub thread_context_snapshot_ref: Option<ThreadContextSnapshotRef>,
+    pub recall_id: Option<ThreadContextRecallId>,
     pub assembly_policy_ref: ResourceRef,
     pub assembly_policy_hash: Sha256Digest,
     pub token_estimator_ref: ResourceRef,
@@ -305,8 +306,8 @@ impl ModelContextSnapshot {
             run_id: &'a RunId,
             turn_id: &'a TurnId,
             run_snapshot_hash: &'a Sha256Digest,
-            thread_context_snapshot_ref: &'a ThreadContextSnapshotRef,
-            recall_id: &'a ThreadContextRecallId,
+            thread_context_snapshot_ref: &'a Option<ThreadContextSnapshotRef>,
+            recall_id: &'a Option<ThreadContextRecallId>,
             assembly_policy_ref: &'a ResourceRef,
             assembly_policy_hash: &'a Sha256Digest,
             token_estimator_ref: &'a ResourceRef,
@@ -365,6 +366,9 @@ pub struct AssembleRecalledModelContextCommand {
     pub token_estimator_ref: ResourceRef,
     pub token_estimator_hash: Sha256Digest,
     pub token_budget: u64,
+    pub inputs: Vec<ModelInput>,
+    #[serde(default)]
+    pub tool_rounds: Vec<ModelToolRound>,
     pub assembled_by: ActorRef,
 }
 

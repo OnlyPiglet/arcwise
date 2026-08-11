@@ -2310,7 +2310,9 @@ EverOS 展示的“保存原始内容 -> 抽取记忆 -> 建立索引 -> 按任�
 
 当前仓库已经实现这一合同的 Runtime 纵向基础链，但尚未把整个产品切片激活。公共合同和 Canonical Ledger 事件覆盖 Context revision、proposal、首次 namespace 授权、recall 和 Model Context snapshot；`arcwise-runtime` 已能追加写 put/delete、检查 expected revision、重放 snapshot、分支 copy-on-write、从已提交 Source 的 Unicode code-point range 创建候选、接受或拒绝候选、重建带密钥指纹索引、报告水位/完整状态、在召回返回前复核 revision/hash/权限/model-use、先提交 adopted/omitted 再装配模型输入，并由 Ledger validator 拒绝伪造或顺序非法的记忆事件。
 
-当前索引是可从 Ledger 重建的进程内投影，还没有持久 projection checkpoint；Model Context snapshot 也尚未接入 Agent Loop 的 `ModelCallStarted` 和 provider dispatch。namespace 授权撤销、完整 schema registry、TUI/Desktop 管理面、自动摘要/移存、Session 永久删除、credential broker 与跨 Runtime 实例的原子写入恢复仍未完成。因此 `E2E-CTX-*`、`E2E-MCTX-*` 继续保持 planned，不能把当前基础链称为完整产品支持。Arcwise 只参考 EverOS 的流程，不兼容或集成其存储格式与 Runtime。
+当前索引是可从 Ledger 重建的进程内投影，还没有持久 projection checkpoint。Agent Loop 已为首轮、Tool 后续轮和恢复续跑的每次 Model Call 在 `ModelCallStarted` 前提交不可变 `ModelContextSnapshot`；`ModelRequest` 携带 snapshot ID/hash，provider dispatch 前从 Ledger 重新读取并核对 snapshot、Run/Turn/Call、Run Snapshot、逐项内容 hash 和完整 provider request hash，重试复用同一个请求。召回装配器也用同一算法把已采用 Context、基础输入和 Tool 历史固定成完整 provider request，并能从已提交 Context payload 重新打开和复核。
+
+尚未完成的是由 Expert 合同驱动的自动 recall -> Agent Loop 接线，以及完整的通用 segment catalog、namespace 授权撤销、持久 projection checkpoint、完整 schema registry、TUI/Desktop 管理面、自动摘要/移存、Session 永久删除、credential broker 与跨 Runtime 实例的原子写入恢复。因此 `E2E-CTX-*`、`E2E-MCTX-*` 继续保持 planned，不能把当前基础链称为完整产品支持。Arcwise 只参考 EverOS 的流程，不兼容或集成其存储格式与 Runtime。
 
 完整链路由现有 owner 分工完成，不增加第二套 Memory Runtime：
 
@@ -2369,8 +2371,8 @@ pub struct ModelContextSnapshot {
     pub run_id: RunId,
     pub turn_id: TurnId,
     pub run_snapshot_hash: Sha256Digest,
-    pub thread_context_snapshot_ref: ThreadContextSnapshotRef,
-    pub recall_id: ThreadContextRecallId,
+    pub thread_context_snapshot_ref: Option<ThreadContextSnapshotRef>,
+    pub recall_id: Option<ThreadContextRecallId>,
     pub assembly_policy_ref: ResourceRef,
     pub assembly_policy_hash: Sha256Digest,
     pub token_estimator_ref: ResourceRef,
@@ -2382,13 +2384,35 @@ pub struct ModelContextSnapshot {
     pub snapshot_hash: Sha256Digest,
     pub created_by_event_id: EventId,
 }
+
+pub struct ModelRequest {
+    pub call_ref: CallRef,
+    pub run_id: RunId,
+    pub turn_id: TurnId,
+    pub run_snapshot_hash: Sha256Digest,
+    pub model_context_snapshot_id: ModelContextSnapshotId,
+    pub model_context_snapshot_hash: Sha256Digest,
+    pub inputs: Vec<ModelInput>,
+    pub tool_rounds: Vec<ModelToolRound>,
+}
+
+pub enum DomainEvent {
+    ModelCallStarted {
+        call_ref: CallRef,
+        model_context_snapshot_id: ModelContextSnapshotId,
+        model_context_snapshot_hash: Sha256Digest,
+    },
+    // ...
+}
 ```
+
+没有执行 Thread Context recall 的 Model Call 使用 `None/None` 和空的 Thread Context segment 列表，不能伪造一条 recall。`provider_request_hash` 不是“记忆片段 hash”，而是对 Call/Run/Turn、Run Snapshot、按序 inputs 和全部 Tool rounds 的完整请求材料计算；每个 input/Tool result 的正文必须先匹配自己的 content hash。snapshot 自身 hash 再覆盖该 request hash、装配规则、估算器、预算、Context refs 和有序 segment。snapshot ID 不进入稳定 snapshot hash，但进入实际 `ModelRequest` 和 attempt request hash，因此重复装配可以比较内容是否相同，同时每次调用仍有独立身份。
 
 装配顺序为 Runtime policy、resolved execution contract、Expert/Skill 指令、授权的 ctx revisions、compaction summaries、最近 Message blocks 和当前 Tool observations。每个 segment 都携带原始 Event/Source/Artifact/Context revision refs 与 content hash，最终 snapshot hash 写入 model call event。
 
 `ContextRequirement` 在装配前由版本化 Runtime assembly policy、Run Snapshot 中的执行/输出合同和当前步骤的 typed input 一起确定，模型和客户端不能自行降级：`RequiredExact` 必须按 exact bytes 进入请求；`RequiredCompressible` 只有在合同允许且摘要 lineage 完整时才能替换；`Optional` 可以省略，但必须以稳定原因记录。Runtime Base Policy、resolved execution contract、当前用户输入以及当前步骤明确依赖的 Tool/interaction 结果不能标为 `Optional`。
 
-Context Builder 先产生完整 proposal，再统一做权限、hash、lineage、顺序和 token budget 校验；成功时在 `model.call.started` 之前原子提交 snapshot payload、`context.assembled` 和 hash。provider adapter 只能从已提交 snapshot 构建请求。相同 Run Snapshot、ctx snapshot、输入 revisions、assembly policy、token estimator 和预算必须产生相同的 segment 顺序、处置结果与 snapshot hash；时钟、并发完成顺序或客户端类型不能改变结果。
+Context Builder 先产生完整 proposal，再统一做权限、hash、lineage、顺序和 token budget 校验；成功时在 `model.call.started` 之前原子提交 snapshot payload、`context.assembled` 和 hash。Ledger 拒绝未知、错配或重复使用的 snapshot 引用；provider adapter 只能消费通过 Ledger 回读验证的请求。相同 Run Snapshot、ctx snapshot、输入 revisions、assembly policy、token estimator 和预算必须产生相同的 segment 顺序、处置结果与 snapshot hash；时钟、并发完成顺序或客户端类型不能改变结果。
 
 压缩和卸载遵守：
 

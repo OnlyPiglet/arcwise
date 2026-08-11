@@ -9,15 +9,16 @@ use arcwise_contracts::{
     CommitPosition, ContextDisposition, ContextRequirement, ContextSegmentId, ContextSegmentKind,
     CreateThreadContextProposalCommand, DerivationEdge, DerivationEdgeId, DerivationRelation,
     DomainEvent, EventId, EventScope, LineageMapping, LineageNode, LineageNodeId, LineageNodeKind,
-    LineageSelector, ModelContextSegment, ModelContextSnapshot, ModelContextSnapshotId,
-    PayloadPurpose, RecallThreadContextCommand, RejectThreadContextProposalCommand, ResourceRef,
-    Sha256Digest, SourceRevisionRef, TextRange, ThreadContextCapability, ThreadContextEntry,
-    ThreadContextIndexReadiness, ThreadContextIndexStatus, ThreadContextModelUse,
-    ThreadContextMutationReceipt, ThreadContextOriginRef, ThreadContextProposal,
-    ThreadContextProposalId, ThreadContextProposalKind, ThreadContextRecallCandidate,
-    ThreadContextRecallDecision, ThreadContextRecallDisposition, ThreadContextRecallRecord,
-    ThreadContextRecallRequirement, ThreadContextRevisionRef, ThreadContextSafetyClassification,
-    ThreadContextValue, ThreadContextValueKind, ThreadId, TraceEventId, TraceRef,
+    LineageSelector, ModelContextSegment, ModelContextSnapshot, ModelContextSnapshotId, ModelInput,
+    ModelInputRole, ModelRequest, ModelToolRound, PayloadPurpose, RecallThreadContextCommand,
+    RejectThreadContextProposalCommand, ResourceRef, Sha256Digest, SourceRevisionRef, TextRange,
+    ThreadContextCapability, ThreadContextEntry, ThreadContextIndexReadiness,
+    ThreadContextIndexStatus, ThreadContextModelUse, ThreadContextMutationReceipt,
+    ThreadContextOriginRef, ThreadContextProposal, ThreadContextProposalId,
+    ThreadContextProposalKind, ThreadContextRecallCandidate, ThreadContextRecallDecision,
+    ThreadContextRecallDisposition, ThreadContextRecallRecord, ThreadContextRecallRequirement,
+    ThreadContextRevisionRef, ThreadContextSafetyClassification, ThreadContextValue,
+    ThreadContextValueKind, ThreadId, TraceEventId, TraceRef,
 };
 use serde::Serialize;
 use thiserror::Error;
@@ -54,6 +55,7 @@ struct CanonicalMemoryState {
     recalls: BTreeMap<arcwise_contracts::ThreadContextRecallId, ThreadContextRecallRecord>,
     failed_recalls: BTreeSet<arcwise_contracts::ThreadContextRecallId>,
     model_contexts: BTreeMap<ModelContextSnapshotId, ModelContextSnapshot>,
+    started_model_contexts: BTreeSet<ModelContextSnapshotId>,
     lineage_nodes: BTreeSet<LineageNodeId>,
 }
 
@@ -361,39 +363,57 @@ impl CanonicalMemoryState {
                 snapshot.validate_hash().map_err(|_| {
                     MemoryValidationError::ModelContextHashInvalid(snapshot.snapshot_id.clone())
                 })?;
-                let recall = self.recalls.get(&snapshot.recall_id).ok_or_else(|| {
-                    MemoryValidationError::RecallUnknown(snapshot.recall_id.clone())
-                })?;
-                if let Some(boundary) = boundary
-                    && !boundary.recalls.contains(&snapshot.recall_id)
-                {
-                    return Err(MemoryValidationError::RecallNotCommitted(
-                        snapshot.recall_id.clone(),
-                    ));
-                }
-                if self.failed_recalls.contains(&snapshot.recall_id)
-                    || &snapshot.thread_context_snapshot_ref.thread_id != thread_id
-                    || envelope.run_id.as_ref() != Some(&snapshot.run_id)
+                if envelope.run_id.as_ref() != Some(&snapshot.run_id)
                     || envelope.turn_id.as_ref() != Some(&snapshot.turn_id)
                     || snapshot.created_by_event_id != envelope.event_id
-                    || snapshot.run_id != recall.run_id
-                    || snapshot.turn_id != recall.turn_id
                 {
                     return Err(MemoryValidationError::ModelContextInvalid(
                         snapshot.snapshot_id.clone(),
                     ));
                 }
-                let adopted = recall
-                    .decisions
-                    .iter()
-                    .filter(|decision| {
-                        matches!(
-                            decision.disposition,
-                            ThreadContextRecallDisposition::Adopted
-                        )
-                    })
-                    .map(|decision| decision.candidate.revision_ref.clone())
-                    .collect::<Vec<_>>();
+                let adopted = match (
+                    snapshot.recall_id.as_ref(),
+                    snapshot.thread_context_snapshot_ref.as_ref(),
+                ) {
+                    (Some(recall_id), Some(context_snapshot_ref)) => {
+                        let recall = self.recalls.get(recall_id).ok_or_else(|| {
+                            MemoryValidationError::RecallUnknown(recall_id.clone())
+                        })?;
+                        if let Some(boundary) = boundary
+                            && !boundary.recalls.contains(recall_id)
+                        {
+                            return Err(MemoryValidationError::RecallNotCommitted(
+                                recall_id.clone(),
+                            ));
+                        }
+                        if self.failed_recalls.contains(recall_id)
+                            || &context_snapshot_ref.thread_id != thread_id
+                            || snapshot.run_id != recall.run_id
+                            || snapshot.turn_id != recall.turn_id
+                        {
+                            return Err(MemoryValidationError::ModelContextInvalid(
+                                snapshot.snapshot_id.clone(),
+                            ));
+                        }
+                        recall
+                            .decisions
+                            .iter()
+                            .filter(|decision| {
+                                matches!(
+                                    decision.disposition,
+                                    ThreadContextRecallDisposition::Adopted
+                                )
+                            })
+                            .map(|decision| decision.candidate.revision_ref.clone())
+                            .collect::<Vec<_>>()
+                    }
+                    (None, None) if snapshot.ordered_segments.is_empty() => Vec::new(),
+                    _ => {
+                        return Err(MemoryValidationError::ModelContextInvalid(
+                            snapshot.snapshot_id.clone(),
+                        ));
+                    }
+                };
                 let segment_revisions = snapshot
                     .ordered_segments
                     .iter()
@@ -432,6 +452,37 @@ impl CanonicalMemoryState {
                 {
                     return Err(MemoryValidationError::ModelContextDuplicate(
                         snapshot.snapshot_id.clone(),
+                    ));
+                }
+            }
+            DomainEvent::ModelCallStarted {
+                call_ref,
+                model_context_snapshot_id,
+                model_context_snapshot_hash,
+            } => {
+                let snapshot = self
+                    .model_contexts
+                    .get(model_context_snapshot_id)
+                    .ok_or_else(|| {
+                        MemoryValidationError::ModelCallSnapshotUnknown(
+                            model_context_snapshot_id.clone(),
+                        )
+                    })?;
+                if &snapshot.model_call_ref != call_ref
+                    || &snapshot.snapshot_hash != model_context_snapshot_hash
+                    || envelope.run_id.as_ref() != Some(&snapshot.run_id)
+                    || envelope.turn_id.as_ref() != Some(&snapshot.turn_id)
+                {
+                    return Err(MemoryValidationError::ModelCallSnapshotInvalid(
+                        model_context_snapshot_id.clone(),
+                    ));
+                }
+                if !self
+                    .started_model_contexts
+                    .insert(model_context_snapshot_id.clone())
+                {
+                    return Err(MemoryValidationError::ModelCallSnapshotAlreadyUsed(
+                        model_context_snapshot_id.clone(),
                     ));
                 }
             }
@@ -1412,17 +1463,13 @@ impl<K: KeyStore> ThreadContextRuntime<K> {
                     entry.revision_ref.clone(),
                 ));
             }
-            let code_points = u64::try_from(
-                std::str::from_utf8(&bytes)
-                    .map_err(|_| {
-                        ThreadContextError::Serialization(
-                            "Context payload was not UTF-8".to_owned(),
-                        )
-                    })?
-                    .chars()
-                    .count(),
-            )
-            .map_err(|_| ThreadContextError::SourceLengthOverflow)?;
+            let rendered_content = std::str::from_utf8(&bytes)
+                .map_err(|_| {
+                    ThreadContextError::Serialization("Context payload was not UTF-8".to_owned())
+                })?
+                .to_owned();
+            let code_points = u64::try_from(rendered_content.chars().count())
+                .map_err(|_| ThreadContextError::SourceLengthOverflow)?;
             let estimated_tokens = code_points
                 .saturating_add(3)
                 .checked_div(4)
@@ -1440,6 +1487,7 @@ impl<K: KeyStore> ThreadContextRuntime<K> {
                 code_points,
                 estimated_tokens,
                 context_lineage_node_id,
+                rendered_content,
             ));
         }
         if included_token_total > command.payload.token_budget {
@@ -1470,12 +1518,22 @@ impl<K: KeyStore> ThreadContextRuntime<K> {
 
         let occurred_at = current_timestamp()?;
         let mut segments = Vec::new();
+        let mut context_inputs = Vec::new();
         let mut event_proposals = Vec::new();
         let requirement = match recall.requirement {
             ThreadContextRecallRequirement::Required => ContextRequirement::RequiredExact,
             ThreadContextRecallRequirement::Optional => ContextRequirement::Optional,
         };
-        for (entry, payload_ref, code_points, estimated_tokens, context_node_id) in prepared {
+        for (
+            entry,
+            payload_ref,
+            code_points,
+            estimated_tokens,
+            context_node_id,
+            rendered_content,
+        ) in prepared
+        {
+            let value_hash = entry.value_hash.clone();
             let segment_id = ContextSegmentId::generate();
             let segment_node_id = LineageNodeId::generate();
             let node_event_id = EventId::generate();
@@ -1525,25 +1583,44 @@ impl<K: KeyStore> ThreadContextRuntime<K> {
                 kind: ContextSegmentKind::ThreadContext,
                 requirement,
                 context_revision_ref: entry.revision_ref,
-                input_hash: entry.value_hash.clone(),
+                input_hash: value_hash.clone(),
                 rendered_part_ref: Some(payload_ref),
-                rendered_part_hash: Some(entry.value_hash),
+                rendered_part_hash: Some(value_hash.clone()),
                 estimated_tokens,
                 disposition: ContextDisposition::IncludedExact,
                 lineage_node_id: Some(segment_node_id),
             });
+            context_inputs.push(ModelInput {
+                role: ModelInputRole::System,
+                content: rendered_content,
+                content_hash: value_hash,
+            });
         }
-        let provider_request_hash =
-            provider_context_hash(&command.payload.model_call_ref, &segments)?;
         let snapshot_event_id = EventId::generate();
+        let snapshot_id = ModelContextSnapshotId::generate();
+        let pending_hash = Sha256Digest::hash_bytes(b"pending-model-context-snapshot");
+        context_inputs.extend(command.payload.inputs.clone());
+        let mut request = ModelRequest {
+            call_ref: command.payload.model_call_ref.clone(),
+            run_id: command.payload.run_id.clone(),
+            turn_id: command.payload.turn_id.clone(),
+            run_snapshot_hash: command.payload.run_snapshot_hash.clone(),
+            model_context_snapshot_id: snapshot_id.clone(),
+            model_context_snapshot_hash: pending_hash.clone(),
+            inputs: context_inputs,
+            tool_rounds: command.payload.tool_rounds.clone(),
+        };
+        let provider_request_hash = request
+            .provider_request_hash()
+            .map_err(|error| ThreadContextError::ModelContextInvalid(error.to_string()))?;
         let mut snapshot = ModelContextSnapshot {
-            snapshot_id: ModelContextSnapshotId::generate(),
+            snapshot_id,
             model_call_ref: command.payload.model_call_ref.clone(),
             run_id: command.payload.run_id.clone(),
             turn_id: command.payload.turn_id.clone(),
             run_snapshot_hash: command.payload.run_snapshot_hash.clone(),
-            thread_context_snapshot_ref: recalled_context_snapshot.as_ref(),
-            recall_id: recall.recall_id,
+            thread_context_snapshot_ref: Some(recalled_context_snapshot.as_ref()),
+            recall_id: Some(recall.recall_id),
             assembly_policy_ref: command.payload.assembly_policy_ref.clone(),
             assembly_policy_hash: command.payload.assembly_policy_hash.clone(),
             token_estimator_ref: command.payload.token_estimator_ref.clone(),
@@ -1552,12 +1629,16 @@ impl<K: KeyStore> ThreadContextRuntime<K> {
             ordered_segments: segments,
             included_token_total,
             provider_request_hash,
-            snapshot_hash: Sha256Digest::hash_bytes(b"pending"),
+            snapshot_hash: pending_hash,
             created_by_event_id: snapshot_event_id.clone(),
         };
         snapshot
             .finalize_hash()
             .map_err(ThreadContextError::serialization)?;
+        request.model_context_snapshot_hash = snapshot.snapshot_hash.clone();
+        request
+            .validate_for_snapshot(&snapshot)
+            .map_err(|error| ThreadContextError::ModelContextInvalid(error.to_string()))?;
         let payload_refs = snapshot
             .ordered_segments
             .iter()
@@ -1629,6 +1710,73 @@ impl<K: KeyStore> ThreadContextRuntime<K> {
             });
         }
         Ok(parts)
+    }
+
+    pub fn open_committed_model_request(
+        &self,
+        snapshot_id: &ModelContextSnapshotId,
+        session_id: &arcwise_contracts::SessionId,
+        inputs: Vec<ModelInput>,
+        tool_rounds: Vec<ModelToolRound>,
+    ) -> Result<ModelRequest, ThreadContextError> {
+        let events = self.ledger.replay_all()?;
+        let snapshot = events
+            .iter()
+            .find_map(|event| match &event.event {
+                DomainEvent::ModelContextAssembled { snapshot }
+                    if &snapshot.snapshot_id == snapshot_id =>
+                {
+                    Some(snapshot.clone())
+                }
+                _ => None,
+            })
+            .ok_or_else(|| ThreadContextError::ModelContextUnknown(snapshot_id.clone()))?;
+        let mut provider_inputs = Vec::new();
+        for segment in &snapshot.ordered_segments {
+            if !matches!(segment.disposition, ContextDisposition::IncludedExact) {
+                continue;
+            }
+            let payload_ref = segment
+                .rendered_part_ref
+                .as_ref()
+                .ok_or(ThreadContextError::ModelContextPayloadMissing)?;
+            let bytes = self
+                .payloads
+                .open(payload_ref, session_id, PayloadPurpose::Context)?;
+            let content_hash = Sha256Digest::hash_bytes(&bytes);
+            if segment.rendered_part_hash.as_ref() != Some(&content_hash)
+                || segment.input_hash != content_hash
+            {
+                return Err(ThreadContextError::ModelContextInvalid(
+                    "rendered Context payload hash does not match".to_owned(),
+                ));
+            }
+            let content = String::from_utf8(bytes).map_err(|_| {
+                ThreadContextError::ModelContextInvalid(
+                    "rendered Context payload is not UTF-8".to_owned(),
+                )
+            })?;
+            provider_inputs.push(ModelInput {
+                role: ModelInputRole::System,
+                content,
+                content_hash,
+            });
+        }
+        provider_inputs.extend(inputs);
+        let request = ModelRequest {
+            call_ref: snapshot.model_call_ref.clone(),
+            run_id: snapshot.run_id.clone(),
+            turn_id: snapshot.turn_id.clone(),
+            run_snapshot_hash: snapshot.run_snapshot_hash.clone(),
+            model_context_snapshot_id: snapshot.snapshot_id.clone(),
+            model_context_snapshot_hash: snapshot.snapshot_hash.clone(),
+            inputs: provider_inputs,
+            tool_rounds,
+        };
+        request
+            .validate_for_snapshot(&snapshot)
+            .map_err(|error| ThreadContextError::ModelContextInvalid(error.to_string()))?;
+        Ok(request)
     }
 }
 
@@ -1861,45 +2009,6 @@ fn find_recall(
         .ok_or_else(|| ThreadContextError::RecallUnknown(recall_id.clone()))
 }
 
-fn provider_context_hash(
-    model_call_ref: &arcwise_contracts::CallRef,
-    segments: &[ModelContextSegment],
-) -> Result<Sha256Digest, ThreadContextError> {
-    #[derive(Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct StableSegment<'a> {
-        context_revision_ref: &'a ThreadContextRevisionRef,
-        input_hash: &'a Sha256Digest,
-        rendered_part_ref: &'a Option<arcwise_contracts::PayloadRef>,
-        rendered_part_hash: &'a Option<Sha256Digest>,
-        estimated_tokens: u64,
-        disposition: &'a ContextDisposition,
-    }
-    #[derive(Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Input<'a> {
-        model_call_ref: &'a arcwise_contracts::CallRef,
-        ordered_segments: Vec<StableSegment<'a>>,
-    }
-    let ordered_segments = segments
-        .iter()
-        .map(|segment| StableSegment {
-            context_revision_ref: &segment.context_revision_ref,
-            input_hash: &segment.input_hash,
-            rendered_part_ref: &segment.rendered_part_ref,
-            rendered_part_hash: &segment.rendered_part_hash,
-            estimated_tokens: segment.estimated_tokens,
-            disposition: &segment.disposition,
-        })
-        .collect();
-    serde_json::to_vec(&Input {
-        model_call_ref,
-        ordered_segments,
-    })
-    .map(|bytes| Sha256Digest::hash_bytes(&bytes))
-    .map_err(ThreadContextError::serialization)
-}
-
 fn find_model_context_by_events(
     events: &[arcwise_contracts::EventEnvelope],
     event_ids: &[EventId],
@@ -2017,4 +2126,10 @@ pub enum MemoryValidationError {
     ModelContextInvalid(ModelContextSnapshotId),
     #[error("Model Context snapshot {0} was created more than once")]
     ModelContextDuplicate(ModelContextSnapshotId),
+    #[error("model call references unknown Model Context snapshot {0}")]
+    ModelCallSnapshotUnknown(ModelContextSnapshotId),
+    #[error("model call does not match Model Context snapshot {0}")]
+    ModelCallSnapshotInvalid(ModelContextSnapshotId),
+    #[error("Model Context snapshot {0} was used by more than one model call")]
+    ModelCallSnapshotAlreadyUsed(ModelContextSnapshotId),
 }

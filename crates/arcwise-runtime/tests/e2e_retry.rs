@@ -46,11 +46,21 @@ fn retryable_model_failure_reuses_the_request_and_closes_every_attempt_with_usag
     let outcome = engine.submit_text(&submit_command()).into_valid();
 
     assert_eq!(provider.request_count(), 2);
+    let requests = provider.recorded_requests().into_valid();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0], requests[1]);
     assert_eq!(
         outcome.termination.kind,
         RunTerminationKind::NormalCompletion
     );
     let events = ledger.replay(None, 500).into_valid();
+    let snapshot = events.iter().find_map(|event| match &event.event {
+        DomainEvent::ModelContextAssembled { snapshot } => Some(snapshot),
+        _ => None,
+    });
+    requests[0]
+        .validate_for_snapshot(snapshot.into_present())
+        .into_valid();
     let starts = events
         .iter()
         .filter_map(|event| match &event.event {
@@ -739,6 +749,22 @@ impl<T, E: core::fmt::Debug> IntoValid<T> for Result<T, E> {
             Ok(value) => value,
             Err(error) => {
                 eprintln!("unexpected error: {error:?}");
+                std::process::abort();
+            }
+        }
+    }
+}
+
+trait IntoPresent<T> {
+    fn into_present(self) -> T;
+}
+
+impl<T> IntoPresent<T> for Option<T> {
+    fn into_present(self) -> T {
+        match self {
+            Some(value) => value,
+            None => {
+                eprintln!("expected value to be present");
                 std::process::abort();
             }
         }

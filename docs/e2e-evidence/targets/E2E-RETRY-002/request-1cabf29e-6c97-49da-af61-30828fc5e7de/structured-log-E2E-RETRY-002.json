@@ -1,0 +1,102 @@
+{
+  "scenarioId": "E2E-RETRY-002",
+  "structuredLogRecordCount": 4,
+  "log": {
+    "schemaVersion": 1,
+    "records": [
+      {
+        "diagnosticId": "diagnostic-0310817c-9031-49ad-b6df-ea9608db673b",
+        "traceId": "trace-b6ccb4d6-0c1c-44f3-8bae-b1901c1dace8",
+        "parentDiagnosticId": null,
+        "operationKind": "model_attempt",
+        "stage": "external_call",
+        "status": "succeeded",
+        "scenarioId": null,
+        "threadId": "thread-14d191c6-38c1-4928-8180-0b5262d3f149",
+        "runId": "run-b0df96a9-0ae8-41a6-aaed-da57fdb02cea",
+        "turnId": "turn-88beb54a-8cca-460a-a564-96738a672d86",
+        "callRef": "call-dc634b4a-1250-42ec-8622-bcaa72cd2bb4",
+        "causationCommandId": "command-6d727b61-8c8d-4288-b3a1-e05d51909229",
+        "ledgerEventRefs": [
+          "event-8d7df17f-ec07-48d1-893d-3581fd85376e"
+        ],
+        "startedAt": 1,
+        "endedAt": 10,
+        "attempt": 1,
+        "errorCode": null,
+        "failureClass": null,
+        "externalEffectState": null
+      },
+      {
+        "diagnosticId": "diagnostic-82a4064e-f590-4d41-a959-25f895da05cb",
+        "traceId": "trace-b6ccb4d6-0c1c-44f3-8bae-b1901c1dace8",
+        "parentDiagnosticId": "diagnostic-0310817c-9031-49ad-b6df-ea9608db673b",
+        "operationKind": "tool_validation",
+        "stage": "preflight",
+        "status": "succeeded",
+        "scenarioId": null,
+        "threadId": "thread-14d191c6-38c1-4928-8180-0b5262d3f149",
+        "runId": "run-b0df96a9-0ae8-41a6-aaed-da57fdb02cea",
+        "turnId": "turn-88beb54a-8cca-460a-a564-96738a672d86",
+        "callRef": "call-a72e36c8-6354-41e5-a200-08a04a2ce4af",
+        "causationCommandId": "command-6d727b61-8c8d-4288-b3a1-e05d51909229",
+        "ledgerEventRefs": [
+          "event-68a045de-8a18-4661-bf53-28aee0072e3d"
+        ],
+        "startedAt": 11,
+        "endedAt": 18,
+        "attempt": 1,
+        "errorCode": null,
+        "failureClass": null,
+        "externalEffectState": null
+      },
+      {
+        "diagnosticId": "diagnostic-fb85fa03-88e7-49b5-8190-67a15c6f7768",
+        "traceId": "trace-b6ccb4d6-0c1c-44f3-8bae-b1901c1dace8",
+        "parentDiagnosticId": "diagnostic-0310817c-9031-49ad-b6df-ea9608db673b",
+        "operationKind": "tool_execution",
+        "stage": "external_call",
+        "status": "failed",
+        "scenarioId": null,
+        "threadId": "thread-14d191c6-38c1-4928-8180-0b5262d3f149",
+        "runId": "run-b0df96a9-0ae8-41a6-aaed-da57fdb02cea",
+        "turnId": "turn-88beb54a-8cca-460a-a564-96738a672d86",
+        "callRef": "call-a72e36c8-6354-41e5-a200-08a04a2ce4af",
+        "causationCommandId": "command-6d727b61-8c8d-4288-b3a1-e05d51909229",
+        "ledgerEventRefs": [
+          "event-9d74dd29-f813-49f5-bca1-4cc043e83b9c"
+        ],
+        "startedAt": 20,
+        "endedAt": 24,
+        "attempt": 1,
+        "errorCode": "tool_execution_failed",
+        "failureClass": "tool",
+        "externalEffectState": "outcome_unknown"
+      },
+      {
+        "diagnosticId": "diagnostic-e0c5b40d-e390-4d0b-bcbb-ff1a02f93e4f",
+        "traceId": "trace-71dd91df-3591-4434-9133-fbfb5b80841c",
+        "parentDiagnosticId": null,
+        "operationKind": "external_outcome_query",
+        "stage": "external_call",
+        "status": "abandoned",
+        "scenarioId": null,
+        "threadId": "thread-14d191c6-38c1-4928-8180-0b5262d3f149",
+        "runId": "run-b0df96a9-0ae8-41a6-aaed-da57fdb02cea",
+        "turnId": "turn-88beb54a-8cca-460a-a564-96738a672d86",
+        "callRef": "call-622f2ead-13ef-4166-a737-322cabf898f0",
+        "causationCommandId": "command-916ac84e-ece1-496c-8359-51f21e7ae5c1",
+        "ledgerEventRefs": [
+          "event-3b87acb7-ddac-4b86-83bf-00ffd1feecb7"
+        ],
+        "startedAt": 26,
+        "endedAt": 26,
+        "attempt": 1,
+        "errorCode": "runtime_restart_interrupted",
+        "failureClass": "runtime",
+        "externalEffectState": "outcome_unknown"
+      }
+    ],
+    "stateHash": "42099d6c4634a8f48340ab130f04c77be63c2e2286a6e8912581fe8631d89184"
+  }
+}

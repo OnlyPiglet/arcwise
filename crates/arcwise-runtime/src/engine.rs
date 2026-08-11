@@ -17,16 +17,17 @@ use arcwise_contracts::{
     ExternalOutcomeResolution, ExternalOutcomeView, ExternalSideEffectStatus, FailureClass,
     IdempotencyKey, InteractionId, InteractionKind, InteractionResponse, InteractionState,
     InteractionView, LineageMapping, LineageNode, LineageNodeId, LineageNodeKind, LineageSelector,
-    MessageContentType, MessageEndReason, MessageId, ModelAttemptId, ModelDirective, ModelFailure,
-    ModelInput, ModelInputRole, ModelRequest, ModelResponse, ModelStreamEvent, ModelToolCall,
-    ModelToolResult, ModelToolRound, ModelUsage, OperationKind, OperationStage, PayloadPurpose,
-    PayloadRef, PendingInteraction, PermissionDecision, ProviderCheckpointRef,
-    QueryExternalOutcomeCommand, RequestId, ResolveExternalOutcomeCommand, ResolvedRetryPolicy,
-    ResolvedRunBudgets, RespondInteractionCommand, RunId, RunSnapshot, RunStatus, RunTermination,
-    RunTerminationKind, SerializedError, SessionId, Sha256Digest, SourceRevisionRef,
-    StopRunCommand, SubmitTextCommand, Timestamp, ToolAttemptId, ToolDescriptor, ToolEffectClass,
-    ToolFailure, ToolOutcomeQueryRequest, ToolOutcomeQuerySupport, ToolPermissionScope,
-    ToolRequest, TraceEventId, TraceId, TraceRef, TurnId, UserActionId, UserActionKind,
+    MessageContentType, MessageEndReason, MessageId, ModelAttemptId, ModelContextSnapshot,
+    ModelContextSnapshotId, ModelDirective, ModelFailure, ModelInput, ModelInputRole, ModelRequest,
+    ModelRequestValidationError, ModelResponse, ModelStreamEvent, ModelToolCall, ModelToolResult,
+    ModelToolRound, ModelUsage, OperationKind, OperationStage, PayloadPurpose, PayloadRef,
+    PendingInteraction, PermissionDecision, ProviderCheckpointRef, QueryExternalOutcomeCommand,
+    RequestId, ResolveExternalOutcomeCommand, ResolvedRetryPolicy, ResolvedRunBudgets, ResourceRef,
+    RespondInteractionCommand, RunId, RunSnapshot, RunStatus, RunTermination, RunTerminationKind,
+    SerializedError, SessionId, Sha256Digest, SourceRevisionRef, StopRunCommand, SubmitTextCommand,
+    Timestamp, ToolAttemptId, ToolDescriptor, ToolEffectClass, ToolFailure,
+    ToolOutcomeQueryRequest, ToolOutcomeQuerySupport, ToolPermissionScope, ToolRequest,
+    TraceEventId, TraceId, TraceRef, TurnId, UserActionId, UserActionKind,
 };
 use arcwise_providers::{CancellationToken, ModelProvider};
 use serde::{Deserialize, Serialize};
@@ -52,6 +53,8 @@ const STREAM_POLICY_VERSION: u64 = 1;
 const STREAM_GENERATION: u64 = 1;
 const MAX_DURABLE_DELTA_BYTES: usize = 64;
 const TOOL_OUTCOME_QUERY_TIMEOUT_MILLIS: u64 = 5_000;
+const MODEL_CONTEXT_ASSEMBLY_POLICY_REF: &str = "runtime-model-context-assembly-v1";
+const MODEL_CONTEXT_TOKEN_ESTIMATOR_REF: &str = "runtime-model-context-token-estimator-v1";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunOutcome {
@@ -123,8 +126,7 @@ struct PreparedTextRun {
     lineage_nodes: Vec<LineageNode>,
     lineage_edges: Vec<DerivationEdge>,
     input_context_node: LineageNode,
-    model_inputs: Vec<ModelInput>,
-    snapshot_hash: Sha256Digest,
+    model_request: ModelRequest,
     model_context: DiagnosticContext,
     model_diagnostic_id: DiagnosticId,
 }
@@ -1833,14 +1835,17 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             continuation: Some(continuation),
         };
         let snapshot_hash = snapshot.digest().map_err(EngineError::serialization)?;
-        let request_hash = model_request_hash(&ModelRequest {
-            call_ref: model_call_ref.clone(),
-            run_id: run_id.clone(),
-            turn_id: turn_id.clone(),
-            snapshot_hash: snapshot_hash.clone(),
-            inputs: model_inputs.clone(),
-            tool_rounds: Vec::new(),
-        })?;
+        let model_context_event_id = EventId::generate();
+        let (model_context_snapshot, model_request) = prepare_model_request(
+            &run_id,
+            &turn_id,
+            &model_call_ref,
+            &snapshot_hash,
+            model_inputs,
+            Vec::new(),
+            model_context_event_id.clone(),
+        )?;
+        let request_hash = model_request_hash(&model_request)?;
         let model_context = normalize_model_context(
             diagnostic_context,
             &command.scope,
@@ -1892,12 +1897,24 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                     snapshot_hash: snapshot_hash.clone(),
                 },
             ),
+            self.proposal_with_id(
+                model_context_event_id,
+                &command.scope,
+                &run_id,
+                &turn_id,
+                Vec::new(),
+                DomainEvent::ModelContextAssembled {
+                    snapshot: model_context_snapshot.clone(),
+                },
+            ),
             self.proposal(
                 &command.scope,
                 &run_id,
                 &turn_id,
                 DomainEvent::ModelCallStarted {
                     call_ref: model_call_ref.clone(),
+                    model_context_snapshot_id: model_context_snapshot.snapshot_id.clone(),
+                    model_context_snapshot_hash: model_context_snapshot.snapshot_hash.clone(),
                 },
             ),
             self.proposal(
@@ -1937,8 +1954,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             lineage_nodes,
             lineage_edges,
             input_context_node,
-            model_inputs,
-            snapshot_hash,
+            model_request,
             model_context,
             model_diagnostic_id,
         };
@@ -2043,14 +2059,17 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             content: command.payload.text.clone(),
             content_hash: input_content_hash.clone(),
         }];
-        let request_hash = model_request_hash(&ModelRequest {
-            call_ref: model_call_ref.clone(),
-            run_id: run_id.clone(),
-            turn_id: turn_id.clone(),
-            snapshot_hash: snapshot_hash.clone(),
-            inputs: model_inputs.clone(),
-            tool_rounds: Vec::new(),
-        })?;
+        let model_context_event_id = EventId::generate();
+        let (model_context_snapshot, model_request) = prepare_model_request(
+            &run_id,
+            &turn_id,
+            &model_call_ref,
+            &snapshot_hash,
+            model_inputs,
+            Vec::new(),
+            model_context_event_id.clone(),
+        )?;
+        let request_hash = model_request_hash(&model_request)?;
         let initial_events = vec![
             EventProposal {
                 event_id: EventId::generate(),
@@ -2099,6 +2118,17 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 occurred_at: self.now(),
             },
             EventProposal {
+                event_id: model_context_event_id,
+                scope: command.scope.clone(),
+                run_id: Some(run_id.clone()),
+                turn_id: Some(turn_id.clone()),
+                payload_refs: Vec::new(),
+                event: DomainEvent::ModelContextAssembled {
+                    snapshot: model_context_snapshot.clone(),
+                },
+                occurred_at: self.now(),
+            },
+            EventProposal {
                 event_id: EventId::generate(),
                 scope: command.scope.clone(),
                 run_id: Some(run_id.clone()),
@@ -2106,6 +2136,8 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 payload_refs: Vec::new(),
                 event: DomainEvent::ModelCallStarted {
                     call_ref: model_call_ref.clone(),
+                    model_context_snapshot_id: model_context_snapshot.snapshot_id.clone(),
+                    model_context_snapshot_hash: model_context_snapshot.snapshot_hash.clone(),
                 },
                 occurred_at: self.now(),
             },
@@ -2149,8 +2181,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             lineage_nodes: vec![root_node.clone()],
             lineage_edges: Vec::new(),
             input_context_node: root_node,
-            model_inputs,
-            snapshot_hash,
+            model_request,
             model_context,
             model_diagnostic_id,
         };
@@ -2173,19 +2204,11 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
             lineage_nodes,
             lineage_edges,
             input_context_node,
-            model_inputs,
-            snapshot_hash,
+            model_request,
             model_context,
             model_diagnostic_id,
         } = prepared;
-        let model_request = ModelRequest {
-            call_ref: model_call_ref.clone(),
-            run_id: run_id.clone(),
-            turn_id: turn_id.clone(),
-            snapshot_hash,
-            inputs: model_inputs.clone(),
-            tool_rounds: Vec::new(),
-        };
+        let model_inputs = model_request.inputs.clone();
         let execution = self.invoke_model_with_retries(
             &scope,
             &session_id,
@@ -2559,7 +2582,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                             call_ref: model_call_ref.clone(),
                             attempt_id: attempt_id.clone(),
                             attempt,
-                            snapshot_hash: request.snapshot_hash.clone(),
+                            snapshot_hash: request.run_snapshot_hash.clone(),
                             request_hash: request_hash.clone(),
                         },
                     );
@@ -2592,6 +2615,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         request: &ModelRequest,
         cancellation: &CancellationToken,
     ) -> Result<ModelInvocationResult, EngineError> {
+        self.validate_committed_model_request(request)?;
         let mut stream = match self.provider.stream(request, cancellation) {
             Ok(stream) => stream,
             Err(failure) => {
@@ -2812,6 +2836,58 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                 }
             }
         }
+    }
+
+    fn validate_committed_model_request(&self, request: &ModelRequest) -> Result<(), EngineError> {
+        let events = self.run_events(&request.run_id)?;
+        let snapshots = events
+            .iter()
+            .filter_map(|event| match &event.event {
+                DomainEvent::ModelContextAssembled { snapshot }
+                    if snapshot.snapshot_id == request.model_context_snapshot_id =>
+                {
+                    Some(snapshot)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let snapshot = match snapshots.as_slice() {
+            [snapshot] => *snapshot,
+            [] => {
+                return Err(EngineError::ModelContextSnapshotMissing(
+                    request.model_context_snapshot_id.clone(),
+                ));
+            }
+            _ => {
+                return Err(EngineError::ModelContextSnapshotDuplicated(
+                    request.model_context_snapshot_id.clone(),
+                ));
+            }
+        };
+        request
+            .validate_for_snapshot(snapshot)
+            .map_err(EngineError::model_request)?;
+        let matching_starts = events
+            .iter()
+            .filter(|event| {
+                matches!(
+                    &event.event,
+                    DomainEvent::ModelCallStarted {
+                        call_ref,
+                        model_context_snapshot_id,
+                        model_context_snapshot_hash,
+                    } if call_ref == &request.call_ref
+                        && model_context_snapshot_id == &request.model_context_snapshot_id
+                        && model_context_snapshot_hash == &request.model_context_snapshot_hash
+                )
+            })
+            .count();
+        if matching_starts != 1 {
+            return Err(EngineError::ModelCallSnapshotBindingInvalid(
+                request.call_ref.clone(),
+            ));
+        }
+        Ok(())
     }
 
     fn commit_stream_message_started(
@@ -5075,14 +5151,16 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         loop_state
             .side_effect_statuses
             .extend(tool_batch.side_effect_statuses);
-        let second_request = ModelRequest {
-            call_ref: second_model_call_ref.clone(),
-            run_id: run_id.clone(),
-            turn_id: turn_id.clone(),
-            snapshot_hash: self.run_snapshot_hash(run_id)?,
-            inputs: model_inputs.clone(),
-            tool_rounds: loop_state.tool_rounds.clone(),
-        };
+        let second_model_context_event_id = EventId::generate();
+        let (second_model_context_snapshot, second_request) = prepare_model_request(
+            run_id,
+            turn_id,
+            &second_model_call_ref,
+            &self.run_snapshot_hash(run_id)?,
+            model_inputs.clone(),
+            loop_state.tool_rounds.clone(),
+            second_model_context_event_id.clone(),
+        )?;
         let second_request_hash = model_request_hash(&second_request)?;
         let second_model_context = child_diagnostic_context(
             diagnostic_context,
@@ -5100,12 +5178,26 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                     status: RunStatus::WaitingForModel,
                 },
             ),
+            self.proposal_with_id(
+                second_model_context_event_id,
+                scope,
+                run_id,
+                turn_id,
+                Vec::new(),
+                DomainEvent::ModelContextAssembled {
+                    snapshot: second_model_context_snapshot.clone(),
+                },
+            ),
             self.proposal(
                 scope,
                 run_id,
                 turn_id,
                 DomainEvent::ModelCallStarted {
                     call_ref: second_model_call_ref.clone(),
+                    model_context_snapshot_id: second_model_context_snapshot.snapshot_id.clone(),
+                    model_context_snapshot_hash: second_model_context_snapshot
+                        .snapshot_hash
+                        .clone(),
                 },
             ),
             self.proposal(
@@ -5116,7 +5208,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
                     call_ref: second_model_call_ref.clone(),
                     attempt_id: second_model_attempt_id.clone(),
                     attempt: 1,
-                    snapshot_hash: second_request.snapshot_hash.clone(),
+                    snapshot_hash: second_request.run_snapshot_hash.clone(),
                     request_hash: second_request_hash,
                 },
             ),
@@ -8560,7 +8652,7 @@ impl<P: ModelProvider, K: KeyStore> Engine<P, K> {
         let mut active = BTreeMap::new();
         for event in events {
             match &event.event {
-                DomainEvent::ModelCallStarted { call_ref } => {
+                DomainEvent::ModelCallStarted { call_ref, .. } => {
                     active.insert(call_ref.clone(), ActiveCallKind::Model);
                 }
                 DomainEvent::ToolCallStarted { call_ref, .. } => {
@@ -9650,6 +9742,67 @@ fn model_request_hash(request: &ModelRequest) -> Result<Sha256Digest, EngineErro
         .map_err(EngineError::serialization)
 }
 
+fn prepare_model_request(
+    run_id: &RunId,
+    turn_id: &TurnId,
+    call_ref: &CallRef,
+    run_snapshot_hash: &Sha256Digest,
+    inputs: Vec<ModelInput>,
+    tool_rounds: Vec<ModelToolRound>,
+    snapshot_event_id: EventId,
+) -> Result<(ModelContextSnapshot, ModelRequest), EngineError> {
+    let snapshot_id = ModelContextSnapshotId::generate();
+    let pending_hash = Sha256Digest::hash_bytes(b"pending-model-context-snapshot");
+    let mut request = ModelRequest {
+        call_ref: call_ref.clone(),
+        run_id: run_id.clone(),
+        turn_id: turn_id.clone(),
+        run_snapshot_hash: run_snapshot_hash.clone(),
+        model_context_snapshot_id: snapshot_id.clone(),
+        model_context_snapshot_hash: pending_hash.clone(),
+        inputs,
+        tool_rounds,
+    };
+    let provider_request_hash = request
+        .provider_request_hash()
+        .map_err(EngineError::model_request)?;
+    let assembly_policy_ref =
+        ResourceRef::parse(MODEL_CONTEXT_ASSEMBLY_POLICY_REF).map_err(EngineError::identifier)?;
+    let token_estimator_ref =
+        ResourceRef::parse(MODEL_CONTEXT_TOKEN_ESTIMATOR_REF).map_err(EngineError::identifier)?;
+    let mut snapshot = ModelContextSnapshot {
+        snapshot_id,
+        model_call_ref: call_ref.clone(),
+        run_id: run_id.clone(),
+        turn_id: turn_id.clone(),
+        run_snapshot_hash: run_snapshot_hash.clone(),
+        thread_context_snapshot_ref: None,
+        recall_id: None,
+        assembly_policy_ref,
+        assembly_policy_hash: Sha256Digest::hash_bytes(
+            MODEL_CONTEXT_ASSEMBLY_POLICY_REF.as_bytes(),
+        ),
+        token_estimator_ref,
+        token_estimator_hash: Sha256Digest::hash_bytes(
+            MODEL_CONTEXT_TOKEN_ESTIMATOR_REF.as_bytes(),
+        ),
+        token_budget: 0,
+        ordered_segments: Vec::new(),
+        included_token_total: 0,
+        provider_request_hash,
+        snapshot_hash: pending_hash,
+        created_by_event_id: snapshot_event_id,
+    };
+    snapshot
+        .finalize_hash()
+        .map_err(EngineError::serialization)?;
+    request.model_context_snapshot_hash = snapshot.snapshot_hash.clone();
+    request
+        .validate_for_snapshot(&snapshot)
+        .map_err(EngineError::model_request)?;
+    Ok((snapshot, request))
+}
+
 fn legacy_provider_call_id(call_ref: &CallRef) -> String {
     format!("arcwise-{}", call_ref.as_str())
 }
@@ -10011,6 +10164,14 @@ pub enum EngineError {
     ModelRetryStateInvalid,
     #[error("model usage overflowed")]
     ModelUsageOverflow,
+    #[error("model request is not bound to a valid committed Model Context snapshot: {0}")]
+    ModelRequestInvalid(String),
+    #[error("Model Context snapshot {0} is missing before provider dispatch")]
+    ModelContextSnapshotMissing(ModelContextSnapshotId),
+    #[error("Model Context snapshot {0} appears more than once")]
+    ModelContextSnapshotDuplicated(ModelContextSnapshotId),
+    #[error("model call {0} does not have exactly one committed Model Context binding")]
+    ModelCallSnapshotBindingInvalid(CallRef),
     #[error(transparent)]
     Ledger(#[from] LedgerError),
     #[error(transparent)]
@@ -10233,6 +10394,10 @@ impl EngineError {
 
     fn identifier(error: arcwise_contracts::IdentifierError) -> Self {
         Self::InvalidIdentifier(error.to_string())
+    }
+
+    fn model_request(error: ModelRequestValidationError) -> Self {
+        Self::ModelRequestInvalid(error.to_string())
     }
 }
 

@@ -1,7 +1,10 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{CallRef, ProviderCheckpointRef, RunId, Sha256Digest, TurnId};
+use crate::{
+    CallRef, ModelContextSnapshot, ModelContextSnapshotId, ProviderCheckpointRef, RunId,
+    Sha256Digest, TurnId,
+};
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -26,10 +29,103 @@ pub struct ModelRequest {
     pub call_ref: CallRef,
     pub run_id: RunId,
     pub turn_id: TurnId,
-    pub snapshot_hash: Sha256Digest,
+    pub run_snapshot_hash: Sha256Digest,
+    pub model_context_snapshot_id: ModelContextSnapshotId,
+    pub model_context_snapshot_hash: Sha256Digest,
     pub inputs: Vec<ModelInput>,
     #[serde(default)]
     pub tool_rounds: Vec<ModelToolRound>,
+}
+
+impl ModelRequest {
+    pub fn provider_request_hash(&self) -> Result<Sha256Digest, ModelRequestValidationError> {
+        self.validate_content_hashes()?;
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct ProviderRequestMaterial<'a> {
+            call_ref: &'a CallRef,
+            run_id: &'a RunId,
+            turn_id: &'a TurnId,
+            run_snapshot_hash: &'a Sha256Digest,
+            inputs: &'a [ModelInput],
+            tool_rounds: &'a [ModelToolRound],
+        }
+
+        serde_json::to_vec(&ProviderRequestMaterial {
+            call_ref: &self.call_ref,
+            run_id: &self.run_id,
+            turn_id: &self.turn_id,
+            run_snapshot_hash: &self.run_snapshot_hash,
+            inputs: &self.inputs,
+            tool_rounds: &self.tool_rounds,
+        })
+        .map(|bytes| Sha256Digest::hash_bytes(&bytes))
+        .map_err(|error| ModelRequestValidationError::Serialization(error.to_string()))
+    }
+
+    pub fn validate_for_snapshot(
+        &self,
+        snapshot: &ModelContextSnapshot,
+    ) -> Result<(), ModelRequestValidationError> {
+        snapshot
+            .validate_hash()
+            .map_err(|_| ModelRequestValidationError::SnapshotHashInvalid)?;
+        if self.model_context_snapshot_id != snapshot.snapshot_id {
+            return Err(ModelRequestValidationError::SnapshotIdMismatch);
+        }
+        if self.model_context_snapshot_hash != snapshot.snapshot_hash {
+            return Err(ModelRequestValidationError::SnapshotHashMismatch);
+        }
+        if self.call_ref != snapshot.model_call_ref
+            || self.run_id != snapshot.run_id
+            || self.turn_id != snapshot.turn_id
+            || self.run_snapshot_hash != snapshot.run_snapshot_hash
+        {
+            return Err(ModelRequestValidationError::ExecutionIdentityMismatch);
+        }
+        if self.provider_request_hash()? != snapshot.provider_request_hash {
+            return Err(ModelRequestValidationError::ProviderRequestHashMismatch);
+        }
+        Ok(())
+    }
+
+    fn validate_content_hashes(&self) -> Result<(), ModelRequestValidationError> {
+        if self
+            .inputs
+            .iter()
+            .any(|input| Sha256Digest::hash_bytes(input.content.as_bytes()) != input.content_hash)
+        {
+            return Err(ModelRequestValidationError::InputContentHashMismatch);
+        }
+        if self.tool_rounds.iter().any(|round| {
+            round.results.iter().any(|result| {
+                Sha256Digest::hash_bytes(result.content.as_bytes()) != result.content_hash
+            })
+        }) {
+            return Err(ModelRequestValidationError::ToolResultContentHashMismatch);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ModelRequestValidationError {
+    #[error("model input content hash does not match its bytes")]
+    InputContentHashMismatch,
+    #[error("model Tool result content hash does not match its bytes")]
+    ToolResultContentHashMismatch,
+    #[error("model request snapshot ID does not match the committed Model Context snapshot")]
+    SnapshotIdMismatch,
+    #[error("model request snapshot hash does not match the committed Model Context snapshot")]
+    SnapshotHashMismatch,
+    #[error("committed Model Context snapshot hash is invalid")]
+    SnapshotHashInvalid,
+    #[error("model request Run, Turn, Call, or Run Snapshot identity is inconsistent")]
+    ExecutionIdentityMismatch,
+    #[error("model request material does not match the committed provider request hash")]
+    ProviderRequestHashMismatch,
+    #[error("model request could not be serialized: {0}")]
+    Serialization(String),
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]

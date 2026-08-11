@@ -5,6 +5,7 @@ use arcwise_contracts::{
     ClientInstanceId, CommandEnvelope, CommandId, CommitPosition,
     CreateThreadContextProposalCommand, DerivationRelation, DomainEvent, EventId, EventScope,
     ForkThreadContextCommand, IdempotencyKey, LineageNode, LineageNodeId, LineageNodeKind,
+    ModelContextSnapshotId, ModelInput, ModelInputRole, ModelRequestValidationError,
     PayloadPurpose, PutThreadContextCommand, RecallThreadContextCommand,
     RejectThreadContextProposalCommand, RequestId, ResourceRef, RunId, SchemaRef, SessionId,
     Sha256Digest, SourceRevisionRef, TextRange, ThreadContextCapability,
@@ -195,6 +196,8 @@ fn saved_source_extraction_index_recall_and_model_context_form_one_auditable_cha
         token_estimator_ref: ResourceRef::parse("unicode-estimator-v1").into_valid(),
         token_estimator_hash: Sha256Digest::hash_bytes(b"unicode-estimator-v1"),
         token_budget: 100,
+        inputs: vec![model_input("请说明平台要求")],
+        tool_rounds: Vec::new(),
         assembled_by: fixture.expert.clone(),
     };
     let snapshot = fixture
@@ -219,6 +222,27 @@ fn saved_source_extraction_index_recall_and_model_context_form_one_auditable_cha
         provider_parts[0].value,
         ThreadContextValue::Inline(json!("只支持 macOS 26+"))
     );
+    let provider_request = fixture
+        .runtime
+        .open_committed_model_request(
+            &snapshot.snapshot_id,
+            &fixture.session_id,
+            vec![model_input("请说明平台要求")],
+            Vec::new(),
+        )
+        .into_valid();
+    provider_request
+        .validate_for_snapshot(&snapshot)
+        .into_valid();
+    assert_eq!(provider_request.inputs.len(), 2);
+    assert_eq!(provider_request.inputs[0].role, ModelInputRole::System);
+    assert_eq!(provider_request.inputs[1].content, "请说明平台要求");
+    let mut tampered_request = provider_request.clone();
+    tampered_request.inputs[1].content.push_str("（已篡改）");
+    assert!(matches!(
+        tampered_request.validate_for_snapshot(&snapshot),
+        Err(ModelRequestValidationError::InputContentHashMismatch)
+    ));
     let rebuilt_snapshot = fixture
         .runtime
         .assemble_recalled_model_context(&command(
@@ -384,13 +408,15 @@ fn child_branch_recall_adopts_the_inherited_parent_revision() {
                 token_estimator_ref: ResourceRef::parse("unicode-estimator-v1").into_valid(),
                 token_estimator_hash: Sha256Digest::hash_bytes(b"unicode-estimator-v1"),
                 token_budget: 100,
+                inputs: vec![model_input("分支的平台要求是什么")],
+                tool_rounds: Vec::new(),
                 assembled_by: fixture.expert.clone(),
             },
         ))
         .into_valid();
     assert_eq!(
         snapshot.thread_context_snapshot_ref,
-        recalled_context_snapshot_ref
+        Some(recalled_context_snapshot_ref)
     );
     assert_eq!(snapshot.ordered_segments.len(), 1);
     assert_eq!(
@@ -692,6 +718,44 @@ fn ledger_rejects_forged_adoption_from_an_incomplete_index() {
     assert_eq!(fixture.ledger.event_count().into_valid(), before);
 }
 
+#[test]
+fn ledger_rejects_a_model_call_that_forges_an_unknown_context_snapshot() {
+    let fixture = Fixture::new();
+    let before = fixture.ledger.event_count().into_valid();
+    let result = fixture.ledger.commit_command(
+        "test.forge_model_call",
+        "runtime",
+        &command(
+            "forged-model-call",
+            &fixture.thread_id,
+            json!({"forged": true}),
+        ),
+        vec![EventProposal {
+            event_id: EventId::generate(),
+            scope: EventScope::Thread(fixture.thread_id),
+            run_id: Some(RunId::parse("run-forged-model-call").into_valid()),
+            turn_id: Some(TurnId::parse("turn-forged-model-call").into_valid()),
+            payload_refs: Vec::new(),
+            event: DomainEvent::ModelCallStarted {
+                call_ref: CallRef::parse("call-forged-model-call").into_valid(),
+                model_context_snapshot_id: ModelContextSnapshotId::parse(
+                    "model-context-snapshot-forged",
+                )
+                .into_valid(),
+                model_context_snapshot_hash: Sha256Digest::hash_bytes(b"forged"),
+            },
+            occurred_at: Timestamp::from_unix_millis(3),
+        }],
+    );
+    assert!(matches!(
+        result,
+        Err(LedgerError::Memory(
+            MemoryValidationError::ModelCallSnapshotUnknown(_)
+        ))
+    ));
+    assert_eq!(fixture.ledger.event_count().into_valid(), before);
+}
+
 struct Fixture {
     ledger: Arc<SqliteLedger>,
     payloads: Arc<ProtectedPayloadStore<InMemoryKeyStore>>,
@@ -842,6 +906,14 @@ fn code_point_range(content: &str, selected: &str) -> TextRange {
         content.chars().count() as u64,
     )
     .into_valid()
+}
+
+fn model_input(content: &str) -> ModelInput {
+    ModelInput {
+        role: ModelInputRole::User,
+        content: content.to_owned(),
+        content_hash: Sha256Digest::hash_bytes(content.as_bytes()),
+    }
 }
 
 fn command<T>(id: &str, thread_id: &ThreadId, payload: T) -> CommandEnvelope<T> {

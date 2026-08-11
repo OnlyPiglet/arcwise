@@ -1,0 +1,33 @@
+{
+  "scenarioId": "E2E-FAIL-003",
+  "structuredLogRecordCount": 1,
+  "log": {
+    "schemaVersion": 1,
+    "records": [
+      {
+        "diagnosticId": "diagnostic-b72d4608-303f-41a0-95da-620a68d5c843",
+        "traceId": "trace-b61037f5-c3bc-498a-8fca-3fdb2aa9ffb3",
+        "parentDiagnosticId": null,
+        "operationKind": "model_attempt",
+        "stage": "external_call",
+        "status": "failed",
+        "scenarioId": null,
+        "threadId": "thread-77414c19-acf9-47ba-ba9b-0751ae044aeb",
+        "runId": "run-07bef9fe-15cd-4bee-87f4-326a3bc3061c",
+        "turnId": "turn-518f93ab-9cfc-4f5f-a52e-477b7da1995e",
+        "callRef": "call-a2b1181f-8a87-48ce-81a7-97f54b483a67",
+        "causationCommandId": "command-9d58031a-628b-4484-a283-97ccd2702c21",
+        "ledgerEventRefs": [
+          "event-50e4b0c0-1100-4bbf-8371-0a463c51872f"
+        ],
+        "startedAt": 1,
+        "endedAt": 15,
+        "attempt": 1,
+        "errorCode": "model_provider_failure",
+        "failureClass": "model",
+        "externalEffectState": "not_applicable"
+      }
+    ],
+    "stateHash": "054caeff19532cf377396f51a199b34e7cfbed1149c179b48fd50adfaf4b6ebb"
+  }
+}

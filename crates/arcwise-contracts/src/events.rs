@@ -137,6 +137,8 @@ pub enum DomainEvent {
     },
     ModelCallStarted {
         call_ref: CallRef,
+        model_context_snapshot_id: crate::ModelContextSnapshotId,
+        model_context_snapshot_hash: Sha256Digest,
     },
     ModelAttemptStarted {
         call_ref: CallRef,

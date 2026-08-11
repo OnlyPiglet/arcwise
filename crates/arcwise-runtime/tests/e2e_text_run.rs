@@ -43,6 +43,33 @@ fn text_run_publishes_once_with_complete_lineage_and_one_termination() {
     assert_eq!(provider.request_count(), 1);
 
     let events = ledger.replay(None, 100).into_valid();
+    let requests = provider.recorded_requests().into_valid();
+    let request = requests.first().into_present();
+    let snapshot = events.iter().find_map(|event| match &event.event {
+        DomainEvent::ModelContextAssembled { snapshot } => Some(snapshot),
+        _ => None,
+    });
+    let snapshot = snapshot.into_present();
+    request.validate_for_snapshot(snapshot).into_valid();
+    let snapshot_position = events
+        .iter()
+        .position(|event| matches!(event.event, DomainEvent::ModelContextAssembled { .. }))
+        .into_present();
+    let call_position = events
+        .iter()
+        .position(|event| matches!(event.event, DomainEvent::ModelCallStarted { .. }))
+        .into_present();
+    assert!(snapshot_position < call_position);
+    assert!(events.iter().any(|event| matches!(
+        &event.event,
+        DomainEvent::ModelCallStarted {
+            call_ref,
+            model_context_snapshot_id,
+            model_context_snapshot_hash,
+        } if call_ref == &request.call_ref
+            && model_context_snapshot_id == &request.model_context_snapshot_id
+            && model_context_snapshot_hash == &request.model_context_snapshot_hash
+    )));
     let termination_count = events
         .iter()
         .filter(|event| {
